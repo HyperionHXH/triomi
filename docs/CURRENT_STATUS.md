@@ -1,12 +1,14 @@
 # Triomi 当前状态
 
-## 0.18.6：弹幕界面与本地 XML（构建 211）
+## 0.18.6：弹幕界面与本地 XML（构建 211，已发布并完成公开核验）
 
 按用户的两张截图及 [Kazumi 文档](https://kazumi.app/docs/intro/module-details) 对齐弹幕入口：底栏相邻开关、设置和宽屏本机预览；右上角菜单打开「弹幕切换」；播放内设置分「外观／播放」，全局设置按「来源／屏蔽／显示／样式」排列。保留倍速、快进、上一集与已有分集纠正。预览仅在本机显示，不发布弹幕。
 
 来源调研：[Animeko](https://animeko.org/wiki/faq) 的独立弹幕池、BiliBili 和 Gamer 已接入；[弹弹play](https://doc.dandanplay.com/open) 有独立弹幕池，但官方接入需申请应用凭据，不借用其他应用的凭据。[弹弹play](https://doc.dandanplay.com/faq/load-danmaku.html) 和 [DanmuTV](https://github.com/hsq1820/DanmuTV) 支持本地 XML；本版采用此兼容方式，文件只在当前播放集生效，可校准或移除。[Jellyfin Danmu](https://github.com/cxfksword/jellyfin-plugin-danmu)、[danmu_api](https://github.com/huangxd-/danmu_api) 可由用户自建，列有优酷、爱奇艺、腾讯视频、芒果 TV 等来源；项目开源不代表其上游提供通用公开接口，不将这些站或默认代理内置为新弹幕池。
 
 弹幕、播放器定向回归 111 项通过；亮画面底栏、横屏快捷面板调整后，播放器及菜单 18 项复验通过，静态分析无问题。最终 Android 验收 APK 保数据覆盖安装到原 API35，设备文件 SHA-256 `f74ca2bc17256eab2a239d323823fb5b1736f37faf67e1a7c9625a32c7038d37`。真实视频验证横屏弹幕开关、快捷设置、时间校准入口、系统选择器导入并渲染 XML；换集不串入本地弹幕，最终包复验导入 6 条及移除。试播时部分在线来源返回 HTTP 502，不计为在线来源可用性通过。
+
+[标签 CI](https://github.com/HyperionHXH/triomi/actions/runs/46334433047) 四个任务成功，Flutter 测试 2039 项通过、1 项跳过，静态分析无问题。[正式发布流水线](https://github.com/HyperionHXH/triomi/actions/runs/46335557732) 的 Android、Windows 和发布任务全部成功，源码为 `6c8ab39f083a3287ae439f903aa7b016a74f42fd`。[0.18.6](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.6) 五个公开文件均完整回下载，大小及 SHA-256 与 GitHub 一致，四个载荷与 `SHA256SUMS.txt` 一致。Android 包名、211 版本码、原生产证书、v2 签名及 Mihon ABI 128 项通过核对；Windows ZIP 的 466 个文件逐项匹配更新清单，MSI 完成字节核验、未安装。iOS 未更新。
 
 ## 0.18.5：漫画更新与插件升级（构建 210，已发布并完成公开核验）
 

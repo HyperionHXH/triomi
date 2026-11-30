@@ -2,7 +2,7 @@
 
 ## 当前增量：0.18.6 弹幕设置与本地导入
 
-对照 Kazumi 的播放栏、弹幕切换和两套设置，加入只在当前集使用的本地 XML 与本机预览。来源研究和验收状态见 [CURRENT_STATUS](CURRENT_STATUS.md)。
+对照 Kazumi 的播放栏、弹幕切换和两套设置，加入只在当前集使用的本地 XML 与本机预览。[0.18.6 已发布](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.6)，Android 和 Windows 正式文件均已回下载核验，来源研究和验收见 [CURRENT_STATUS](CURRENT_STATUS.md)。
 
 ## 当前增量：0.18.5 漫画更新与插件升级
 
