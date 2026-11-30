@@ -2,7 +2,7 @@
 
 ## 当前增量：0.18.7 播放控制与弹幕匹配
 
-修复弹幕匹配的公共资料网关故障；分集匹配和播放偏好移入通用设置。顶栏提供自动连播，底栏保留倍速与比例，三点菜单不重复列出这些操作。验收见 [CURRENT_STATUS](CURRENT_STATUS.md)。
+修复弹幕匹配的公共资料网关故障；分集匹配和播放偏好移入通用设置。顶栏提供自动连播，底栏保留倍速与比例，三点菜单不重复列出这些操作。[0.18.7 已发布](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.7)，Android 和 Windows 正式文件均已回下载核验。验收见 [CURRENT_STATUS](CURRENT_STATUS.md)。
 
 ## 当前增量：0.18.6 弹幕设置与本地导入
 
