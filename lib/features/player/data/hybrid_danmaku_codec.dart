@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:xml/xml.dart';
+
 import 'hybrid_danmaku_models.dart';
 
 /// Limits apply before allocating strings or traversing nested protobuf fields.
@@ -112,6 +114,54 @@ abstract final class HybridDanmakuCodec {
       );
       if (comment != null) result.add(comment);
     }
+    return result;
+  }
+
+  /// Reads user-selected Bilibili-style XML without resolving external data.
+  static List<DanmakuComment> localXml(Uint8List bytes) {
+    if (bytes.isEmpty || bytes.length > maxBytes) {
+      throw const FormatException('请选择不超过 2 MiB 的 XML 弹幕');
+    }
+    final text = utf8.decode(bytes);
+    if (text.contains('<!DOCTYPE') || text.contains('<!ENTITY')) {
+      throw const FormatException('弹幕 XML 不支持文档类型或自定义实体');
+    }
+    final XmlDocument document;
+    try {
+      document = XmlDocument.parse(text);
+    } on XmlException {
+      throw const FormatException('无法读取弹幕 XML');
+    }
+    if (document.rootElement.name.qualified != 'i') {
+      throw const FormatException('请选择 B 站格式的 XML 弹幕');
+    }
+    final result = <DanmakuComment>[];
+    for (final row in document.rootElement.findElements('d')) {
+      final fields = row.getAttribute('p')?.split(',');
+      if (fields == null || fields.length < 4 || row.childElements.isNotEmpty) {
+        continue;
+      }
+      final seconds = double.tryParse(fields[0]);
+      if (seconds == null ||
+          !seconds.isFinite ||
+          seconds < 0 ||
+          seconds > maxTimeMs / 1000) {
+        continue;
+      }
+      final comment = saneComment(
+        timeMs: (seconds * 1000).round(),
+        text: row.innerText,
+        mode: int.tryParse(fields[1]),
+        color: int.tryParse(fields[3]),
+        user: fields.length > 6 ? fields[6] : '',
+      );
+      if (comment == null) continue;
+      if (result.length == maxComments) {
+        throw const FormatException('XML 弹幕超过 30000 条');
+      }
+      result.add(comment);
+    }
+    if (result.isEmpty) throw const FormatException('文件没有可显示的弹幕');
     return result;
   }
 

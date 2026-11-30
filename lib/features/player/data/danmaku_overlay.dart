@@ -285,6 +285,20 @@ class DanmakuController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Kazumi-style local echo. Never enters a source timeline or a network request.
+  bool preview(String input) {
+    final text = input.trim();
+    if (!_enabled || text.isEmpty || text.length > 100 || laneCount == 0) {
+      return false;
+    }
+    final comment = DanmakuComment(time: nowMs / 1000, text: text);
+    final count = _active.length;
+    if (_allows(comment)) _enter(comment, animationNowMs);
+    if (_active.length == count) return false;
+    notifyListeners();
+    return true;
+  }
+
   void _advance() {
     if (!_enabled || _settings.area <= 0) return;
     final animation = animationNowMs;

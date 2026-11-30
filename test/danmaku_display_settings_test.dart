@@ -447,8 +447,21 @@ void main() {
     },
   );
 
+  test('local preview renders without entering the seekable timeline', () {
+    final controller = configured();
+    addTearDown(controller.dispose);
+    controller.update(const Duration(seconds: 2), playing: false);
+    expect(controller.preview('  本机预览  '), isTrue);
+    expect(controller.active.single.text, '本机预览');
+    controller.seek(Duration.zero);
+    controller.update(const Duration(seconds: 2), playing: false);
+    expect(controller.active, isEmpty);
+    controller.enabled = false;
+    expect(controller.preview('已关闭'), isFalse);
+  });
+
   testWidgets(
-    'shared panel publishes immediately and settings persist in edit order',
+    'global source toggles persist and resetting display preserves shielding',
     (tester) async {
       final preferences = memoryPreferences();
       final container = ProviderContainer(
@@ -458,16 +471,17 @@ void main() {
       await tester.pumpWidget(
         UncontrolledProviderScope(
           container: container,
-          child: const MaterialApp(
-            home: Scaffold(body: DanmakuSettingsPanel(inPlayer: true)),
-          ),
+          child: const MaterialApp(home: DanmakuSettingsPage()),
         ),
       );
-      expect(find.text('弹幕设置 · 即时生效'), findsOneWidget);
-      await tester.tap(find.text('显示弹幕'));
-      await tester.pump();
-      expect(container.read(danmakuSettingsProvider).enabled, isFalse);
-      final slider = tester.widget<Slider>(find.byKey(const ValueKey('显示区域')));
+      await tester.tap(find.text('Gamer'));
+      await tester.pumpAndSettle();
+      expect(preferences.get<List<Object?>>('danmaku.readonly.sources'), [
+        'bilibili',
+        'animeko',
+      ]);
+      await tester.scrollUntilVisible(find.byKey(const ValueKey('弹幕区域')), 200);
+      final slider = tester.widget<Slider>(find.byKey(const ValueKey('弹幕区域')));
       slider.onChanged!(0.5);
       expect(container.read(danmakuSettingsProvider).area, 0.5);
       final notifier = container.read(danmakuSettingsProvider.notifier);
@@ -478,15 +492,15 @@ void main() {
       );
       await tester.pump();
       await tester.scrollUntilVisible(
-        find.text('恢复默认显示设置'),
+        find.text('恢复默认设置'),
         450,
         scrollable: find.byType(Scrollable).first,
       );
-      await tester.tap(find.text('恢复默认显示设置'));
+      await tester.tap(find.text('恢复默认设置'));
       await tester.pump();
       await tester.tap(find.widgetWithText(FilledButton, '恢复默认'));
       await tester.pump();
-      expect(container.read(danmakuSettingsProvider).enabled, isTrue);
+      expect(container.read(danmakuSettingsProvider).area, 1);
       expect(
         container.read(danmakuSettingsProvider).shieldRules.single.text,
         '剧透',

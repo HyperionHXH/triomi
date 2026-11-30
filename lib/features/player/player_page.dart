@@ -93,6 +93,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   ProviderSubscription<AsyncValue<MediaItem>>? _danmakuAssociation;
   ProviderSubscription<HybridDanmakuClient>? _danmakuClient;
   ProviderSubscription<DanmakuSettings>? _danmakuDisplay;
+  StreamSubscription<Object?>? _danmakuSources;
   MediaItem? _danmakuSubject;
   String? _danmakuAssociationError;
 
@@ -136,6 +137,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   bool _fullscreen = false;
   bool _fullscreenBusy = false;
   bool _episodesOpen = false;
+  bool _previewFocused = false;
+  final _danmakuDraft = TextEditingController();
   bool _menuOpen = false;
   bool _menuActionActive = false;
   final _menuController = MenuController();
@@ -193,6 +196,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     );
     _danmakuSession.addListener(_refreshDanmaku);
     _danmakuSession.setEnabled(_danmakuOn);
+    _danmakuSources = _preferences.watch(DanmakuSession.selectionKey).listen((
+      _,
+    ) {
+      _danmakuSession.applySources(readDanmakuSources(_preferences));
+    });
     _danmakuDisplay = ref.listenManual(danmakuSettingsProvider, (_, settings) {
       if (!mounted) return;
       setState(() {
@@ -810,23 +818,28 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         .update(_danmakuSettings.copyWith(enabled: enabled));
   }
 
-  Future<void> _showDanmakuSources() => _showDanmakuPanel(
-    (context) => DanmakuSourcesPanel(
-      session: _danmakuSession,
-      onEnabledChanged: _setDanmakuEnabled,
-      onAssociate: () {
-        Navigator.pop(context);
-        SearchPage.open(
-          this.context,
-          type: MediaType.anime,
-          sourceId: 'bangumi-anime',
-          query: _item.title,
-        );
-      },
-    ),
-  );
+  Future<void> _showDanmakuSources({bool calibrationOnly = false}) =>
+      _showDanmakuPanel(
+        (context) => DanmakuSourcesPanel(
+          calibrationOnly: calibrationOnly,
+          session: _danmakuSession,
+          onEnabledChanged: _setDanmakuEnabled,
+          onAssociate: () {
+            Navigator.pop(context);
+            SearchPage.open(
+              this.context,
+              type: MediaType.anime,
+              sourceId: 'bangumi-anime',
+              query: _item.title,
+            );
+          },
+        ),
+      );
 
-  Future<void> _showDanmakuPanel(WidgetBuilder builder) {
+  Future<void> _showDanmakuPanel(
+    WidgetBuilder builder, {
+    bool hasHeader = false,
+  }) {
     final size = MediaQuery.sizeOf(context);
     if (size.width >= 600 && size.width > size.height) {
       return showDialog<void>(
@@ -844,14 +857,15 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             child: SafeArea(
               child: Column(
                 children: [
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: IconButton(
-                      tooltip: '关闭弹幕面板',
-                      onPressed: () => Navigator.pop(context),
-                      icon: const Icon(Icons.close_rounded),
+                  if (!hasHeader)
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: IconButton(
+                        tooltip: '关闭弹幕面板',
+                        onPressed: () => Navigator.pop(context),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
                     ),
-                  ),
                   Expanded(child: builder(context)),
                 ],
               ),
@@ -1402,6 +1416,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         _episodesOpen ||
         _menuOpen ||
         _menuActionActive ||
+        _previewFocused ||
         _scrubbing) {
       return;
     }
@@ -1410,11 +1425,76 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           !_episodesOpen &&
           !_scrubbing &&
           !_menuOpen &&
-          !_menuActionActive) {
+          !_menuActionActive &&
+          !_previewFocused) {
         setState(() => _chromeVisible = false);
       }
     });
   }
+
+  void _previewDanmaku() {
+    if (_danmaku.preview(_danmakuDraft.text)) {
+      _danmakuDraft.clear();
+      FocusManager.instance.primaryFocus?.unfocus();
+      _scheduleChromeHide();
+    }
+  }
+
+  Widget _buildDanmakuPreview() => Focus(
+    canRequestFocus: false,
+    onFocusChange: (focused) {
+      _previewFocused = focused;
+      _scheduleChromeHide();
+    },
+    child: SizedBox(
+      height: 36,
+      child: TextField(
+        controller: _danmakuDraft,
+        enabled:
+            _danmakuOn &&
+            !_loading &&
+            !_awaitingPlaybackStart &&
+            _error == null,
+        style: const TextStyle(color: Colors.white, fontSize: 13),
+        textInputAction: TextInputAction.done,
+        onSubmitted: (_) => _previewDanmaku(),
+        onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
+        maxLength: 100,
+        decoration: InputDecoration(
+          counterText: '',
+          hintText: _danmakuOn ? '输入本机预览弹幕' : '已关闭弹幕',
+          hintStyle: const TextStyle(color: Colors.white70, fontSize: 13),
+          filled: true,
+          fillColor: Colors.black54,
+          isDense: true,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+          border: OutlineInputBorder(
+            borderSide: BorderSide.none,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          suffixIconConstraints: const BoxConstraints(),
+          suffixIcon: TextButton(
+            style: TextButton.styleFrom(
+              foregroundColor: Colors.white,
+              disabledForegroundColor: Colors.white54,
+              backgroundColor: Colors.white12,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
+            ),
+            onPressed:
+                _danmakuOn &&
+                    !_loading &&
+                    !_awaitingPlaybackStart &&
+                    _error == null
+                ? _previewDanmaku
+                : null,
+            child: const Text('预览'),
+          ),
+        ),
+      ),
+    ),
+  );
 
   Widget _buildChrome() {
     final theme = Theme.of(context);
@@ -1430,6 +1510,17 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     return Positioned.fill(
       child: LayoutBuilder(
         builder: (context, constraints) {
+          final wide =
+              constraints.maxWidth >= 680 &&
+              MediaQuery.textScalerOf(context).scale(14) <= 20;
+          final timeLabel = Text(
+            '$positionText / $durationText',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: Colors.white,
+              fontSize: 12,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          );
           final buttonSize = ((constraints.maxWidth - 24) / 8).clamp(
             32.0,
             48.0,
@@ -1500,6 +1591,47 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                             ),
                           ),
                         ),
+                        Tooltip(
+                          message: '跳过 ${_settings.skipSeconds} 秒（长按设置）',
+                          child: GestureDetector(
+                            onLongPress: _pickSkipSeconds,
+                            onSecondaryTap: _pickSkipSeconds,
+                            child: SizedBox(
+                              width: buttonSize,
+                              height: 44,
+                              child: TextButton(
+                                key: const ValueKey('player-skip'),
+                                style: TextButton.styleFrom(
+                                  padding: EdgeInsets.zero,
+                                  minimumSize: Size.zero,
+                                  foregroundColor: Colors.white,
+                                  shape: const StadiumBorder(),
+                                ),
+                                onPressed:
+                                    _loading ||
+                                        _awaitingPlaybackStart ||
+                                        _error != null ||
+                                        _sliderMax <= 1
+                                    ? null
+                                    : () => _seekBy(
+                                        Duration(
+                                          seconds: _settings.skipSeconds,
+                                        ),
+                                      ),
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    '+${_settings.skipSeconds}s',
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
                         button(
                           '分集评论',
                           Icons.chat_bubble_outline_rounded,
@@ -1521,29 +1653,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                               ? _lines[_lineIndex].name
                               : null,
                           danmakuEnabled: danmakuFeatureEnabled,
-                          danmakuOn: _danmakuOn,
                           onSettingsChanged: _changeMenuSettings,
                           onAction: _runMenuAction,
                           onVisibilityChanged: _menuVisibilityChanged,
                           builder: (context, toggle) =>
-                              button('播放设置', Icons.tune_rounded, toggle),
+                              button('播放设置', Icons.more_vert_rounded, toggle),
                         ),
-                        if (danmakuFeatureEnabled)
-                          button(
-                            '弹幕来源与匹配',
-                            Icons.manage_search_rounded,
-                            () => unawaited(
-                              _runMenuAction(PlayerMenuAction.danmakuSources),
-                            ),
-                          ),
-                        if (danmakuFeatureEnabled)
-                          button(
-                            _danmakuOn ? '关闭弹幕' : '开启弹幕',
-                            _danmakuOn
-                                ? Icons.speaker_notes_outlined
-                                : Icons.speaker_notes_off_outlined,
-                            () => unawaited(_setDanmakuEnabled(!_danmakuOn)),
-                          ),
                       ],
                     ),
                   ),
@@ -1554,7 +1669,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                       gradient: LinearGradient(
                         begin: Alignment.bottomCenter,
                         end: Alignment.topCenter,
-                        colors: [Colors.black54, Colors.transparent],
+                        colors: [
+                          Colors.black87,
+                          Colors.black54,
+                          Colors.transparent,
+                        ],
+                        stops: [0, .57, 1],
                       ),
                     ),
                     child: SafeArea(
@@ -1618,16 +1738,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                                   ),
                                 ),
                               ),
-                              Text(
-                                '$positionText / $durationText',
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: Colors.white,
-                                  fontSize: 12,
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
-                                ),
-                              ),
+                              if (!wide) timeLabel,
                             ],
                           ),
                           Row(
@@ -1652,62 +1763,57 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                                 Icons.skip_next_rounded,
                                 next == null ? null : () => _switchChapter(1),
                               ),
-                              Tooltip(
-                                message: '跳过 ${_settings.skipSeconds} 秒（长按设置）',
-                                child: GestureDetector(
-                                  onLongPress: _pickSkipSeconds,
-                                  onSecondaryTap: _pickSkipSeconds,
-                                  child: SizedBox(
-                                    width: buttonSize,
-                                    height: 44,
-                                    child: TextButton(
-                                      key: const ValueKey('player-skip'),
-                                      style: TextButton.styleFrom(
-                                        padding: EdgeInsets.zero,
-                                        minimumSize: Size.zero,
-                                        foregroundColor: Colors.white,
-                                        shape: const StadiumBorder(),
-                                      ),
-                                      onPressed:
-                                          _loading ||
-                                              _awaitingPlaybackStart ||
-                                              _error != null ||
-                                              _sliderMax <= 1
-                                          ? null
-                                          : () => _seekBy(
-                                              Duration(
-                                                seconds: _settings.skipSeconds,
-                                              ),
-                                            ),
-                                      child: FittedBox(
-                                        fit: BoxFit.scaleDown,
-                                        child: Text(
-                                          '+${_settings.skipSeconds}s',
-                                          style: const TextStyle(
-                                            fontSize: 13,
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                        ),
-                                      ),
+                              if (wide) timeLabel,
+                              if (!wide) const Spacer(),
+                              if (danmakuFeatureEnabled) ...[
+                                button(
+                                  _danmakuOn ? '关闭弹幕' : '打开弹幕',
+                                  _danmakuOn
+                                      ? Icons.speaker_notes_outlined
+                                      : Icons.speaker_notes_off_outlined,
+                                  () => unawaited(
+                                    _runMenuAction(
+                                      PlayerMenuAction.toggleDanmaku,
                                     ),
                                   ),
                                 ),
-                              ),
-                              const Spacer(),
-                              button(
-                                '视频比例',
-                                Icons.aspect_ratio_rounded,
-                                _pickAspectRatio,
-                              ),
-                              button(
-                                '剧集',
-                                Icons.playlist_play_rounded,
-                                _showEpisodes,
-                              ),
+                                button(
+                                  '弹幕设置',
+                                  Icons.settings_applications_outlined,
+                                  () => unawaited(
+                                    _runMenuAction(
+                                      PlayerMenuAction.danmakuSettings,
+                                    ),
+                                  ),
+                                ),
+                                if (wide)
+                                  Expanded(
+                                    child: Center(
+                                      child: ConstrainedBox(
+                                        constraints: const BoxConstraints(
+                                          maxWidth: 500,
+                                        ),
+                                        child: _buildDanmakuPreview(),
+                                      ),
+                                    ),
+                                  ),
+                              ] else if (wide)
+                                const Spacer(),
                               button(
                                 '倍速 · ${_speed}x',
                                 Icons.speed_rounded,
                                 _pickSpeed,
+                              ),
+                              if (wide)
+                                button(
+                                  '视频比例',
+                                  Icons.aspect_ratio_rounded,
+                                  _pickAspectRatio,
+                                ),
+                              button(
+                                '剧集',
+                                Icons.playlist_play_rounded,
+                                _showEpisodes,
                               ),
                               button(
                                 _fullscreen ? '退出全屏' : '全屏',
@@ -2189,12 +2295,22 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
 
   // ---------------------------------------------------------------- 弹幕设置
 
-  Future<void> _showDanmakuSettings() => _showDanmakuPanel(
-    (context) => SizedBox(
-      height: MediaQuery.sizeOf(context).height * .82,
-      child: const DanmakuSettingsPanel(inPlayer: true),
-    ),
-  );
+  Future<void> _showDanmakuSettings() async {
+    var calibrate = false;
+    await _showDanmakuPanel(
+      (context) => SizedBox(
+        height: MediaQuery.sizeOf(context).height * .82,
+        child: DanmakuSettingsPanel(
+          onCalibrate: () {
+            calibrate = true;
+            Navigator.pop(context);
+          },
+        ),
+      ),
+      hasHeader: true,
+    );
+    if (mounted && calibrate) await _showDanmakuSources(calibrationOnly: true);
+  }
 
   static String _format(Duration duration) {
     final total = duration.inSeconds;
@@ -2214,6 +2330,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     _danmakuAssociation?.close();
     _danmakuClient?.close();
     _danmakuDisplay?.close();
+    unawaited(_danmakuSources?.cancel());
+    _danmakuDraft.dispose();
     _danmakuSession.removeListener(_refreshDanmaku);
     _danmakuSession.dispose();
     _contentTabs.dispose();

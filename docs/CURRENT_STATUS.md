@@ -1,5 +1,13 @@
 # Triomi 当前状态
 
+## 0.18.6：弹幕界面与本地 XML（构建 211）
+
+按用户的两张截图及 [Kazumi 文档](https://kazumi.app/docs/intro/module-details) 对齐弹幕入口：底栏相邻开关、设置和宽屏本机预览；右上角菜单打开「弹幕切换」；播放内设置分「外观／播放」，全局设置按「来源／屏蔽／显示／样式」排列。保留倍速、快进、上一集与已有分集纠正。预览仅在本机显示，不发布弹幕。
+
+来源调研：[Animeko](https://animeko.org/wiki/faq) 的独立弹幕池、BiliBili 和 Gamer 已接入；[弹弹play](https://doc.dandanplay.com/open) 有独立弹幕池，但官方接入需申请应用凭据，不借用其他应用的凭据。[弹弹play](https://doc.dandanplay.com/faq/load-danmaku.html) 和 [DanmuTV](https://github.com/hsq1820/DanmuTV) 支持本地 XML；本版采用此兼容方式，文件只在当前播放集生效，可校准或移除。[Jellyfin Danmu](https://github.com/cxfksword/jellyfin-plugin-danmu)、[danmu_api](https://github.com/huangxd-/danmu_api) 可由用户自建，列有优酷、爱奇艺、腾讯视频、芒果 TV 等来源；项目开源不代表其上游提供通用公开接口，不将这些站或默认代理内置为新弹幕池。
+
+弹幕、播放器定向回归 111 项通过；亮画面底栏、横屏快捷面板调整后，播放器及菜单 18 项复验通过，静态分析无问题。最终 Android 验收 APK 保数据覆盖安装到原 API35，设备文件 SHA-256 `f74ca2bc17256eab2a239d323823fb5b1736f37faf67e1a7c9625a32c7038d37`。真实视频验证横屏弹幕开关、快捷设置、时间校准入口、系统选择器导入并渲染 XML；换集不串入本地弹幕，最终包复验导入 6 条及移除。试播时部分在线来源返回 HTTP 502，不计为在线来源可用性通过。
+
 ## 0.18.5：漫画更新与插件升级（构建 210，已发布并完成公开核验）
 
 参考 Komikku 的日期分组和章节行，漫画更新页展示最近发现的章节，并提供封面、未读状态、阅读和单章下载。章节记录与最近一次检查结果分开保存，重复检查无新增时保留原记录。待检查和失败项在底部面板按来源归组，可只重试该来源。插件库可检查已配置仓库，按已安装版本号和发布者签名筛选更新，用户确认后沿用原安装校验。

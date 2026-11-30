@@ -31,7 +31,6 @@ class PlayerMenu extends StatefulWidget {
     this.nativeAndroid = false,
     this.lineName,
     this.danmakuEnabled = false,
-    this.danmakuOn = true,
     this.volumeEnabled = true,
     this.volumeStatus,
     this.onVolumeChanged,
@@ -46,7 +45,6 @@ class PlayerMenu extends StatefulWidget {
   final bool nativeAndroid;
   final String? lineName;
   final bool danmakuEnabled;
-  final bool danmakuOn;
   final bool volumeEnabled;
   final String? volumeStatus;
   final Future<double> Function(double)? onVolumeChanged;
@@ -55,16 +53,7 @@ class PlayerMenu extends StatefulWidget {
   State<PlayerMenu> createState() => _PlayerMenuState();
 }
 
-enum _MenuPage {
-  root,
-  speed,
-  ratio,
-  preferences,
-  holdSpeed,
-  volume,
-  danmaku,
-  info,
-}
+enum _MenuPage { root, speed, ratio, preferences, holdSpeed, volume, info }
 
 class _PlayerMenuState extends State<PlayerMenu> {
   late final MenuController _controller;
@@ -317,7 +306,6 @@ class _PlayerMenuState extends State<PlayerMenu> {
             _MenuPage.preferences => '播放偏好',
             _MenuPage.holdSpeed => '长按倍速',
             _MenuPage.volume => '音量',
-            _MenuPage.danmaku => '弹幕',
             _MenuPage.info => '预载说明',
             _MenuPage.root => '播放设置',
           },
@@ -372,12 +360,10 @@ class _PlayerMenuState extends State<PlayerMenu> {
             ),
           _action(PlayerMenuAction.subtitles, Icons.subtitles_rounded, '字幕'),
           if (widget.danmakuEnabled)
-            _link(
-              'danmaku',
-              Icons.speaker_notes_outlined,
-              '弹幕',
-              widget.danmakuOn ? '已开启' : '已关闭',
-              _MenuPage.danmaku,
+            _action(
+              PlayerMenuAction.danmakuSources,
+              Icons.manage_search_rounded,
+              '弹幕切换',
             ),
           if (widget.nativeAndroid)
             _action(
@@ -496,21 +482,6 @@ class _PlayerMenuState extends State<PlayerMenu> {
                   },
           ),
         );
-      case _MenuPage.danmaku:
-        items.addAll([
-          _choice(
-            'danmaku-toggle',
-            '显示弹幕',
-            widget.danmakuOn,
-            () => _act(PlayerMenuAction.toggleDanmaku),
-          ),
-          _action(PlayerMenuAction.danmakuSettings, Icons.tune_rounded, '弹幕设置'),
-          _action(
-            PlayerMenuAction.danmakuSources,
-            Icons.hub_outlined,
-            '来源 / 匹配',
-          ),
-        ]);
       case _MenuPage.info:
         items.add(
           Padding(

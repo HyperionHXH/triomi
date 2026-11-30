@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:triomi/features/player/data/player_settings.dart';
 import 'package:triomi/features/player/player_menu.dart';
+
 import 'fixtures/fake_preferences.dart';
 
 class _MenuHarness extends StatefulWidget {
@@ -112,22 +113,32 @@ Future<void> _tap(WidgetTester tester, String id) async {
 }
 
 void main() {
-  testWidgets('automatic PiP preference persists without disabling manual PiP', (tester) async {
-    final preferences = memoryPreferences();
-    final key = GlobalKey<_MenuHarnessState>();
-    await tester.pumpWidget(_MenuHarness(key: key, onSave: (settings) => settings.save(preferences)));
-    await _open(tester);
-    await _tap(tester, 'preferences');
-    await _tap(tester, 'auto-pip');
-    expect(PlayerSettings.load(preferences).autoPip, isFalse);
-    await _tap(tester, 'back');
-    await _tap(tester, 'action-pip');
-    expect(key.currentState!.actions, [PlayerMenuAction.pip]);
-    await PlayerSettings.load(preferences).copyWith(speed: 1.5).save(preferences);
-    expect(PlayerSettings.load(preferences).autoPip, isFalse);
-    await tester.pumpWidget(const SizedBox());
-    await tester.pumpAndSettle();
-  });
+  testWidgets(
+    'automatic PiP preference persists without disabling manual PiP',
+    (tester) async {
+      final preferences = memoryPreferences();
+      final key = GlobalKey<_MenuHarnessState>();
+      await tester.pumpWidget(
+        _MenuHarness(
+          key: key,
+          onSave: (settings) => settings.save(preferences),
+        ),
+      );
+      await _open(tester);
+      await _tap(tester, 'preferences');
+      await _tap(tester, 'auto-pip');
+      expect(PlayerSettings.load(preferences).autoPip, isFalse);
+      await _tap(tester, 'back');
+      await _tap(tester, 'action-pip');
+      expect(key.currentState!.actions, [PlayerMenuAction.pip]);
+      await PlayerSettings.load(preferences)
+          .copyWith(speed: 1.5)
+          .save(preferences);
+      expect(PlayerSettings.load(preferences).autoPip, isFalse);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    },
+  );
   testWidgets(
     'desktop volume keeps continuous app gain through normal settings callback',
     (tester) async {
@@ -306,18 +317,22 @@ void main() {
     },
   );
 
-  testWidgets('device updates do not rewind an active volume drag', (tester) async {
+  testWidgets('device updates do not rewind an active volume drag', (
+    tester,
+  ) async {
     final key = GlobalKey<_MenuHarnessState>();
     final writes = <double>[];
-    await tester.pumpWidget(_MenuHarness(
-      key: key,
-      onVolume: (value) async {
-        writes.add(value);
-        final actual = (value * 10).round() / 10;
-        key.currentState!.reportDeviceVolume(actual);
-        return actual;
-      },
-    ));
+    await tester.pumpWidget(
+      _MenuHarness(
+        key: key,
+        onVolume: (value) async {
+          writes.add(value);
+          final actual = (value * 10).round() / 10;
+          key.currentState!.reportDeviceVolume(actual);
+          return actual;
+        },
+      ),
+    );
     key.currentState!.reportDeviceVolume(.3);
     await tester.pump();
     await _open(tester);
@@ -397,7 +412,10 @@ void main() {
         _MenuHarness(key: key, features: false, onAction: (_) => action.future),
       );
       await _open(tester);
-      expect(find.byKey(const ValueKey('player-menu-danmaku')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('player-menu-action-danmakuSources')),
+        findsNothing,
+      );
       expect(
         find.byKey(const ValueKey('player-menu-action-line')),
         findsNothing,
@@ -416,29 +434,17 @@ void main() {
     },
   );
 
-  testWidgets('danmaku actions retain their distinct callbacks', (
-    tester,
-  ) async {
-    final key = GlobalKey<_MenuHarnessState>();
-    await tester.pumpWidget(_MenuHarness(key: key));
-    for (final action in [
-      PlayerMenuAction.toggleDanmaku,
-      PlayerMenuAction.danmakuSettings,
-      PlayerMenuAction.danmakuSources,
-    ]) {
+  testWidgets(
+    'playback menu offers direct source matching, not duplicate bottom controls',
+    (tester) async {
+      final key = GlobalKey<_MenuHarnessState>();
+      await tester.pumpWidget(_MenuHarness(key: key));
       await _open(tester);
-      await _tap(tester, 'danmaku');
-      await _tap(
-        tester,
-        action == PlayerMenuAction.toggleDanmaku
-            ? 'danmaku-toggle'
-            : 'action-${action.name}',
-      );
-      expect(key.currentState!.actions.last, action);
+      await _tap(tester, 'action-danmakuSources');
+      expect(key.currentState!.actions, [PlayerMenuAction.danmakuSources]);
       expect(key.currentState!.visibility.last, isFalse);
-    }
-    expect(tester.takeException(), isNull);
-  });
+    },
+  );
 
   testWidgets('resizing closes the anchor and a fresh menu remains usable', (
     tester,
