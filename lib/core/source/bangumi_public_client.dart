@@ -63,9 +63,7 @@ class BangumiPublicClient {
     final key = (id, SourceRequestCancellation.current, refresh);
     return _subjectReads.putIfAbsent(key, () async {
       try {
-        final value = await _getJson(
-          '$v0Base/subjects/${Uri.encodeComponent(id)}',
-        );
+        final value = await _getV0('/subjects/${Uri.encodeComponent(id)}');
         final row = BangumiV0Adapter.subject(value);
         _subjects[id] = (DateTime.now(), row);
         if (_subjects.length > 64) _subjects.remove(_subjects.keys.first);
@@ -113,8 +111,8 @@ class BangumiPublicClient {
     int limit = 100,
   }) async {
     final boundedLimit = limit.clamp(1, 100);
-    final value = await _getJson(
-      '$v0Base/episodes?subject_id=${Uri.encodeQueryComponent(id)}'
+    final value = await _getV0(
+      '/episodes?subject_id=${Uri.encodeQueryComponent(id)}'
       '&limit=$boundedLimit&offset=${offset.clamp(0, 100000)}',
     );
     return BangumiV0Adapter.list(value);
@@ -128,8 +126,8 @@ class BangumiPublicClient {
     const maxEpisodes = 10000;
     var offset = 0;
     while (true) {
-      final raw = await _getJson(
-        '$v0Base/episodes?subject_id=${Uri.encodeQueryComponent(subjectId)}'
+      final raw = await _getV0(
+        '/episodes?subject_id=${Uri.encodeQueryComponent(subjectId)}'
         '&limit=100&offset=$offset',
       );
       if (raw is! Map || raw['data'] is! List) {
@@ -224,6 +222,20 @@ class BangumiPublicClient {
     return BangumiP1Adapter.page(decoded, offset: offset);
   }
 
+  Future<Object?> _getV0(String path) async {
+    final base = v0Base;
+    try {
+      return await _getJson('$base$path');
+    } on SourceException catch (error) {
+      if (base != BangumiRoutePolicy.mirrorV0 ||
+          !const {502, 503, 504}.contains(error.statusCode) ||
+          SourceRequestCancellation.current?.cancelled == true) {
+        rethrow;
+      }
+      return _getJson('${BangumiRoutePolicy.officialV0}$path');
+    }
+  }
+
   Future<Object?> _getJson(String url) async {
     final response = await _send(SourceRequest(url: url));
     return _decode(response);
@@ -274,6 +286,7 @@ class BangumiPublicClient {
             429 => SourceErrorType.rateLimited,
             _ => SourceErrorType.network,
           },
+          statusCode: response.statusCode,
           message: '公开资料 HTTP ${response.statusCode}',
         );
       }

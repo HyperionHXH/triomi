@@ -21,13 +21,11 @@ import '../../core/source/source_providers.dart';
 import '../../core/source/source_registry.dart';
 import '../../core/storage/preferences.dart';
 import '../../core/storage/storage_paths.dart';
-import '../../core/theme/app_tokens.dart';
 import '../detail/anime_source_sheet.dart';
 import '../downloads/data/download_providers.dart';
 import '../library/data/anime_identity_repository.dart';
 import '../library/data/library_providers.dart';
 import '../library/data/library_repository.dart';
-import '../search/search_page.dart';
 import '../tracking/data/tracking_providers.dart';
 import 'danmaku_settings_page.dart';
 import 'danmaku_sources_panel.dart';
@@ -137,8 +135,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   bool _fullscreen = false;
   bool _fullscreenBusy = false;
   bool _episodesOpen = false;
-  bool _previewFocused = false;
-  final _danmakuDraft = TextEditingController();
   bool _menuOpen = false;
   bool _menuActionActive = false;
   final _menuController = MenuController();
@@ -818,70 +814,51 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         .update(_danmakuSettings.copyWith(enabled: enabled));
   }
 
-  Future<void> _showDanmakuSources({bool calibrationOnly = false}) =>
-      _showDanmakuPanel(
-        (context) => DanmakuSourcesPanel(
-          calibrationOnly: calibrationOnly,
-          session: _danmakuSession,
-          onEnabledChanged: _setDanmakuEnabled,
-          onAssociate: () {
-            Navigator.pop(context);
-            SearchPage.open(
-              this.context,
-              type: MediaType.anime,
-              sourceId: 'bangumi-anime',
-              query: _item.title,
-            );
-          },
-        ),
-      );
-
-  Future<void> _showDanmakuPanel(
-    WidgetBuilder builder, {
-    bool hasHeader = false,
-  }) {
+  Future<T?> _showPlayerSheet<T>(WidgetBuilder builder) {
     final size = MediaQuery.sizeOf(context);
-    if (size.width >= 600 && size.width > size.height) {
-      return showDialog<void>(
-        context: context,
-        builder: (context) => Dialog(
-          alignment: Alignment.centerRight,
-          insetPadding: EdgeInsets.zero,
-          clipBehavior: Clip.antiAlias,
-          shape: const RoundedRectangleBorder(
-            borderRadius: BorderRadius.horizontal(left: Radius.circular(28)),
-          ),
-          child: SizedBox(
-            width: min(440, size.width * .46),
-            height: double.infinity,
-            child: SafeArea(
-              child: Column(
-                children: [
-                  if (!hasHeader)
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: IconButton(
-                        tooltip: '关闭弹幕面板',
-                        onPressed: () => Navigator.pop(context),
-                        icon: const Icon(Icons.close_rounded),
-                      ),
-                    ),
-                  Expanded(child: builder(context)),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-    return showModalBottomSheet<void>(
+    final landscape = size.width > size.height;
+    return showModalBottomSheet<T>(
       context: context,
-      showDragHandle: true,
       isScrollControlled: true,
-      constraints: const BoxConstraints(maxWidth: 560),
-      builder: builder,
+      useSafeArea: true,
+      constraints: BoxConstraints(
+        maxWidth: landscape ? min(size.width * .72, 520) : 520,
+        maxHeight: size.height * (landscape ? .86 : .72),
+      ),
+      builder: (context) => SafeArea(top: false, child: builder(context)),
     );
   }
+
+  Future<T?> _pickPlayerOption<T>(
+    String title,
+    T current,
+    Iterable<T> values,
+    String Function(T) label,
+  ) => _showPlayerSheet<T>(
+    (context) => ListView(
+      shrinkWrap: true,
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+      children: [
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: Text(title),
+        ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            for (final value in values)
+              ChoiceChip(
+                label: Text(label(value)),
+                selected: current == value,
+                onSelected: (_) => Navigator.pop(context, value),
+              ),
+          ],
+        ),
+      ],
+    ),
+  );
 
   // ---------------------------------------------------------------- 进度
 
@@ -1416,7 +1393,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         _episodesOpen ||
         _menuOpen ||
         _menuActionActive ||
-        _previewFocused ||
         _scrubbing) {
       return;
     }
@@ -1425,76 +1401,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           !_episodesOpen &&
           !_scrubbing &&
           !_menuOpen &&
-          !_menuActionActive &&
-          !_previewFocused) {
+          !_menuActionActive) {
         setState(() => _chromeVisible = false);
       }
     });
   }
-
-  void _previewDanmaku() {
-    if (_danmaku.preview(_danmakuDraft.text)) {
-      _danmakuDraft.clear();
-      FocusManager.instance.primaryFocus?.unfocus();
-      _scheduleChromeHide();
-    }
-  }
-
-  Widget _buildDanmakuPreview() => Focus(
-    canRequestFocus: false,
-    onFocusChange: (focused) {
-      _previewFocused = focused;
-      _scheduleChromeHide();
-    },
-    child: SizedBox(
-      height: 36,
-      child: TextField(
-        controller: _danmakuDraft,
-        enabled:
-            _danmakuOn &&
-            !_loading &&
-            !_awaitingPlaybackStart &&
-            _error == null,
-        style: const TextStyle(color: Colors.white, fontSize: 13),
-        textInputAction: TextInputAction.done,
-        onSubmitted: (_) => _previewDanmaku(),
-        onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
-        maxLength: 100,
-        decoration: InputDecoration(
-          counterText: '',
-          hintText: _danmakuOn ? '输入本机预览弹幕' : '已关闭弹幕',
-          hintStyle: const TextStyle(color: Colors.white70, fontSize: 13),
-          filled: true,
-          fillColor: Colors.black54,
-          isDense: true,
-          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
-          border: OutlineInputBorder(
-            borderSide: BorderSide.none,
-            borderRadius: BorderRadius.circular(8),
-          ),
-          suffixIconConstraints: const BoxConstraints(),
-          suffixIcon: TextButton(
-            style: TextButton.styleFrom(
-              foregroundColor: Colors.white,
-              disabledForegroundColor: Colors.white54,
-              backgroundColor: Colors.white12,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(8),
-              ),
-            ),
-            onPressed:
-                _danmakuOn &&
-                    !_loading &&
-                    !_awaitingPlaybackStart &&
-                    _error == null
-                ? _previewDanmaku
-                : null,
-            child: const Text('预览'),
-          ),
-        ),
-      ),
-    ),
-  );
 
   Widget _buildChrome() {
     final theme = Theme.of(context);
@@ -1521,9 +1432,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
           );
-          final buttonSize = ((constraints.maxWidth - 24) / 8).clamp(
-            32.0,
-            48.0,
+          final buttonSize = ((constraints.maxWidth - 24) / 9).clamp(
+            24.0,
+            44.0,
           );
           Widget button(
             String label,
@@ -1544,7 +1455,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             padding: EdgeInsets.zero,
             color: Colors.white,
             disabledColor: Colors.white38,
-            iconSize: prominent ? 30 : 26,
+            iconSize: prominent ? 27 : 22,
             icon: Icon(icon),
           );
 
@@ -1633,9 +1544,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                           ),
                         ),
                         button(
-                          '分集评论',
-                          Icons.chat_bubble_outline_rounded,
-                          _showComments,
+                          _settings.autoNext ? '关闭自动连播' : '开启自动连播',
+                          _settings.autoNext
+                              ? Icons.repeat_on_rounded
+                              : Icons.repeat_rounded,
+                          _toggleAutoNext,
                         ),
                         PlayerMenu(
                           controller: _menuController,
@@ -1652,7 +1565,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                           lineName: _lines.length > 1
                               ? _lines[_lineIndex].name
                               : null,
-                          danmakuEnabled: danmakuFeatureEnabled,
                           onSettingsChanged: _changeMenuSettings,
                           onAction: _runMenuAction,
                           onVisibilityChanged: _menuVisibilityChanged,
@@ -1764,7 +1676,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                                 next == null ? null : () => _switchChapter(1),
                               ),
                               if (wide) timeLabel,
-                              if (!wide) const Spacer(),
+                              const Spacer(),
                               if (danmakuFeatureEnabled) ...[
                                 button(
                                   _danmakuOn ? '关闭弹幕' : '打开弹幕',
@@ -1786,30 +1698,17 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                                     ),
                                   ),
                                 ),
-                                if (wide)
-                                  Expanded(
-                                    child: Center(
-                                      child: ConstrainedBox(
-                                        constraints: const BoxConstraints(
-                                          maxWidth: 500,
-                                        ),
-                                        child: _buildDanmakuPreview(),
-                                      ),
-                                    ),
-                                  ),
-                              ] else if (wide)
-                                const Spacer(),
+                              ],
                               button(
                                 '倍速 · ${_speed}x',
                                 Icons.speed_rounded,
                                 _pickSpeed,
                               ),
-                              if (wide)
-                                button(
-                                  '视频比例',
-                                  Icons.aspect_ratio_rounded,
-                                  _pickAspectRatio,
-                                ),
+                              button(
+                                '视频比例',
+                                Icons.aspect_ratio_rounded,
+                                _pickAspectRatio,
+                              ),
                               button(
                                 '剧集',
                                 Icons.playlist_play_rounded,
@@ -1879,7 +1778,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
               decoration: InputDecoration(
                 labelText: '每次跳过',
                 suffixText: '秒',
-                helperText: '单击跳过，长按按钮可再次修改',
                 errorText: error,
               ),
               onChanged: (value) => input = value,
@@ -1906,31 +1804,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
 
   Future<void> _pickAspectRatio() async {
     _chromeTimer?.cancel();
-    final selected = await showModalBottomSheet<VideoAspectRatio>(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      builder: (context) => SafeArea(
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const ListTile(title: Text('视频比例')),
-              for (final ratio in VideoAspectRatio.values)
-                ListTile(
-                  selected: _settings.aspectRatio == ratio,
-                  leading: Icon(
-                    _settings.aspectRatio == ratio
-                        ? Icons.radio_button_checked
-                        : Icons.radio_button_off,
-                  ),
-                  title: Text(ratio.label),
-                  onTap: () => Navigator.pop(context, ratio),
-                ),
-            ],
-          ),
-        ),
-      ),
+    final selected = await _pickPlayerOption(
+      '视频比例',
+      _settings.aspectRatio,
+      VideoAspectRatio.values,
+      (ratio) => ratio.label,
     );
     if (!mounted) return;
     if (selected != null) {
@@ -1946,26 +1824,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   Future<void> _pickLine() async {
     final selectionGeneration = _loadSeq;
     final lines = _lines;
-    final selected = await showModalBottomSheet<int>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            for (var index = 0; index < lines.length; index++)
-              ListTile(
-                leading: Icon(
-                  index == _lineIndex
-                      ? Icons.radio_button_checked
-                      : Icons.radio_button_off,
-                ),
-                title: Text(lines[index].name),
-                onTap: () => Navigator.of(context).pop(index),
-              ),
-          ],
-        ),
-      ),
+    final selected = await _pickPlayerOption(
+      '切换线路',
+      _lineIndex,
+      Iterable<int>.generate(lines.length),
+      (index) => lines[index].name,
     );
     if (!mounted ||
         selectionGeneration != _loadSeq ||
@@ -2011,11 +1874,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     if (_usesSidePanel) _openContentDrawer();
   }
 
-  void _showComments() {
-    _contentTabs.index = 1;
-    if (_usesSidePanel) _openContentDrawer();
-  }
-
   void _openContentDrawer() {
     _chromeTimer?.cancel();
     _clearTransientInput();
@@ -2039,37 +1897,13 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   ];
 
   Future<void> _pickSpeed() async {
-    final selected = await showModalBottomSheet<double>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Padding(
-              padding: const EdgeInsets.all(AppSpacing.md),
-              child: Text(
-                '播放倍速',
-                style: Theme.of(context).textTheme.titleSmall,
-              ),
-            ),
-            Wrap(
-              spacing: AppSpacing.xs,
-              children: <Widget>[
-                for (final option in _speedOptions)
-                  ChoiceChip(
-                    label: Text('${option}x'),
-                    selected: _speed == option,
-                    onSelected: (_) => Navigator.of(context).pop(option),
-                  ),
-              ],
-            ),
-            const SizedBox(height: AppSpacing.md),
-          ],
-        ),
-      ),
+    final selected = await _pickPlayerOption(
+      '播放倍速',
+      _speed,
+      _speedOptions,
+      (rate) => '${rate}x',
     );
-    if (selected == null) return;
+    if (selected == null || !mounted) return;
     if (_useNativeAndroidVideo) {
       await _nativeVideoController.setRate(selected);
     } else {
@@ -2140,7 +1974,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         .invokeMethod<void>('videoPolicy', {
           'owner': _resolverOwner,
           'active': true,
-          'pip': true,
+          'pip': _settings.autoPip,
           'backgroundAudio': _settings.backgroundAudio,
           'brightness': _brightness,
         });
@@ -2150,6 +1984,19 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     final result = await const MethodChannel('triomi/platform')
         .invokeMethod<bool>('enterVideoPip');
     if (result != true) _toast('此设备不支持画中画');
+  }
+
+  Future<void> _toggleAutoNext() async {
+    final previous = _settings.autoNext;
+    setState(() => _settings = _settings.copyWith(autoNext: !previous));
+    try {
+      await _settings.save(_preferences);
+    } catch (_) {
+      if (!mounted || _settings.autoNext == previous) return;
+      setState(() => _settings = _settings.copyWith(autoNext: previous));
+      _toast('连播设置未保存');
+    }
+    if (mounted) _scheduleChromeHide();
   }
 
   void _menuVisibilityChanged(bool open) {
@@ -2210,22 +2057,16 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       await Future<void>.value();
       if (!mounted) return;
       switch (action) {
-        case PlayerMenuAction.skip:
-          await _pickSkipSeconds();
         case PlayerMenuAction.subtitles:
           await _pickSubtitles();
         case PlayerMenuAction.pip:
           await _enterPip();
         case PlayerMenuAction.line:
           await _pickLine();
-        case PlayerMenuAction.episodes:
-          await _showEpisodes();
         case PlayerMenuAction.retry:
           await _load();
         case PlayerMenuAction.danmakuSettings:
           await _showDanmakuSettings();
-        case PlayerMenuAction.danmakuSources:
-          await _showDanmakuSources();
         case PlayerMenuAction.toggleDanmaku:
           await _setDanmakuEnabled(!_danmakuOn);
       }
@@ -2249,35 +2090,19 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         : _player.state.tracks.subtitle
               .where((t) => t.id != 'no' && t.id != 'auto')
               .toList();
-    final selected = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            const ListTile(title: Text('字幕轨道')),
-            ListTile(
-              title: const Text('关闭字幕'),
-              onTap: () => Navigator.pop(context, 'no'),
-            ),
-            if ((native?.isEmpty ?? desktop.isEmpty))
-              const ListTile(title: Text('当前媒体没有可用字幕轨道')),
-            if (native != null)
-              for (final track in native)
-                ListTile(
-                  title: Text('${track['title']}'),
-                  onTap: () => Navigator.pop(context, '${track['id']}'),
-                )
-            else
-              for (final track in desktop)
-                ListTile(
-                  title: Text(track.title ?? track.language ?? track.id),
-                  onTap: () => Navigator.pop(context, track.id),
-                ),
-          ],
-        ),
-      ),
+    final titles = {
+      'no': '关闭字幕',
+      if (native != null)
+        for (final track in native) '${track['id']}': '${track['title']}'
+      else
+        for (final track in desktop)
+          track.id: track.title ?? track.language ?? track.id,
+    };
+    final selected = await _pickPlayerOption<String>(
+      '字幕',
+      '',
+      titles.keys,
+      (id) => titles[id]!,
     );
     if (!mounted || selected == null) return;
     if (_useNativeAndroidVideo) {
@@ -2296,20 +2121,20 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   // ---------------------------------------------------------------- 弹幕设置
 
   Future<void> _showDanmakuSettings() async {
-    var calibrate = false;
-    await _showDanmakuPanel(
-      (context) => SizedBox(
-        height: MediaQuery.sizeOf(context).height * .82,
-        child: DanmakuSettingsPanel(
-          onCalibrate: () {
-            calibrate = true;
-            Navigator.pop(context);
-          },
-        ),
+    final destination = await _showPlayerSheet<String>(
+      (context) => DanmakuSettingsPanel(
+        onCalibrate: () => Navigator.pop(context, 'calibrate'),
+        onLocal: () => Navigator.pop(context, 'local'),
       ),
-      hasHeader: true,
     );
-    if (mounted && calibrate) await _showDanmakuSources(calibrationOnly: true);
+    if (!mounted || destination == null) return;
+    await _showPlayerSheet<void>(
+      (context) => DanmakuSourcesPanel(
+        session: _danmakuSession,
+        calibrationOnly: destination == 'calibrate',
+        onEnabledChanged: destination == 'local' ? _setDanmakuEnabled : null,
+      ),
+    );
   }
 
   static String _format(Duration duration) {
@@ -2331,7 +2156,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     _danmakuClient?.close();
     _danmakuDisplay?.close();
     unawaited(_danmakuSources?.cancel());
-    _danmakuDraft.dispose();
     _danmakuSession.removeListener(_refreshDanmaku);
     _danmakuSession.dispose();
     _contentTabs.dispose();

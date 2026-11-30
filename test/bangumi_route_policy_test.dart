@@ -39,6 +39,42 @@ class _Adapter implements HttpClientAdapter {
 }
 
 void main() {
+  test(
+    'unavailable v0 mirror falls back for matching without retrying denials',
+    () async {
+      final http = FakeHttpClient((request) async {
+        final uri = Uri.parse(request.url);
+        if (uri.path.endsWith('/99')) {
+          return const SourceResponse(statusCode: 429, body: '');
+        }
+        if (uri.host == 'api.bgmapi.com') {
+          return const SourceResponse(statusCode: 502, body: '');
+        }
+        return SourceResponse(
+          statusCode: 200,
+          body: uri.path.endsWith('/episodes')
+              ? '{"data":[{"id":321,"sort":1}]}'
+              : '{"id":42,"date":"2024-01-07"}',
+        );
+      });
+      final client = BangumiPublicClient(http);
+      expect((await client.subject('42'))['id'], 42);
+      expect((await client.episodes('42')).single['id'], 321);
+      await expectLater(client.subject('99'), throwsA(isA<Exception>()));
+      expect(http.requests.map((r) => Uri.parse(r.url).host), [
+        'api.bgmapi.com',
+        'api.bgm.tv',
+        'api.bgmapi.com',
+        'api.bgm.tv',
+        'api.bgmapi.com',
+      ]);
+      expect(
+        Uri.parse(http.requests[3].url).query,
+        Uri.parse(http.requests[2].url).query,
+      );
+    },
+  );
+
   test('one persisted choice refreshes public consumers without replacing transport', () async {
     final preferences = memoryPreferences();
     final http = FakeHttpClient((_) async {

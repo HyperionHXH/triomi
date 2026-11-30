@@ -12,8 +12,13 @@ import '../../core/text/zh_converter.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/page_scaffold.dart';
+import '../library/data/anime_identity_repository.dart';
+import '../library/data/library_providers.dart';
+import '../library/data/library_repository.dart';
+import 'danmaku_sources_panel.dart';
 import 'data/danmaku_session.dart';
 import 'data/danmaku_settings.dart';
+import 'data/hybrid_danmaku_client.dart';
 import 'data/hybrid_danmaku_models.dart';
 
 class DanmakuSettingsPage extends StatelessWidget {
@@ -51,12 +56,6 @@ class DanmakuSettingsPage extends StatelessWidget {
                     Icons.extension_outlined,
                     '番剧规则与来源',
                     '${AppRoutes.sources}?type=anime',
-                  ),
-                  _nav(
-                    context,
-                    Icons.download_outlined,
-                    '下载管理',
-                    AppRoutes.downloadsFor(MediaType.anime),
                   ),
                   _navHeading(context, '应用'),
                   _nav(
@@ -110,8 +109,9 @@ class DanmakuSettingsPage extends StatelessWidget {
 /// Reused in a bounded player sheet/side panel and the full settings page.
 /// Requires the application's ProviderScope; changes publish immediately.
 class DanmakuSettingsPanel extends ConsumerStatefulWidget {
-  const DanmakuSettingsPanel({super.key, this.onCalibrate});
+  const DanmakuSettingsPanel({super.key, this.onCalibrate, this.onLocal});
   final VoidCallback? onCalibrate;
+  final VoidCallback? onLocal;
 
   @override
   ConsumerState<DanmakuSettingsPanel> createState() =>
@@ -146,15 +146,14 @@ class _DanmakuSettingsPanelState extends ConsumerState<DanmakuSettingsPanel> {
         length: 2,
         child: Column(
           children: [
-            ListTile(
-              title: const Text('弹幕设置'),
-              trailing: CloseButton(onPressed: () => Navigator.pop(context)),
+            const ListTile(
+              dense: true,
+              title: Text('弹幕设置'),
+              trailing: CloseButton(),
             ),
-            const TabBar(
-              tabs: [
-                Tab(text: '外观'),
-                Tab(text: '播放'),
-              ],
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: _QuickDanmakuTabs(),
             ),
             Expanded(
               child: TabBarView(
@@ -212,6 +211,13 @@ class _DanmakuSettingsPanelState extends ConsumerState<DanmakuSettingsPanel> {
                           title: const Text('时间校准'),
                           onTap: widget.onCalibrate,
                         ),
+                        if (widget.onLocal != null)
+                          ListTile(
+                            dense: true,
+                            leading: const Icon(Icons.file_open_outlined),
+                            title: const Text('本地弹幕'),
+                            onTap: widget.onLocal,
+                          ),
                         ListTile(
                           leading: const Icon(Icons.block_rounded),
                           title: const Text('关键词屏蔽'),
@@ -257,6 +263,14 @@ class _DanmakuSettingsPanelState extends ConsumerState<DanmakuSettingsPanel> {
                 }
               },
             ),
+          ListTile(
+            leading: const Icon(Icons.manage_search_rounded),
+            title: const Text('弹幕切换'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push<void>(
+              MaterialPageRoute(builder: (_) => const _DanmakuMatchPage()),
+            ),
+          ),
         ],
       ),
       SettingsGroup(
@@ -462,16 +476,30 @@ class _DanmakuSettingsPanelState extends ConsumerState<DanmakuSettingsPanel> {
     required IconData icon,
     bool enabled = true,
   }) => Padding(
-    padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+    padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
           children: [
-            Icon(icon),
-            const SizedBox(width: 16),
+            if (widget.onCalibrate == null) ...[
+              Icon(icon, size: 20),
+              const SizedBox(width: 12),
+            ],
             Expanded(child: Text(label)),
-            Chip(label: Text(valueLabel), visualDensity: VisualDensity.compact),
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.secondaryContainer,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                child: Text(
+                  valueLabel,
+                  style: Theme.of(context).textTheme.labelMedium,
+                ),
+              ),
+            ),
           ],
         ),
         Slider(
@@ -480,6 +508,7 @@ class _DanmakuSettingsPanelState extends ConsumerState<DanmakuSettingsPanel> {
           min: min,
           max: max,
           divisions: divisions,
+          padding: EdgeInsets.zero,
           label: valueLabel,
           onChanged: enabled ? (v) => unawaited(_update(next(v))) : null,
         ),
@@ -493,6 +522,7 @@ class _DanmakuSettingsPanelState extends ConsumerState<DanmakuSettingsPanel> {
     DanmakuSettings Function(bool) next, {
     required IconData icon,
   }) => SwitchListTile(
+    dense: widget.onCalibrate != null,
     secondary: Icon(icon),
     title: Text(title),
     value: value,
@@ -531,6 +561,130 @@ class _DanmakuSettingsPanelState extends ConsumerState<DanmakuSettingsPanel> {
       await _update(ref.read(danmakuSettingsProvider).restoreDefaults());
     }
   }
+}
+
+class _QuickDanmakuTabs extends StatelessWidget {
+  const _QuickDanmakuTabs();
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = DefaultTabController.of(context);
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, _) => SizedBox(
+        width: double.infinity,
+        child: SegmentedButton<int>(
+          showSelectedIcon: false,
+          style: const ButtonStyle(
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            visualDensity: VisualDensity.compact,
+          ),
+          segments: const [
+            ButtonSegment(value: 0, label: Text('外观')),
+            ButtonSegment(value: 1, label: Text('播放')),
+          ],
+          selected: {controller.index},
+          onSelectionChanged: (value) => controller.animateTo(value.single),
+        ),
+      ),
+    );
+  }
+}
+
+class _DanmakuMatchPage extends ConsumerWidget {
+  const _DanmakuMatchPage();
+
+  Future<void> _openEpisode(
+    BuildContext context,
+    WidgetRef ref,
+    HistoryView entry,
+  ) async {
+    final item = entry.item!;
+    final library = ref.read(libraryRepositoryProvider);
+    final identity = ref.read(animeIdentityRepositoryProvider);
+    final client = ref.read(hybridDanmakuClientProvider);
+    final preferences = ref.read(preferencesProvider);
+    try {
+      final chapters = await library.loadChapters(item.sourceId, item.remoteId);
+      final chapter = chapters
+          .where(
+            (c) =>
+                c.sourceId == item.sourceId &&
+                c.remoteId == entry.chapterRemoteId,
+          )
+          .firstOrNull;
+      if (chapter == null) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(const SnackBar(content: Text('未缓存本集目录')));
+        }
+        return;
+      }
+      final subject = await identity.subjectFor(item);
+      if (!context.mounted || ModalRoute.isCurrentOf(context) != true) return;
+      final session = DanmakuSession(client: client, preferences: preferences);
+      session.configure(
+        item: item,
+        chapter: chapter,
+        canonicalSubjectId: subject?.remoteId,
+        allowAutomatic: DanmakuSession.canMatchAutomatically(chapter, chapters),
+      );
+      session.setEnabled(true);
+      try {
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            builder: (_) => PageScaffold(
+              title: '${item.title} · ${chapter.title}',
+              child: DanmakuSourcesPanel(session: session),
+            ),
+          ),
+        );
+      } finally {
+        session.dispose();
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('无法打开本集弹幕')));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => PageScaffold(
+    title: '选择观看记录',
+    child: ref
+        .watch(historyByTypeProvider(MediaType.anime))
+        .when(
+          loading: () => const Center(child: CircularProgressIndicator()),
+          error: (_, _) => Center(
+            child: TextButton(
+              onPressed: () =>
+                  ref.invalidate(historyByTypeProvider(MediaType.anime)),
+              child: const Text('重试'),
+            ),
+          ),
+          data: (history) {
+            final entries = history
+                .where((entry) => entry.item != null)
+                .toList();
+            return entries.isEmpty
+                ? const Center(child: Text('暂无观看记录'))
+                : ListView.builder(
+                    itemCount: entries.length,
+                    itemBuilder: (context, index) {
+                      final entry = entries[index];
+                      return ListTile(
+                        title: Text(entry.item!.title),
+                        subtitle: Text(entry.chapterTitle),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => _openEpisode(context, ref, entry),
+                      );
+                    },
+                  );
+          },
+        ),
+  );
 }
 
 final _sourceChanges = StreamProvider.autoDispose(
@@ -586,10 +740,6 @@ class _DanmakuShieldState extends ConsumerState<_DanmakuShieldPage> {
         ],
       ),
       const SizedBox(height: 8),
-      const Text(
-        '支持关键词或 /正则/。安全正则支持字符类、锚点和一个可变重复项；'
-        '不支持分组、择一、环视或反向引用。每条最多 128 字，最多 256 条。',
-      ),
       if (s.blockedWords.isEmpty && s.shieldRules.isEmpty)
         const Padding(
           padding: EdgeInsets.only(top: 12),

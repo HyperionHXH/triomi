@@ -6,14 +6,11 @@ import 'package:flutter/material.dart';
 import 'data/player_settings.dart';
 
 enum PlayerMenuAction {
-  skip,
   subtitles,
   pip,
   line,
-  episodes,
   retry,
   danmakuSettings,
-  danmakuSources,
   toggleDanmaku,
 }
 
@@ -30,7 +27,6 @@ class PlayerMenu extends StatefulWidget {
     this.controller,
     this.nativeAndroid = false,
     this.lineName,
-    this.danmakuEnabled = false,
     this.volumeEnabled = true,
     this.volumeStatus,
     this.onVolumeChanged,
@@ -44,7 +40,6 @@ class PlayerMenu extends StatefulWidget {
   final MenuController? controller;
   final bool nativeAndroid;
   final String? lineName;
-  final bool danmakuEnabled;
   final bool volumeEnabled;
   final String? volumeStatus;
   final Future<double> Function(double)? onVolumeChanged;
@@ -53,7 +48,7 @@ class PlayerMenu extends StatefulWidget {
   State<PlayerMenu> createState() => _PlayerMenuState();
 }
 
-enum _MenuPage { root, speed, ratio, preferences, holdSpeed, volume, info }
+enum _MenuPage { root, volume }
 
 class _PlayerMenuState extends State<PlayerMenu> {
   late final MenuController _controller;
@@ -223,12 +218,12 @@ class _PlayerMenuState extends State<PlayerMenu> {
     );
     final viewport = _overlaySize ?? media.size;
     final width = math.min(
-      296.0,
+      224.0,
       math.max(0.0, viewport.width - menuMargin.horizontal - 16),
     );
     final height = math.max(
       0.0,
-      math.min(480.0, viewport.height - menuMargin.vertical - 16),
+      math.min(320.0, viewport.height - menuMargin.vertical - 16),
     );
     final colors = Theme.of(context).colorScheme;
     return MenuAnchor(
@@ -300,20 +295,8 @@ class _PlayerMenuState extends State<PlayerMenu> {
         _row(
           key: const ValueKey('player-menu-back'),
           icon: Icons.arrow_back_rounded,
-          label: switch (_page) {
-            _MenuPage.speed => '播放倍速',
-            _MenuPage.ratio => '画面比例',
-            _MenuPage.preferences => '播放偏好',
-            _MenuPage.holdSpeed => '长按倍速',
-            _MenuPage.volume => '音量',
-            _MenuPage.info => '预载说明',
-            _MenuPage.root => '播放设置',
-          },
-          onTap: () => _navigate(
-            _page == _MenuPage.holdSpeed
-                ? _MenuPage.preferences
-                : _MenuPage.root,
-          ),
+          label: '音量',
+          onTap: () => _navigate(_MenuPage.root),
         ),
       );
       items.add(const Divider(height: 8));
@@ -322,35 +305,12 @@ class _PlayerMenuState extends State<PlayerMenu> {
       case _MenuPage.root:
         items.addAll([
           _link(
-            'speed',
-            Icons.speed_rounded,
-            '播放倍速',
-            '${_settings.speed}×',
-            _MenuPage.speed,
-          ),
-          _link(
-            'ratio',
-            Icons.aspect_ratio_rounded,
-            '画面比例',
-            _settings.aspectRatio.label,
-            _MenuPage.ratio,
-          ),
-          _link(
-            'preferences',
-            Icons.tune_rounded,
-            '播放偏好',
-            null,
-            _MenuPage.preferences,
-          ),
-          _link(
             'volume',
             Icons.volume_up_rounded,
             '音量',
             widget.volumeStatus ?? '${(_settings.volume * 100).round()}%',
             _MenuPage.volume,
           ),
-          const Divider(height: 8),
-          _action(PlayerMenuAction.episodes, Icons.playlist_play_rounded, '选集'),
           if (widget.lineName != null)
             _action(
               PlayerMenuAction.line,
@@ -359,12 +319,6 @@ class _PlayerMenuState extends State<PlayerMenu> {
               detail: widget.lineName,
             ),
           _action(PlayerMenuAction.subtitles, Icons.subtitles_rounded, '字幕'),
-          if (widget.danmakuEnabled)
-            _action(
-              PlayerMenuAction.danmakuSources,
-              Icons.manage_search_rounded,
-              '弹幕切换',
-            ),
           if (widget.nativeAndroid)
             _action(
               PlayerMenuAction.pip,
@@ -372,81 +326,7 @@ class _PlayerMenuState extends State<PlayerMenu> {
               '画中画',
             ),
           _action(PlayerMenuAction.retry, Icons.refresh_rounded, '重新加载'),
-          const Divider(height: 8),
-          _link('info', Icons.memory_outlined, '预载说明', null, _MenuPage.info),
         ]);
-      case _MenuPage.speed:
-        for (final value in [.5, .75, 1.0, 1.25, 1.5, 2.0, 3.0]) {
-          items.add(
-            _choice(
-              'speed-$value',
-              '$value×',
-              _settings.speed == value,
-              () => _change(_settings.copyWith(speed: value)),
-            ),
-          );
-        }
-      case _MenuPage.ratio:
-        for (final ratio in VideoAspectRatio.values) {
-          items.add(
-            _choice(
-              'ratio-${ratio.name}',
-              ratio.label,
-              _settings.aspectRatio == ratio,
-              () => _change(_settings.copyWith(aspectRatio: ratio)),
-            ),
-          );
-        }
-      case _MenuPage.preferences:
-        items.addAll([
-          _choice(
-            'auto-next',
-            '同列表自动播放下一集',
-            _settings.autoNext,
-            () => _change(_settings.copyWith(autoNext: !_settings.autoNext)),
-          ),
-          if (widget.nativeAndroid)
-            _choice(
-              'auto-pip',
-              '离开应用自动画中画',
-              _settings.autoPip,
-              () => _change(_settings.copyWith(autoPip: !_settings.autoPip)),
-              detail: '关闭后按Home不弹小窗；仍可手动进入画中画',
-            ),
-          _choice(
-            'background-audio',
-            '后台音频',
-            _settings.backgroundAudio,
-            () => _change(
-              _settings.copyWith(backgroundAudio: !_settings.backgroundAudio),
-            ),
-            detail: widget.nativeAndroid ? '媒体通知与锁屏控制；退出后停止' : '最小化继续音频；退出后停止',
-          ),
-          _link(
-            'hold-speed',
-            Icons.touch_app_outlined,
-            '长按倍速',
-            '${_settings.holdSpeed}×',
-            _MenuPage.holdSpeed,
-          ),
-          _action(
-            PlayerMenuAction.skip,
-            Icons.fast_forward_rounded,
-            '跳过秒数',
-            detail: '${_settings.skipSeconds} 秒',
-          ),
-        ]);
-      case _MenuPage.holdSpeed:
-        for (final value in [1.0, 1.5, 2.0, 2.5, 3.0]) {
-          items.add(
-            _choice(
-              'hold-speed-$value',
-              '$value×',
-              _settings.holdSpeed == value,
-              () => _change(_settings.copyWith(holdSpeed: value)),
-            ),
-          );
-        }
       case _MenuPage.volume:
         items.add(
           Padding(
@@ -480,18 +360,6 @@ class _PlayerMenuState extends State<PlayerMenu> {
                       ),
                     );
                   },
-          ),
-        );
-      case _MenuPage.info:
-        items.add(
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Text(
-              '持续预载本集 · 有界内存\n\n'
-              '${widget.nativeAndroid ? '应用堆上限的 1/8，最多 128 MiB' : '最多 128 MiB'}'
-              '（不含解码器）。向本集结尾加载，满额后随播放释放并继续。'
-              '退出即释放，不写入离线下载；离线观看请使用下载管理。',
-            ),
           ),
         );
     }
@@ -538,40 +406,19 @@ class _PlayerMenuState extends State<PlayerMenu> {
     onTap: _busy ? null : () => unawaited(_act(action)),
   );
 
-  Widget _choice(
-    String id,
-    String label,
-    bool selected,
-    VoidCallback onTap, {
-    String? detail,
-  }) => Semantics(
-    selected: selected,
-    child: _row(
-      key: ValueKey('player-menu-$id'),
-      icon: selected
-          ? Icons.check_circle_rounded
-          : Icons.radio_button_unchecked_rounded,
-      label: label,
-      detail: detail,
-      selected: selected,
-      onTap: _busy ? null : onTap,
-    ),
-  );
-
   Widget _row({
     required Key key,
     required IconData icon,
     required String label,
     String? detail,
     Widget? trailing,
-    bool selected = false,
     required VoidCallback? onTap,
   }) {
     final colors = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
       child: Material(
-        color: selected ? colors.secondaryContainer : Colors.transparent,
+        color: Colors.transparent,
         borderRadius: BorderRadius.circular(10),
         child: InkWell(
           key: key,
@@ -581,13 +428,7 @@ class _PlayerMenuState extends State<PlayerMenu> {
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
             child: Row(
               children: [
-                Icon(
-                  icon,
-                  size: 20,
-                  color: selected
-                      ? colors.onSecondaryContainer
-                      : colors.onSurfaceVariant,
-                ),
+                Icon(icon, size: 20, color: colors.onSurfaceVariant),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -596,12 +437,7 @@ class _PlayerMenuState extends State<PlayerMenu> {
                     children: [
                       Text(
                         label,
-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: selected
-                              ? colors.onSecondaryContainer
-                              : colors.onSurface,
-                          fontWeight: selected ? FontWeight.w600 : null,
-                        ),
+                        style: Theme.of(context).textTheme.bodyMedium,
                       ),
                       if (detail != null)
                         Text(

@@ -67,7 +67,6 @@ class _DanmakuEpisodePickerState extends State<DanmakuEpisodePicker> {
       children: [
         ListTile(
           title: Text(widget.title),
-          subtitle: const Text('特别篇和重复编号需手动确认；只切换弹幕，不改变视频'),
           trailing: IconButton(
             tooltip: '关闭分集选择',
             onPressed: () => Navigator.pop(context),

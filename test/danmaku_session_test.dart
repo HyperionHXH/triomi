@@ -702,13 +702,7 @@ void main() {
       );
       await tester.pumpWidget(
         MaterialApp(
-          home: Scaffold(
-            body: DanmakuSourcesPanel(
-              session: session,
-              onEnabledChanged: (value) async => session.setEnabled(value),
-              onAssociate: () {},
-            ),
-          ),
+          home: Scaffold(body: DanmakuSourcesPanel(session: session)),
         ),
       );
       await tester.pumpAndSettle();
@@ -733,51 +727,40 @@ void main() {
     },
   );
 
-  testWidgets(
-    'phone and short desktop matching panel scroll to manual links and local import',
-    (tester) async {
-      final session = DanmakuSession(
-        client: _Client(),
-        preferences: memoryPreferences(),
-      );
-      addTearDown(session.dispose);
-      session.configure(
-        item: item,
-        chapter: chapter1,
-        canonicalSubjectId: null,
-      );
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetDevicePixelRatio);
-      addTearDown(tester.view.resetPhysicalSize);
-      for (final size in [const Size(320, 640), const Size(900, 300)]) {
-        session.setEnabled(true);
-        await session.selectSources(DanmakuProviderKind.values.toSet());
-        tester.view.physicalSize = size;
-        await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: Center(
-                child: SizedBox(
-                  width: 560,
-                  child: DanmakuSourcesPanel(
-                    session: session,
-                    onEnabledChanged: (value) async =>
-                        session.setEnabled(value),
-                    onAssociate: () {},
-                  ),
-                ),
+  testWidgets('phone and short desktop matching panel scroll to manual links', (
+    tester,
+  ) async {
+    final session = DanmakuSession(
+      client: _Client(),
+      preferences: memoryPreferences(),
+    );
+    addTearDown(session.dispose);
+    session.configure(item: item, chapter: chapter1, canonicalSubjectId: null);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    for (final size in [const Size(320, 640), const Size(900, 300)]) {
+      session.setEnabled(true);
+      await session.selectSources(DanmakuProviderKind.values.toSet());
+      tester.view.physicalSize = size;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 560,
+                child: DanmakuSourcesPanel(session: session),
               ),
             ),
           ),
-        );
-        expect(find.text('发送弹幕'), findsNothing);
-        await tester.ensureVisible(
-          find.byKey(const ValueKey('danmaku-bilibili-url')),
-        );
-        await tester.pumpAndSettle();
-        await tester.ensureVisible(find.text('导入本地弹幕'));
-        expect(find.text('导入本地弹幕').hitTestable(), findsOneWidget);
-      }
-    },
-  );
+        ),
+      );
+      expect(find.text('发送弹幕'), findsNothing);
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('danmaku-bilibili-url')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('导入本地弹幕'), findsNothing);
+    }
+  });
 }

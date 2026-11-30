@@ -6,8 +6,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:triomi/features/player/data/player_settings.dart';
 import 'package:triomi/features/player/player_menu.dart';
 
-import 'fixtures/fake_preferences.dart';
-
 class _MenuHarness extends StatefulWidget {
   const _MenuHarness({
     super.key,
@@ -74,7 +72,6 @@ class _MenuHarnessState extends State<_MenuHarness> {
                     lineName: widget.features
                         ? List.filled(30, 'source').join()
                         : null,
-                    danmakuEnabled: widget.features,
                     onVisibilityChanged: visibility.add,
                     onSettingsChanged: (value) async {
                       await widget.onSave?.call(value);
@@ -113,32 +110,6 @@ Future<void> _tap(WidgetTester tester, String id) async {
 }
 
 void main() {
-  testWidgets(
-    'automatic PiP preference persists without disabling manual PiP',
-    (tester) async {
-      final preferences = memoryPreferences();
-      final key = GlobalKey<_MenuHarnessState>();
-      await tester.pumpWidget(
-        _MenuHarness(
-          key: key,
-          onSave: (settings) => settings.save(preferences),
-        ),
-      );
-      await _open(tester);
-      await _tap(tester, 'preferences');
-      await _tap(tester, 'auto-pip');
-      expect(PlayerSettings.load(preferences).autoPip, isFalse);
-      await _tap(tester, 'back');
-      await _tap(tester, 'action-pip');
-      expect(key.currentState!.actions, [PlayerMenuAction.pip]);
-      await PlayerSettings.load(preferences)
-          .copyWith(speed: 1.5)
-          .save(preferences);
-      expect(PlayerSettings.load(preferences).autoPip, isFalse);
-      await tester.pumpWidget(const SizedBox());
-      await tester.pumpAndSettle();
-    },
-  );
   testWidgets(
     'desktop volume keeps continuous app gain through normal settings callback',
     (tester) async {
@@ -237,64 +208,6 @@ void main() {
   );
 
   testWidgets(
-    'settings apply immediately and retain selections after reopening',
-    (tester) async {
-      final key = GlobalKey<_MenuHarnessState>();
-      final applied = <PlayerSettings>[];
-      await tester.pumpWidget(
-        _MenuHarness(
-          key: key,
-          onSave: (value) async {
-            applied.add(value);
-          },
-        ),
-      );
-      await _open(tester);
-      await _tap(tester, 'speed');
-      await _tap(tester, 'speed-1.5');
-      expect(key.currentState!.settings.speed, 1.5);
-      expect(
-        find.ancestor(
-          of: find.byKey(const ValueKey('player-menu-speed-1.5')),
-          matching: find.byWidgetPredicate(
-            (widget) =>
-                widget is Semantics && widget.properties.selected == true,
-          ),
-        ),
-        findsOneWidget,
-      );
-      await _tap(tester, 'back');
-      await _tap(tester, 'ratio');
-      await _tap(tester, 'ratio-ratio4x3');
-      expect(key.currentState!.settings.aspectRatio, VideoAspectRatio.ratio4x3);
-      await _tap(tester, 'back');
-      await _tap(tester, 'preferences');
-      await _tap(tester, 'auto-next');
-      await _tap(tester, 'background-audio');
-      await _tap(tester, 'hold-speed');
-      await _tap(tester, 'hold-speed-2.5');
-      expect(key.currentState!.settings.autoNext, isFalse);
-      expect(key.currentState!.settings.backgroundAudio, isTrue);
-      expect(key.currentState!.settings.holdSpeed, 2.5);
-      await _tap(tester, 'back');
-      await _tap(tester, 'back');
-      await _tap(tester, 'volume');
-      final slider = find.byKey(const ValueKey('player-menu-volume-slider'));
-      await tester.drag(slider, const Offset(-80, 0));
-      await tester.pumpAndSettle();
-      expect(key.currentState!.settings.volume, lessThan(1));
-      expect(applied, hasLength(6));
-      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-      await tester.pumpAndSettle();
-      await _open(tester);
-      await _tap(tester, 'speed');
-      expect(key.currentState!.settings.speed, 1.5);
-      expect(key.currentState!.visibility, [true, false, true]);
-      expect(tester.takeException(), isNull);
-    },
-  );
-
-  testWidgets(
     'outside taps dismiss without toggling playback and system back closes menu',
     (tester) async {
       final key = GlobalKey<_MenuHarnessState>();
@@ -308,7 +221,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(key.currentState!.outsideTaps, 1);
       await _open(tester);
-      await _tap(tester, 'preferences');
+      await _tap(tester, 'volume');
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(key.currentState!.visibility, [true, false, true, false]);
@@ -377,7 +290,7 @@ void main() {
           await _open(tester);
           final scroll = find
               .ancestor(
-                of: find.byKey(const ValueKey('player-menu-speed')),
+                of: find.byKey(const ValueKey('player-menu-volume')),
                 matching: find.byType(SingleChildScrollView),
               )
               .first;
@@ -386,14 +299,10 @@ void main() {
           expect(rect.right, lessThanOrEqualTo(size.width - padding.right));
           expect(rect.top, greaterThanOrEqualTo(padding.top));
           expect(rect.bottom, lessThanOrEqualTo(size.height - padding.bottom));
-          expect(rect.width, lessThanOrEqualTo(296));
-          await _tap(tester, 'info');
+          expect(rect.width, lessThanOrEqualTo(224));
+          await _tap(tester, 'volume');
           await _tap(tester, 'back');
-          await _tap(tester, 'speed');
-          await _tap(tester, 'speed-3.0');
-          await _tap(tester, 'back');
-          await _tap(tester, 'ratio');
-          await _tap(tester, 'ratio-ratio1x1');
+          await _tap(tester, 'action-line');
           expect(tester.takeException(), isNull);
           await tester.pumpWidget(const SizedBox());
           await tester.pumpAndSettle();
@@ -412,10 +321,7 @@ void main() {
         _MenuHarness(key: key, features: false, onAction: (_) => action.future),
       );
       await _open(tester);
-      expect(
-        find.byKey(const ValueKey('player-menu-action-danmakuSources')),
-        findsNothing,
-      );
+      expect(find.text('弹幕切换'), findsNothing);
       expect(
         find.byKey(const ValueKey('player-menu-action-line')),
         findsNothing,
@@ -435,14 +341,16 @@ void main() {
   );
 
   testWidgets(
-    'playback menu offers direct source matching, not duplicate bottom controls',
+    'overflow keeps only operations not available on either transport bar',
     (tester) async {
       final key = GlobalKey<_MenuHarnessState>();
       await tester.pumpWidget(_MenuHarness(key: key));
       await _open(tester);
-      await _tap(tester, 'action-danmakuSources');
-      expect(key.currentState!.actions, [PlayerMenuAction.danmakuSources]);
-      expect(key.currentState!.visibility.last, isFalse);
+      for (final label in ['弹幕切换', '播放偏好', '播放倍速', '画面比例', '选集', '预载说明']) {
+        expect(find.text(label), findsNothing);
+      }
+      await _tap(tester, 'action-pip');
+      expect(key.currentState!.actions, [PlayerMenuAction.pip]);
     },
   );
 
@@ -456,14 +364,13 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(_MenuHarness(key: key));
     await _open(tester);
-    await _tap(tester, 'preferences');
+    await _tap(tester, 'volume');
     tester.view.physicalSize = const Size(640, 240);
     await tester.pumpAndSettle();
     expect(key.currentState!.visibility, [true, false]);
     await _open(tester);
-    await _tap(tester, 'speed');
-    await _tap(tester, 'speed-1.25');
-    expect(key.currentState!.settings.speed, 1.25);
+    await _tap(tester, 'action-subtitles');
+    expect(key.currentState!.actions, [PlayerMenuAction.subtitles]);
     expect(tester.takeException(), isNull);
   });
 
@@ -483,12 +390,14 @@ void main() {
         ),
       );
       await _open(tester);
-      await _tap(tester, 'speed');
-      await _tap(tester, 'speed-1.5');
-      expect(key.currentState!.settings.speed, 1);
+      await _tap(tester, 'volume');
+      final slider = tester.widget<Slider>(find.byType(Slider));
+      slider.onChangeEnd!(.5);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Slider>(find.byType(Slider)).value, 1);
       expect(tester.takeException(), isNull);
       fail = false;
-      await tester.tap(find.byKey(const ValueKey('player-menu-speed-1.5')));
+      tester.widget<Slider>(find.byType(Slider)).onChangeEnd!(.5);
       await tester.pump();
       expect(find.byType(LinearProgressIndicator), findsOneWidget);
       await tester.pumpWidget(const SizedBox());

@@ -447,19 +447,6 @@ void main() {
     },
   );
 
-  test('local preview renders without entering the seekable timeline', () {
-    final controller = configured();
-    addTearDown(controller.dispose);
-    controller.update(const Duration(seconds: 2), playing: false);
-    expect(controller.preview('  本机预览  '), isTrue);
-    expect(controller.active.single.text, '本机预览');
-    controller.seek(Duration.zero);
-    controller.update(const Duration(seconds: 2), playing: false);
-    expect(controller.active, isEmpty);
-    controller.enabled = false;
-    expect(controller.preview('已关闭'), isFalse);
-  });
-
   testWidgets(
     'global source toggles persist and resetting display preserves shielding',
     (tester) async {
