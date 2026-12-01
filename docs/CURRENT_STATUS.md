@@ -6,6 +6,8 @@
 
 Mac 静态分析通过，定向 Flutter 回归 344 项通过、1 项按平台跳过，巡检工具 16 项通过。USB iPhone（iOS 15.8.3）独立应用 452 项通过、零失败，覆盖原生实播、连播与弹幕设置、漫画更新、插件更新确认及 IPA 身份核验。XML 文件读取边界在 Mac 上执行了生产 Swift 逻辑；本地模拟器因缺少 Swift WebKit 运行库未能启动 XCTest，不计为通过。未覆盖手机上的正式 Triomi。
 
+已从 `772a21c3d4` 独立发布 [v0.18.7-ios.212](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.7-ios.212)。[GitHub Actions 46579233997](https://github.com/HyperionHXH/triomi/actions/runs/46579233997) 的编译和发布均通过。四项公开资产已重新下载核验，IPA 为 14,508,178 字节，SHA-256 `631210bacc4abdaa736d2d25a949f539ea4901500c6eb49b4fdb74b3e44e4b88`；包内身份、版本、更新清单和校验和一致，66 个既有发布的资产未变。独立验收 App 已移除，手机正式版仍为 0.18.3 / 208。
+
 ## iOS 主线同步：0.18.3 / 构建 208
 
 合入主线 `b6b6df9..542914f`：统一 WebDAV 连接、收藏与历史同步和应用备份页面；补完路线独立同步；精简番剧概览、封面外观和应用更新。保留 iOS 原生播放、GitHub 限流回退、修订号比较和 IPA 核验后外部交接。
