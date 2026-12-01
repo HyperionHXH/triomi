@@ -1309,12 +1309,6 @@ void main() {
         await pumpFor();
       }
 
-      Future<void> openDanmakuAction(String action) async {
-        await openPlayerMenu();
-        await tapKey('player-menu-danmaku');
-        await tapKey('player-menu-action-$action');
-      }
-
       await until(
         () =>
             find.byType(DanmakuOverlay).evaluate().isNotEmpty &&
@@ -1366,7 +1360,7 @@ void main() {
       await pumpFor();
       expect(overlay().enabled, isFalse);
       expect(overlay().active, isEmpty);
-      await tester.tap(find.byTooltip('开启弹幕'));
+      await tester.tap(find.byTooltip('打开弹幕'));
       await pumpFor();
       expect(overlay().enabled, isTrue);
       final beforeSkip = timeline().value;
@@ -1385,33 +1379,23 @@ void main() {
       await screenshot(
         '06_anime_player_controls.png',
         AppRoutes.player,
-        '生产锚定播放菜单，含 iOS 画中画、播放偏好、弹幕与预载入口',
+        '生产精简播放菜单保留 iOS 手动画中画',
       );
-      await tapKey('player-menu-preferences');
-      final backgroundAudio = PlayerSettings.load(fixtures.preferences)
-          .backgroundAudio;
-      await tapKey('player-menu-background-audio');
-      expect(
-        PlayerSettings.load(fixtures.preferences).backgroundAudio,
-        !backgroundAudio,
-      );
-      await screenshot(
-        '06_anime_player_settings.png',
-        AppRoutes.player,
-        '生产播放偏好实际切换后台音频；未声明锁屏验收',
-      );
-      await tapKey('player-menu-back');
-      await tapKey('player-menu-speed');
-      await tapKey('player-menu-speed-1.25');
+      await tester.binding.handlePopRoute();
+      await pumpFor();
+      final currentSpeed = PlayerSettings.load(fixtures.preferences).speed;
+      await tester.tap(find.byTooltip('倍速 · ${currentSpeed}x'));
+      await pumpFor();
+      await tapText('1.25x');
       expect(PlayerSettings.load(fixtures.preferences).speed, 1.25);
       await screenshot(
         '06_anime_player_speed.png',
         AppRoutes.player,
         '生产倍速菜单实际保存 1.25 倍速',
       );
-      await tapKey('player-menu-back');
-      await tapKey('player-menu-ratio');
-      await tapKey('player-menu-ratio-ratio4x3');
+      await tester.tap(find.byTooltip('视频比例'));
+      await pumpFor();
+      await tapText('4:3');
       expect(
         PlayerSettings.load(fixtures.preferences).aspectRatio,
         VideoAspectRatio.ratio4x3,
@@ -1421,7 +1405,7 @@ void main() {
         AppRoutes.player,
         '生产画面比例菜单实际保存 4:3 比例',
       );
-      await tapKey('player-menu-back');
+      await openPlayerMenu();
       await tapKey('player-menu-info');
       expect(find.textContaining('AVPlayer').evaluate(), isNotEmpty);
       await screenshot(
@@ -1430,8 +1414,82 @@ void main() {
         'iOS 原生预载说明与系统管理缓冲边界；没有虚构可调缓冲设置',
       );
       await tapKey('player-menu-back');
-      await tapKey('player-menu-danmaku');
-      await tapKey('player-menu-action-danmakuSources');
+      await tester.binding.handlePopRoute();
+      await pumpFor();
+      await showPlayerControls();
+      await tester.tap(find.byTooltip('弹幕设置'));
+      await pumpFor();
+      expect(find.byType(DanmakuSettingsPanel), findsOneWidget);
+      final topChip = find.widgetWithText(FilterChip, '顶部');
+      await tester.ensureVisible(topChip);
+      await tester.tap(topChip);
+      await pumpFor();
+      expect(container.read(danmakuSettingsProvider).showTop, isFalse);
+      await screenshot(
+        '06_danmaku_display_settings.png',
+        AppRoutes.player,
+        '生产播放器弹幕显示设置实际关闭顶部类型，即时生效',
+      );
+      Navigator.of(tester.element(find.byType(DanmakuSettingsPanel))).pop();
+      await pumpFor();
+      await showPlayerControls();
+      await tester.tap(find.byTooltip('播放'));
+      final resumed = timeline().value;
+      await until(
+        () => timeline().value >= resumed + 500,
+        'resume must advance real native position after settings interaction',
+      );
+      router.pop();
+      await pumpFor();
+
+      await go(AppRoutes.settings);
+      await tapText('播放偏好');
+      final backgroundAudio = PlayerSettings.load(fixtures.preferences)
+          .backgroundAudio;
+      await tapText('后台音频');
+      expect(
+        PlayerSettings.load(fixtures.preferences).backgroundAudio,
+        !backgroundAudio,
+      );
+      await screenshot(
+        '06_anime_player_settings.png',
+        AppRoutes.settings,
+        '通用设置的播放偏好保存后台音频；未声明锁屏验收',
+      );
+      Navigator.of(tester.element(find.text('后台音频'))).pop();
+      await pumpFor();
+
+      await identity.confirm(LoopbackDanmakuClient.subject, anime);
+      await tapText('弹幕设置');
+      const poolLabels = ['BiliBili', 'Gamer', 'Animeko'];
+      bool poolEnabled(String label) => tester
+          .widget<SwitchListTile>(find.widgetWithText(SwitchListTile, label))
+          .value;
+      for (final label in poolLabels) {
+        expect(poolEnabled(label), isTrue);
+        await tapText(label);
+        expect(poolEnabled(label), isFalse);
+        expect(poolLabels.where((other) => other != label).every(poolEnabled), isTrue);
+        await tapText(label);
+        expect(poolEnabled(label), isTrue);
+      }
+      await tapText('弹幕切换');
+      final chapterTitle = fixtures.catalog(MediaType.anime).first.title;
+      final historyEntry = find.byWidgetPredicate(
+        (widget) =>
+            widget is ListTile &&
+            widget.title is Text &&
+            (widget.title as Text).data == anime.title &&
+            widget.subtitle is Text &&
+            (widget.subtitle as Text).data == chapterTitle,
+      );
+      await until(
+        () => historyEntry.evaluate().length == 1,
+        'global danmaku matching must list the watched fixture episode',
+      );
+      await tester.ensureVisible(historyEntry);
+      await tester.tap(historyEntry);
+      await pumpFor();
       final sourcePanel = find.byType(DanmakuSourcesPanel);
       final session = tester.widget<DanmakuSourcesPanel>(sourcePanel).session;
       await until(
@@ -1444,25 +1502,10 @@ void main() {
       );
       await screenshot(
         '06_danmaku_sources.png',
-        AppRoutes.player,
+        AppRoutes.danmakuSettings,
         'B站、Animeko、Gamer 三个生产独立池，内容来自只读 loopback 夹具',
       );
       for (final kind in DanmakuProviderKind.values) {
-        await tapKey('danmaku-source-${kind.name}');
-        expect(session.includes(kind), isFalse);
-        expect(session.source(kind).comments, isEmpty);
-        expect(
-          DanmakuProviderKind.values
-              .where((other) => other != kind)
-              .every(session.includes),
-          isTrue,
-          reason: 'each pool switch must be independent',
-        );
-        await tapKey('danmaku-source-${kind.name}');
-        await until(
-          () => session.source(kind).comments.isNotEmpty,
-          '${kind.name} must reload independently',
-        );
         final card = find.ancestor(
           of: find.byKey(ValueKey('danmaku-status-${kind.name}')),
           matching: find.byType(Card),
@@ -1473,7 +1516,7 @@ void main() {
         await pumpFor();
         await screenshot(
           '06_danmaku_${kind.name}_pool.png',
-          AppRoutes.player,
+          AppRoutes.danmakuSettings,
           '生产 ${kind.name} 独立池分集选择器，明确使用夹具目录',
         );
         await tapText('夹具 ${kind.name} · 第 2 集');
@@ -1501,41 +1544,10 @@ void main() {
       }
       await screenshot(
         '06_danmaku_offsets.png',
-        AppRoutes.player,
+        AppRoutes.danmakuSettings,
         '生产独立池按本集保存偏移；Gamer 分集纠正与偏移可见',
       );
-      final allSources = find.byKey(const ValueKey('danmaku-source-off'));
-      await tester.ensureVisible(allSources);
-      await tester.tap(allSources);
-      await pumpFor();
-      expect(session.enabled, isFalse);
-      expect(overlay().enabled, isFalse);
-      await tapKey('danmaku-source-all');
-      expect(session.enabled, isTrue);
-      expect(DanmakuProviderKind.values.every(session.includes), isTrue);
       Navigator.of(tester.element(sourcePanel)).pop();
-      await pumpFor();
-      await openDanmakuAction('danmakuSettings');
-      expect(find.byType(DanmakuSettingsPanel), findsOneWidget);
-      final topChip = find.widgetWithText(FilterChip, '顶部');
-      await tester.tap(topChip);
-      await pumpFor();
-      expect(container.read(danmakuSettingsProvider).showTop, isFalse);
-      await screenshot(
-        '06_danmaku_display_settings.png',
-        AppRoutes.player,
-        '生产播放器弹幕显示设置实际关闭顶部类型，即时生效',
-      );
-      Navigator.of(tester.element(find.byType(DanmakuSettingsPanel))).pop();
-      await pumpFor();
-      await showPlayerControls();
-      await tester.tap(find.byTooltip('播放'));
-      final resumed = timeline().value;
-      await until(
-        () => timeline().value >= resumed + 500,
-        'resume must advance real native position after source/settings interaction',
-      );
-      router.pop();
       await pumpFor();
 
       // Downloads and account/settings pages remain logged out and credential-free.
@@ -1635,7 +1647,7 @@ void main() {
           '/anime/settings' => '追番设置',
           '/manga/settings' => '漫画设置',
           '/novel/settings' => '小说设置',
-          AppRoutes.webdav => 'WebDAV 收藏与历史',
+          AppRoutes.webdav => 'WebDAV 同步与备份',
           AppRoutes.tracking => '追踪账号',
           AppRoutes.lkAccount => '还没有登录轻之国度',
           AppRoutes.lnsAccount => '还没有登录轻书架',

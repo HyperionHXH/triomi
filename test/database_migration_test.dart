@@ -94,6 +94,7 @@ void main() {
   sqlite3.Database openRaw() => sqlite3.sqlite3.open(dbFile.path);
 
   void restoreReleasedDownloadsSchema(sqlite3.Database raw) {
+    raw.execute('DROP TABLE manga_update_chapters');
     raw.execute('ALTER TABLE histories DROP COLUMN manga_part');
     for (final statement in restoreV12SourceMetadataStatements()) {
       raw.execute(statement);
@@ -212,6 +213,43 @@ void main() {
     expect(download['total_pages'], isNull);
     expect(download['speed_bytes_per_second'], 0);
     raw.close();
+  });
+
+  test('v15 manga update upgrade keeps the last check and stores new chapters', () async {
+    createV1Database(seed: true);
+    final prepared = AppDatabase.forTesting(NativeDatabase(dbFile));
+    await prepared.into(prepared.mangaUpdates).insert(
+      MangaUpdatesCompanion.insert(
+        sourceId: 'manga',
+        remoteId: 'book',
+        status: const Value('failed'),
+      ),
+    );
+    await prepared.close();
+    final old = openRaw();
+    old.execute('DROP TABLE manga_update_chapters');
+    old.execute('PRAGMA user_version = 15');
+    old.close();
+
+    final upgraded = AppDatabase.forTesting(NativeDatabase(dbFile));
+    try {
+      expect((await upgraded.select(upgraded.mangaUpdates).getSingle()).status, 'failed');
+      await upgraded.into(upgraded.mangaUpdateChapters).insert(
+        MangaUpdateChaptersCompanion.insert(
+          sourceId: 'manga',
+          remoteId: 'book',
+          chapterId: 'new-chapter',
+          discoveredAt: DateTime.utc(2026, 11, 30),
+        ),
+      );
+      expect(
+        (await upgraded.select(upgraded.mangaUpdateChapters).getSingle()).chapterId,
+        'new-chapter',
+      );
+      expect((await LibraryRepository(upgraded).listLibrary()), hasLength(2));
+    } finally {
+      await upgraded.close();
+    }
   });
 
   test('v8 category migration preserves manual links and content before hidden rules persist', () async {

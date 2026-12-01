@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,6 +14,7 @@ import 'package:triomi/features/player/data/danmaku_overlay.dart';
 import 'package:triomi/features/player/data/danmaku_session.dart';
 import 'package:triomi/features/player/data/danmaku_settings.dart';
 import 'package:triomi/features/player/data/hybrid_danmaku_client.dart';
+import 'package:triomi/features/player/data/hybrid_danmaku_codec.dart';
 import 'package:triomi/features/player/data/hybrid_danmaku_models.dart';
 
 import 'fixtures/fake_http_client.dart';
@@ -138,6 +140,42 @@ class _Client extends HybridDanmakuClient {
 Future<void> settleSession() => Future<void>.delayed(Duration.zero);
 
 void main() {
+  test('Bilibili XML calibrates locally and never leaks across episodes', () {
+    final session = DanmakuSession(
+      client: _Client(),
+      preferences: memoryPreferences(),
+    )..setEnabled(true);
+    addTearDown(session.dispose);
+    session.configure(item: item, chapter: chapter1, canonicalSubjectId: null);
+    final bytes = Uint8List.fromList(
+      utf8.encode('''<i>
+      <d p="1.25,5,25,16711680,0,0,reader,1">本地 &amp; 弹幕</d>
+      <d p="2,7,25,16777215">脚本模式</d>
+      <d p="NaN,1,25,16777215">无效时间</d>
+    </i>'''),
+    );
+    session.setLocalComments(HybridDanmakuCodec.localXml(bytes));
+    session.setLocalOffset(1.5);
+    final c = session.comments.single;
+    expect(
+      (c.time, c.text, c.mode, c.color, c.user),
+      (2.75, '本地 & 弹幕', 5, 0xff0000, 'local:reader'),
+    );
+    session.setEnabled(false);
+    expect(session.comments, isEmpty);
+    session.setEnabled(true);
+    expect(session.comments.single.time, 2.75);
+    session.configure(item: item, chapter: chapter2, canonicalSubjectId: null);
+    expect(session.comments, isEmpty);
+    expect(session.localCount, 0);
+    expect(
+      () => HybridDanmakuCodec.localXml(
+        Uint8List.fromList(utf8.encode('<!DOCTYPE i><i/>')),
+      ),
+      throwsFormatException,
+    );
+  });
+
   test('independent Gamer toggle retains already loaded pools and persists combinations', () async {
     final prefs = memoryPreferences();
     final client = _Client()..gamerAvailable = true;
@@ -668,14 +706,10 @@ void main() {
             home: Scaffold(
               body: Builder(
                 builder: (context) => MediaQuery(
-                  data: MediaQuery.of(context)
-                      .copyWith(viewInsets: EdgeInsets.only(bottom: inset)),
-                  child: DanmakuSourcesPanel(
-                    session: session,
-                    onEnabledChanged: (value) async =>
-                        session.setEnabled(value),
-                    onAssociate: () {},
+                  data: MediaQuery.of(context).copyWith(
+                    viewInsets: EdgeInsets.only(bottom: inset),
                   ),
+                  child: DanmakuSourcesPanel(session: session),
                 ),
               ),
             ),
@@ -683,14 +717,24 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
-        final toggle = find.byKey(const ValueKey('danmaku-source-animeko'));
-        await tester.ensureVisible(toggle);
+        final card = find.ancestor(
+          of: find.byKey(const ValueKey('danmaku-status-animeko')),
+          matching: find.byType(Card),
+        );
+        final choice = find.descendant(of: card, matching: find.text('选择分集'));
+        await tester.ensureVisible(choice);
         await tester.pumpAndSettle();
-        final wasIncluded = session.includes(DanmakuProviderKind.animeko);
-        await tester.tap(toggle);
+        await tester.tap(choice);
         await tester.pumpAndSettle();
-        expect(session.includes(DanmakuProviderKind.animeko), !wasIncluded);
-        expect(session.includes(DanmakuProviderKind.gamer), isTrue);
+        final selected = session.source(DanmakuProviderKind.animeko).selected;
+        final next = selected?.number == 2 ? 1 : 2;
+        await tester.tap(find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text('真实分集 $next'),
+        ));
+        await tester.pumpAndSettle();
+        expect(session.source(DanmakuProviderKind.animeko).selected?.number, next);
+        expect(session.source(DanmakuProviderKind.bilibili).selected?.number, 1);
       }
     },
   );
@@ -713,13 +757,7 @@ void main() {
       MediaQuery(
         data: const MediaQueryData(viewInsets: EdgeInsets.only(bottom: -300)),
         child: MaterialApp(
-          home: Scaffold(
-            body: DanmakuSourcesPanel(
-              session: session,
-              onEnabledChanged: (value) async => session.setEnabled(value),
-              onAssociate: () {},
-            ),
-          ),
+          home: Scaffold(body: DanmakuSourcesPanel(session: session)),
         ),
       ),
     );
@@ -752,13 +790,7 @@ void main() {
       );
       await tester.pumpWidget(
         MaterialApp(
-          home: Scaffold(
-            body: DanmakuSourcesPanel(
-              session: session,
-              onEnabledChanged: (value) async => session.setEnabled(value),
-              onAssociate: () {},
-            ),
-          ),
+          home: Scaffold(body: DanmakuSourcesPanel(session: session)),
         ),
       );
       await tester.pumpAndSettle();
@@ -783,61 +815,40 @@ void main() {
     },
   );
 
-  testWidgets(
-    'phone and short desktop panel scroll, explain read-only sources and offer no send action',
-    (tester) async {
-      final session = DanmakuSession(
-        client: _Client(),
-        preferences: memoryPreferences(),
-      );
-      addTearDown(session.dispose);
-      session.configure(
-        item: item,
-        chapter: chapter1,
-        canonicalSubjectId: null,
-      );
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetDevicePixelRatio);
-      addTearDown(tester.view.resetPhysicalSize);
-      for (final size in [const Size(320, 640), const Size(900, 300)]) {
-        session.setEnabled(true);
-        await session.selectSources(DanmakuProviderKind.values.toSet());
-        tester.view.physicalSize = size;
-        await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: Center(
-                child: SizedBox(
-                  width: 560,
-                  child: DanmakuSourcesPanel(
-                    session: session,
-                    onEnabledChanged: (value) async =>
-                        session.setEnabled(value),
-                    onAssociate: () {},
-                  ),
-                ),
+  testWidgets('phone and short desktop matching panel scroll to manual links', (
+    tester,
+  ) async {
+    final session = DanmakuSession(
+      client: _Client(),
+      preferences: memoryPreferences(),
+    );
+    addTearDown(session.dispose);
+    session.configure(item: item, chapter: chapter1, canonicalSubjectId: null);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    for (final size in [const Size(320, 640), const Size(900, 300)]) {
+      session.setEnabled(true);
+      await session.selectSources(DanmakuProviderKind.values.toSet());
+      tester.view.physicalSize = size;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 560,
+                child: DanmakuSourcesPanel(session: session),
               ),
             ),
           ),
-        );
-        expect(find.text('发送弹幕'), findsNothing);
-        await tester.ensureVisible(
-          find.byKey(const ValueKey('danmaku-bilibili-url')),
-        );
-        await tester.pumpAndSettle();
-        expect(tester.takeException(), isNull);
-        await tester.ensureVisible(
-          find.byKey(const ValueKey('danmaku-source-animeko')),
-        );
-        await tester.tap(find.byKey(const ValueKey('danmaku-source-animeko')));
-        await tester.pumpAndSettle();
-        expect(session.enabled, isTrue);
-        expect(session.includes(DanmakuProviderKind.animeko), isFalse);
-        expect(session.includes(DanmakuProviderKind.gamer), isTrue);
-        await tester.tap(find.byKey(const ValueKey('danmaku-source-off')));
-        await tester.pumpAndSettle();
-        expect(session.enabled, isFalse);
-      }
-    },
-  );
+        ),
+      );
+      expect(find.text('发送弹幕'), findsNothing);
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('danmaku-bilibili-url')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('导入本地弹幕'), findsNothing);
+    }
+  });
 }

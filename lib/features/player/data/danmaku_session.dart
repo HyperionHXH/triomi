@@ -25,15 +25,7 @@ class DanmakuSourceState {
 /// This object never owns or waits for the video decoder.
 class DanmakuSession extends ChangeNotifier {
   DanmakuSession({required this._client, required this.preferences}) {
-    final saved = preferences.get<Object?>(_selectionKey);
-    final names = saved is List ? saved.whereType<String>().toSet() : {saved};
-    _selection.addAll(
-      saved == null || saved == 'both'
-          ? DanmakuProviderKind.values
-          : DanmakuProviderKind.values.where(
-              (kind) => names.contains(kind.name),
-            ),
-    );
+    _selection = readDanmakuSources(preferences);
     try {
       final raw = jsonDecode(preferences.get<String>(_bindingsKey) ?? '{}');
       if (raw is Map) {
@@ -51,7 +43,7 @@ class DanmakuSession extends ChangeNotifier {
     }
   }
 
-  static const _selectionKey = 'danmaku.readonly.sources';
+  static const selectionKey = 'danmaku.readonly.sources';
   static const _bindingsKey = 'danmaku.readonly.bindings';
   final Preferences preferences;
   HybridDanmakuClient _client;
@@ -64,7 +56,17 @@ class DanmakuSession extends ChangeNotifier {
   int _generation = 0;
   bool _disposed = false;
   bool enabled = false;
-  final _selection = <DanmakuProviderKind>{};
+  late final Set<DanmakuProviderKind> _selection;
+  List<DanmakuComment> _localComments = const [];
+  int get localCount => _localComments.length;
+  double localOffset = 0;
+
+  void setLocalOffset(double seconds) {
+    if (_disposed || !seconds.isFinite || seconds.abs() > 3600) return;
+    localOffset = seconds;
+    _notify();
+  }
+
   String? subjectId;
   String? associationError;
   String? _bindingKey;
@@ -75,6 +77,13 @@ class DanmakuSession extends ChangeNotifier {
 
   DanmakuSourceState source(DanmakuProviderKind kind) => _states[kind]!;
   bool includes(DanmakuProviderKind kind) => _selection.contains(kind);
+
+  void setLocalComments(List<DanmakuComment> comments) {
+    if (_disposed || _bindingKey == null) return;
+    _localComments = comments;
+    localOffset = 0;
+    _notify();
+  }
 
   static bool specialChapter(Chapter chapter) => RegExp(
     r'(?:\b(?:SP|OP|ED|PV|OVA|OAD|ONA|SPECIAL)\s*\d*\b|特别篇|特別篇|特典|总集篇|總集篇|番外|预告|預告)',
@@ -145,6 +154,10 @@ class DanmakuSession extends ChangeNotifier {
         _automatic == allowAutomatic) {
       return;
     }
+    if (_bindingKey != key) {
+      _localComments = const [];
+      localOffset = 0;
+    }
     _bindingKey = key;
     _chapter = chapter;
     subjectId = canonicalSubjectId;
@@ -181,6 +194,12 @@ class DanmakuSession extends ChangeNotifier {
   }
 
   Future<void> selectSources(Set<DanmakuProviderKind> sources) async {
+    applySources(sources);
+    await storeDanmakuSources(preferences, sources);
+  }
+
+  void applySources(Set<DanmakuProviderKind> sources) {
+    if (setEquals(_selection, sources)) return;
     final previous = Set<DanmakuProviderKind>.of(_selection);
     _selection
       ..clear()
@@ -200,10 +219,6 @@ class DanmakuSession extends ChangeNotifier {
       }
     }
     _notify();
-    await preferences.set(_selectionKey, [
-      for (final kind in DanmakuProviderKind.values)
-        if (includes(kind)) kind.name,
-    ]);
   }
 
   void restart({bool fetch = true}) {
@@ -462,6 +477,20 @@ class DanmakuSession extends ChangeNotifier {
         );
       }
     }
+    for (final comment in _localComments) {
+      final time = comment.time + localOffset;
+      if (time >= 0 && seen.add(((time * 1000).round(), comment.text))) {
+        result.add(
+          DanmakuComment(
+            time: time,
+            text: comment.text,
+            mode: comment.mode,
+            color: comment.color,
+            user: comment.user.isEmpty ? '' : 'local:${comment.user}',
+          ),
+        );
+      }
+    }
     return result..sort((a, b) => a.time.compareTo(b.time));
   }
 
@@ -480,3 +509,20 @@ class DanmakuSession extends ChangeNotifier {
     super.dispose();
   }
 }
+
+Set<DanmakuProviderKind> readDanmakuSources(Preferences preferences) {
+  final saved = preferences.get<Object?>(DanmakuSession.selectionKey);
+  final names = saved is List ? saved.whereType<String>().toSet() : {saved};
+  return {
+    for (final kind in DanmakuProviderKind.values)
+      if (saved == null || saved == 'both' || names.contains(kind.name)) kind,
+  };
+}
+
+Future<void> storeDanmakuSources(
+  Preferences preferences,
+  Set<DanmakuProviderKind> sources,
+) => preferences.set(DanmakuSession.selectionKey, [
+  for (final kind in DanmakuProviderKind.values)
+    if (sources.contains(kind)) kind.name,
+]);

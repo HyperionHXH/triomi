@@ -71,7 +71,10 @@ mixin CatalogOffersState<T extends ConsumerStatefulWidget> on ConsumerState<T> {
   final Set<String> _installingIds = {};
   int _loadGeneration = 0;
 
-  Future<void> loadCatalog() async {
+  /// [awaitRepositories] waits for every enabled repository before returning.
+  /// Update checks use it so "no updates" is never reported from a partially
+  /// loaded repository set; browsing keeps the default responsive behavior.
+  Future<void> loadCatalog({bool awaitRepositories = false}) async {
     final generation = ++_loadGeneration;
     final repositories = ref
         .read(catalogRepositoriesProvider)
@@ -89,8 +92,9 @@ mixin CatalogOffersState<T extends ConsumerStatefulWidget> on ConsumerState<T> {
         ..clear()
         ..addAll(repositories.map((repository) => repository.id));
     });
+    final pending = <Future<void>>[];
     for (final repository in repositories) {
-      unawaited(() async {
+      final request = () async {
         final result = await ref
             .read(catalogRepositoryLoaderProvider)
             .load(repository);
@@ -99,7 +103,9 @@ mixin CatalogOffersState<T extends ConsumerStatefulWidget> on ConsumerState<T> {
           catalogRepositoryResults[repository.id] = result;
           loadingRepositories.remove(repository.id);
         });
-      }());
+      }();
+      pending.add(request);
+      unawaited(request);
     }
     try {
       final entries = await ref.read(sourceCatalogLoaderProvider)();
@@ -116,6 +122,7 @@ mixin CatalogOffersState<T extends ConsumerStatefulWidget> on ConsumerState<T> {
         catalogLoadError = error;
       });
     }
+    if (awaitRepositories) await Future.wait(pending);
   }
 
   List<CatalogOffer> get catalogOffers => [

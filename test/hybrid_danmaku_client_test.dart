@@ -188,6 +188,36 @@ HybridDanmakuClient _client(_Http http, {_Bangumi? bangumi}) =>
     HybridDanmakuClient(http: http, bangumi: bangumi ?? _Bangumi(http));
 
 void main() {
+  test(
+    'gateway failures fall back to the exact public Bangumi episode page',
+    () async {
+      final api = FakeHttpClient(
+        (_) async => const SourceResponse(statusCode: 502, body: ''),
+      );
+      final web = _Http((uri) {
+        expect(uri.toString(), 'https://bgm.tv/subject/400602/ep');
+        return utf8.encode('''
+        <div id="headerSubject"><a class="focus" href="/subject/400602/ep">章节</a></div>
+        <div id="columnInSubjectA"><div class="line_detail"><ul class="line_list">
+        <li class="cat">本篇</li><li><h6><a href="/ep/1227087">1.冒険の終わり</a></h6></li>
+        <li class="cat">特别篇</li><li><h6><a href="/ep/1227099">1.特别篇</a></h6></li>
+        </ul></div></div>''');
+      });
+      final client = HybridDanmakuClient(
+        http: web,
+        bangumi: BangumiPublicClient(api),
+      );
+      final episodes = await client.animekoEpisodes('400602');
+      expect(episodes.map((e) => (e.id, e.number, e.special)), [
+        ('1227087', 1.0, false),
+        ('1227099', null, true),
+      ]);
+      expect(api.requests.map((r) => Uri.parse(r.url).host), [
+        'api.bgmapi.com',
+        'api.bgm.tv',
+      ]);
+    },
+  );
   group('strict codecs', () {
     test(
       'Bilibili uses progress milliseconds, RGB and documented field IDs',

@@ -116,6 +116,71 @@ Future<void> _openManagement(
   }
 }
 
+Future<void> _waitForPlugin(WidgetTester tester, bool Function() ready) async {
+  final deadline = DateTime.now().add(const Duration(seconds: 5));
+  do {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump(const Duration(milliseconds: 16));
+  } while (!ready() && DateTime.now().isBefore(deadline));
+  expect(ready(), isTrue, reason: 'The plugin UI operation must complete');
+}
+
+void _installedUpdateTest() {
+  testWidgets(
+    'host-recorded plugins offer only newer builds and require confirmation',
+    (tester) async {
+      const package = 'eu.kanade.tachiyomi.extension.all.mangadex';
+      const other = 'eu.kanade.tachiyomi.extension.all.other';
+      final signer = List.filled(64, 'a').join();
+      final preferences = memoryPreferences();
+      await preferences.set('mihon.repositories', [
+        'https://example.com/index.json',
+      ]);
+      await preferences.set('mihon.installedPackages', {other: '1.6.0'});
+      await preferences.set('mihon.hostStatus', {
+        for (final id in [package, other])
+          id: {'ok': true, 'versionCode': 106000, 'signerSha256': signer},
+      });
+      final http = FakeHttpClient((request) async {
+        expect(request.url, 'https://example.com/index.json');
+        return SourceResponse(
+          statusCode: 200,
+          body: jsonEncode({
+            'name': '测试仓库',
+            'extensionList': {
+              'extensions': [
+                {...extensionJson(), 'versionCode': 106001},
+                {
+                  ...extensionJson(packageName: other),
+                  'versionCode': 105999,
+                  'versionName': '1.5.9',
+                },
+              ],
+            },
+          }),
+        );
+      });
+      await _openManagement(tester, preferences, http);
+      await tester.tap(find.byTooltip('检查插件更新'));
+      await tester.pumpAndSettle();
+      final update = find.widgetWithText(TextButton, '更新');
+      expect(update, findsOneWidget);
+      await tester.tap(update);
+      await tester.pumpAndSettle();
+      expect(find.text('更新 MangaDex'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(http.requests.map((request) => request.url), [
+        'https://example.com/index.json',
+      ]);
+      expect(find.widgetWithText(TextButton, '更新'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+}
+
 Future<void> _repositories(WidgetTester tester) async {
   await tester.tap(find.byType(PopupMenuButton<String>).first);
   await tester.pump();
@@ -173,6 +238,7 @@ Future<void> _enterRepository(
 }
 
 void main() {
+  _installedUpdateTest();
   TestWidgetsFlutterBinding.ensureInitialized();
   test('modern repository content warning retains explicit NSFW declaration in browse filtering', () {
     final index = MihonRepositoryParser.parse(
@@ -835,9 +901,9 @@ void main() {
       expect(find.text('original-repository-pin'), findsOneWidget);
       expect(find.text('selected-repository-pin'), findsNothing);
       await tester.tap(find.widgetWithText(TextButton, '取消'));
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)),
-      );
+      await _waitForPlugin(tester, () =>
+          find.byType(CircularProgressIndicator).evaluate().isEmpty &&
+          find.byType(LinearProgressIndicator).evaluate().isEmpty);
       await tester.pumpAndSettle();
       expect(preferences.get<Object?>('mihon.installedPackages'), isNull);
       expect(find.text('MangaDex'), findsOneWidget);
@@ -1088,12 +1154,8 @@ void main() {
       await tester.tap(find.byTooltip('添加插件'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
-      for (var round = 0; round < 6; round++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 20)),
-        );
-        await tester.pump();
-      }
+      final reinstall = find.byTooltip('重新安装扩展');
+      await _waitForPlugin(tester, () => reinstall.evaluate().isNotEmpty);
       expect(find.byTooltip('重新安装扩展'), findsOneWidget);
       tester
           .widget<IconButton>(
@@ -1102,12 +1164,9 @@ void main() {
             ),
           )
           .onPressed!();
-      for (var round = 0; round < 6; round++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 20)),
-        );
-        await tester.pump();
-      }
+      await _waitForPlugin(tester, () =>
+          http.requests.any((request) => request.url.endsWith('/mangadex.apk')) &&
+          find.byType(CircularProgressIndicator).evaluate().isEmpty);
       expect(
         http.requests.where((request) => request.url.endsWith('/mangadex.apk')),
         hasLength(1),

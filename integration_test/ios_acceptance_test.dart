@@ -1,4 +1,6 @@
 import '../test/completion_routes_webdav_test.dart' as route_sync;
+import '../test/ios_plugin_library_test.dart' as ios_plugins;
+import '../test/manga_updates_page_test.dart' as manga_updates;
 import '../test/novel_illustration_retry_test.dart' as illustration_retry;
 import '../test/profile_page_test.dart' as profile_routes;
 import '../test/search_isolation_test.dart' as search_parity;
@@ -31,6 +33,8 @@ void main() {
   mainline_sync.main();
   reader_state.main();
   manga_zoom.main();
+  manga_updates.main();
+  ios_plugins.main();
   profile_routes.main();
   route_sync.main();
   webdav_ui.main();

@@ -225,7 +225,8 @@ void main() {
   var sharePinned = false;
 
   setUp(() async {
-    root = await Directory.systemTemp.createTemp('triomi-ios-update-test-');
+    final temporary = Directory(await Directory.systemTemp.resolveSymbolicLinks());
+    root = await temporary.createTemp('triomi-ios-update-test-');
     transport = _Transport();
     service = _Service(transport);
     stages.clear();

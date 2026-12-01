@@ -1,5 +1,10 @@
 # Triomi 主线执行清单
 
+## iOS 0.18.7 / 构建 212
+
+- [x] Mac 定向回归 344 项、独立 USB iPhone 验收 452 项通过，覆盖漫画更新、兼容插件更新和播放／弹幕改动。
+- [ ] 通过本地验收后独立发布 IPA，并核对公开资产。
+
 ## iOS 0.18.3 / 构建 208
 
 - [x] 同步主线 0.18.2 和 0.18.3 的 WebDAV、补完路线及界面改动，合入 E-Hentai 官方旧规则迁移。
@@ -138,6 +143,18 @@
 - [x] 安装器/导入/加载/JS初始化能力检查，缺失依赖不落库；目录显示支持/缺失并阻止未知网关安装。
 - [x] 全量本地回归、原平台构建、应用与匹配规则提交推送。
 - [x] 确切提交macOS编译/原生桥/实际iOS契约/截图录屏验收，下载相同提交IPA并记录证据（2a25ab0/41761181957，Actions未签名IPA；不新发Release）。
+
+## 当前增量：0.18.7 播放控制与弹幕匹配
+
+修复弹幕匹配的公共资料网关故障；分集匹配和播放偏好移入通用设置。顶栏提供自动连播，底栏保留倍速与比例，三点菜单不重复列出这些操作。[0.18.7 已发布](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.7)，Android 和 Windows 正式文件均已回下载核验。验收见 [CURRENT_STATUS](CURRENT_STATUS.md)。
+
+## 当前增量：0.18.6 弹幕设置与本地导入
+
+对照 Kazumi 的播放栏、弹幕切换和两套设置，加入只在当前集使用的本地 XML 与本机预览。[0.18.6 已发布](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.6)，Android 和 Windows 正式文件均已回下载核验，来源研究和验收见 [CURRENT_STATUS](CURRENT_STATUS.md)。
+
+## 当前增量：0.18.5 漫画更新与插件升级
+
+按日期展示新章节，按来源收纳检查未完成项，插件库提供主动检查和确认升级。原 API35 设备使用 Keiyoushi 公开仓库完成 MangaFire 与 MangaDex 的安装升级、重启和复查，旧安装漏报已修复。[0.18.5 已发布](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.5)，Android 和 Windows 正式文件均已公开回下载核验。见 [CURRENT_STATUS](CURRENT_STATUS.md)。
 
 ## 当前增量：R197 阅读与聚合搜索精简
 

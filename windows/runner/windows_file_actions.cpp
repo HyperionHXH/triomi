@@ -192,7 +192,8 @@ bool HandleWindowsFileAction(HWND owner, const std::string& method,
   const bool font = method == "pickFontFile";
   const bool image = method == "pickImage";
   const bool comic = method == "pickLocalComic";
-  if (!font && !image && !comic && method != "pickDirectory" &&
+  const bool danmaku = method == "pickDanmakuXml";
+  if (!font && !image && !comic && !danmaku && method != "pickDirectory" &&
       method != "saveImageToGallery") return false;
   try {
     if (method == "saveImageToGallery") {
@@ -206,15 +207,25 @@ bool HandleWindowsFileAction(HWND owner, const std::string& method,
     const COMDLG_FILTERSPEC fontFilter[] = {{L"Fonts (TTF / OTF)", L"*.ttf;*.otf"}};
     const COMDLG_FILTERSPEC imageFilter[] = {{L"Images", L"*.png;*.jpg;*.jpeg;*.webp;*.gif;*.avif;*.bmp"}};
     const COMDLG_FILTERSPEC comicFilter[] = {{L"Comic archives or images", L"*.zip;*.cbz;*.png;*.jpg;*.jpeg;*.webp;*.gif;*.avif"}};
+    const COMDLG_FILTERSPEC danmakuFilter[] = {{L"Danmaku XML", L"*.xml"}};
     std::wstring path;
     const HRESULT hr = Pick(owner, directory, font ? fontFilter :
-        (image ? imageFilter : comicFilter), 1, &path);
+        (image ? imageFilter : (danmaku ? danmakuFilter : comicFilter)), 1, &path);
     if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
       result->Success();
       return true;
     }
     if (FAILED(hr)) {
       result->Error("picker_failed", "Cannot read Windows dialog selection");
+      return true;
+    }
+    if (danmaku) {
+      std::vector<uint8_t> bytes;
+      if (Extension(path) != L".xml" || !ReadSelected(path, 2 * 1024 * 1024, &bytes, true)) {
+        result->Error("read_failed", "Select a readable XML file of 1 byte to 2 MiB");
+      } else {
+        result->Success(EncodableValue(std::move(bytes)));
+      }
       return true;
     }
     if (font || image) {

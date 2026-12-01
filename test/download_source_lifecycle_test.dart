@@ -1060,12 +1060,12 @@ void main() {
             source.id,
             'book',
           )).firstWhere((row) => row.chapterRemoteId == expected);
-          for (var attempt = 0; attempt < 200; attempt++) {
-            if ((await repository.rowById(completed.id))!.status == 'done') {
-              break;
-            }
-            await Future<void>.delayed(const Duration(milliseconds: 5));
-          }
+          await repository.watchGroups().firstWhere((groups) {
+            return groups.any((group) => group.entries.any(
+              (entry) => entry.row.id == completed.id &&
+                  entry.status == DownloadStatus.done,
+            ));
+          }).timeout(const Duration(seconds: 10));
           expect((await repository.rowById(completed.id))!.status, 'done');
           expect(source.requested, [
             expected,

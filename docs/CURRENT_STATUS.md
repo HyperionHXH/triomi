@@ -1,5 +1,11 @@
 # Triomi 当前状态
 
+## iOS 主线同步：0.18.7 / 构建 212
+
+同步 `542914f..fc16c00`：按日期查看新漫画章节、按来源重试，精简播放器入口，统一在线弹幕匹配并支持从 iOS「文件」选择本集 XML。保留 AVPlayer、自动与手动画中画、后台音频和 IPA 交接。iOS 插件可检查同源的兼容 JS/API 规则更新，经确认后保留来源身份与启用状态，不执行 APK。
+
+Mac 静态分析通过，定向 Flutter 回归 344 项通过、1 项按平台跳过，巡检工具 16 项通过。USB iPhone（iOS 15.8.3）独立应用 452 项通过、零失败，覆盖原生实播、连播与弹幕设置、漫画更新、插件更新确认及 IPA 身份核验。XML 文件读取边界在 Mac 上执行了生产 Swift 逻辑；本地模拟器因缺少 Swift WebKit 运行库未能启动 XCTest，不计为通过。未覆盖手机上的正式 Triomi。
+
 ## iOS 主线同步：0.18.3 / 构建 208
 
 合入主线 `b6b6df9..542914f`：统一 WebDAV 连接、收藏与历史同步和应用备份页面；补完路线独立同步；精简番剧概览、封面外观和应用更新。保留 iOS 原生播放、GitHub 限流回退、修订号比较和 IPA 核验后外部交接。
@@ -183,6 +189,41 @@ Windows真实程序已通过新增2项文件SQLite/生产路由阅读验收：�
 
 196/648e405的42468991179已通过所有原生准备/设备打包/桥/JSC/综合验收，官方API预取三个架构闭合下载故障。主巡检仍在恢复输入断言失败，但新严格输出已证明第二个EditableText是来源网址SelectableText内部的readOnly控件，不是先前判断的新旧路由；该判断纠正。197限定为TextFormField内部编辑控件。补本地夹具baseUrl使同一SelectableText真实出现，先红精确复现Too many elements、改定位后4项生产UI回归全通过且analyze零问题；生产页面/数据/网络不改。保留87图和严格唯一断言，不用first绕过。
 
+## 0.18.7：播放控制与弹幕匹配（构建 212，已发布并完成公开核验）
+
+「通用设置 → 弹幕设置」统一管理来源及分集匹配；「播放偏好」保留自动小窗、后台音频和长按倍速。播放器顶栏使用自动连播替代评论快捷键，评论仍在选集区；三点菜单不再重复列出倍速、比例、选集和弹幕。移除只做本机预览的输入框；本集 XML 和时间校准留在弹幕快捷设置。快捷设置使用紧凑的两项分段标签，倍速、比例、线路和字幕使用小弹层。合并共享的 WebDAV 入口，保留「我的」中的入口；移除小说下载、漫画插件管理和番剧观看历史的同范围重复入口。
+
+三路自动匹配共享的 Bangumi 资料镜像返回 HTTP 502。作品与分集 JSON 在镜像 HTTP 502／503／504 时改读官方同一路径；Animeko 的分集 JSON 仍遇网关故障时，读同作品的 Bangumi 官方分集页，不猜测分集 ID 或特别篇集号。原 Android API35 最终验收包从设置匹配《小林家的龙女仆》第 1 集，读到 B 站 5442 条、Animeko 26 条。Gamer 对该样本未找到分集；另一已知视频 ID 的官方接口返回 1388 条，不计为应用内匹配通过。
+
+定向回归 121 项通过，变更范围静态分析无问题。原 Android API35 保数据安装，实播验证自动连播开关、横屏精简菜单和弹幕设置；关闭自动小窗后按 Home 无小窗，开启后同一应用进入系统画中画。Windows 原生播放器集成测试实播本地媒体，验证倍速即刻生效、连播持久化、菜单与弹幕快捷设置、退出面板不换解码器；Windows Release 的 EXE 版本为 `0.18.7+212`。
+
+[标签 CI](https://github.com/HyperionHXH/triomi/actions/runs/46363422021) 四项通过；[正式发布流水线](https://github.com/HyperionHXH/triomi/actions/runs/46364606788) 的 Android、Windows 和发布任务全部通过，源码为 [`fe01d1686b`](https://github.com/HyperionHXH/triomi/commit/fe01d1686b764eda33f5942ef9c96c78012bf093)。[0.18.7](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.7) 五个公开文件回下载后，大小和 SHA-256 与 GitHub 一致，四个载荷与 `SHA256SUMS.txt` 一致。正式 APK 的包名、版本码 212、原生产证书、v2 签名及 Mihon ABI 128 项均通过核对；Windows ZIP 的 466 个文件与更新清单逐项匹配，MSI 完成字节核验、未安装。iOS 未更新。
+
+## 0.18.6：弹幕界面与本地 XML（构建 211，已发布并完成公开核验）
+
+按用户的两张截图及 [Kazumi 文档](https://kazumi.app/docs/intro/module-details) 对齐弹幕入口：底栏相邻开关、设置和宽屏本机预览；右上角菜单打开「弹幕切换」；播放内设置分「外观／播放」，全局设置按「来源／屏蔽／显示／样式」排列。保留倍速、快进、上一集与已有分集纠正。预览仅在本机显示，不发布弹幕。
+
+来源调研：[Animeko](https://animeko.org/wiki/faq) 的独立弹幕池、BiliBili 和 Gamer 已接入；[弹弹play](https://doc.dandanplay.com/open) 有独立弹幕池，但官方接入需申请应用凭据，不借用其他应用的凭据。[弹弹play](https://doc.dandanplay.com/faq/load-danmaku.html) 和 [DanmuTV](https://github.com/hsq1820/DanmuTV) 支持本地 XML；本版采用此兼容方式，文件只在当前播放集生效，可校准或移除。[Jellyfin Danmu](https://github.com/cxfksword/jellyfin-plugin-danmu)、[danmu_api](https://github.com/huangxd-/danmu_api) 可由用户自建，列有优酷、爱奇艺、腾讯视频、芒果 TV 等来源；项目开源不代表其上游提供通用公开接口，不将这些站或默认代理内置为新弹幕池。
+
+弹幕、播放器定向回归 111 项通过；亮画面底栏、横屏快捷面板调整后，播放器及菜单 18 项复验通过，静态分析无问题。最终 Android 验收 APK 保数据覆盖安装到原 API35，设备文件 SHA-256 `f74ca2bc17256eab2a239d323823fb5b1736f37faf67e1a7c9625a32c7038d37`。真实视频验证横屏弹幕开关、快捷设置、时间校准入口、系统选择器导入并渲染 XML；换集不串入本地弹幕，最终包复验导入 6 条及移除。试播时部分在线来源返回 HTTP 502，不计为在线来源可用性通过。
+
+[标签 CI](https://github.com/HyperionHXH/triomi/actions/runs/46334433047) 四个任务成功，Flutter 测试 2039 项通过、1 项跳过，静态分析无问题。[正式发布流水线](https://github.com/HyperionHXH/triomi/actions/runs/46335557732) 的 Android、Windows 和发布任务全部成功，源码为 `6c8ab39f083a3287ae439f903aa7b016a74f42fd`。[0.18.6](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.6) 五个公开文件均完整回下载，大小及 SHA-256 与 GitHub 一致，四个载荷与 `SHA256SUMS.txt` 一致。Android 包名、211 版本码、原生产证书、v2 签名及 Mihon ABI 128 项通过核对；Windows ZIP 的 466 个文件逐项匹配更新清单，MSI 完成字节核验、未安装。iOS 未更新。
+
+## 0.18.5：漫画更新与插件升级（构建 210，已发布并完成公开核验）
+
+参考 Komikku 的日期分组和章节行，漫画更新页展示最近发现的章节，并提供封面、未读状态、阅读和单章下载。章节记录与最近一次检查结果分开保存，重复检查无新增时保留原记录。待检查和失败项在底部面板按来源归组，可只重试该来源。插件库可检查已配置仓库，按已安装版本号和发布者签名筛选更新，用户确认后沿用原安装校验。
+
+漫画更新、插件管理和数据库迁移定向回归共 81 项通过，变更范围静态分析无问题。原 API35 设备保数据覆盖安装首份试用包，APK 的设备 SHA-256 与本机一致（`42b2e8ed2c93b2b8e30f7a547dfbc6b1eff7db5514e83520501caabcde27f6a1`）。真实重试 MangaDex 开放 API 后，待检查项消失，最近检查时间刷新，本次没有新章节。
+
+原 API35 设备已通过插件库添加 Keiyoushi 公开仓库。首次索引请求遇到 TLS 握手中断，随后由应用内检查成功读取仓库。MangaFire 从 1.6.34 检出 1.6.39，取消后仍是旧版本，重新确认后下载安装并加载 7 个来源。强停重开后仍是 1.6.39，同仓库复查时 MangaFire 更新按钮消失，其他待更新插件仍在列表。
+
+MangaDex 的旧安装缺少独立的安装列表记录，原检查因此漏报。回归先复现缺少更新按钮，修正后根据宿主记录的版本号和签名筛选，测试通过，变更范围静态分析无问题。修正版试用包保数据覆盖安装，设备 SHA-256 与本机一致（`96a12d1c0ac0479d2e638320fb2a18d7f83f9969fb28bc3724919f0859f98399`）。应用从同一仓库检出 MangaDex 1.6.5（106005），测试时在界面确认后，从 1.6.0（106000）升级，宿主加载 62 个来源。强停重开后两个插件均保留新版本，复查时其更新按钮消失，Webtoons 与 xkcd 仍显示可升级。用户已确认发布 Android 和 Windows 补丁版本。
+
+`v0.18.4` 的标签 CI 有一项迁移测试失败。旧测试固定断言 schema 15，本次迁移后为 16。删除冗余的版本数字断言，保留从旧库迁移、重开及读取原缓存和阅读状态的断言。保留原标签记录，正式发布使用 `v0.18.5`。
+
+冻结发布源码 `b97a33594bf125f8d26d530fb670aa5a5514722a`。[标签 CI](https://github.com/HyperionHXH/triomi/actions/runs/45107754862) 四项任务成功，Flutter 测试 2037 项通过、1 项跳过，静态分析无问题。[Android／Windows 正式发布流程](https://github.com/HyperionHXH/triomi/actions/runs/45108935486) 三项任务成功，[0.18.5 已公开发布](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.5)。
+
+五项公开资产完整回下载，字节数和 SHA-256 与 GitHub 资产信息一致，四个载荷与 `SHA256SUMS.txt` 一致。Android APK 核验原包名、版本 0.18.5／210、原生产证书、v2 签名和 Mihon ABI 128 项；Windows ZIP 的 466 个文件逐一匹配更新清单，MSI 核对字节和摘要，未执行安装。独立 iOS 发布未改。
 
 ## 0.18.3：设置优化与 WebDAV 单页（已发布并完成公开核验）
 

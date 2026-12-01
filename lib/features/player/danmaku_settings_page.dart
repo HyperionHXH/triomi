@@ -3,26 +3,115 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
+import '../../core/models/media_type.dart';
+import '../../core/router/app_router.dart';
+import '../../core/storage/preferences.dart';
 import '../../core/text/zh_converter.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/page_scaffold.dart';
+import '../library/data/anime_identity_repository.dart';
+import '../library/data/library_providers.dart';
+import '../library/data/library_repository.dart';
+import 'danmaku_sources_panel.dart';
+import 'data/danmaku_session.dart';
 import 'data/danmaku_settings.dart';
+import 'data/hybrid_danmaku_client.dart';
+import 'data/hybrid_danmaku_models.dart';
 
 class DanmakuSettingsPage extends StatelessWidget {
   const DanmakuSettingsPage({super.key});
 
   @override
-  Widget build(BuildContext context) =>
-      const PageScaffold(title: '弹幕设置', child: DanmakuSettingsPanel());
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      if (constraints.maxWidth < 850) {
+        return const PageScaffold(title: '弹幕设置', child: DanmakuSettingsPanel());
+      }
+      return PageScaffold(
+        title: '设置',
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(
+              width: 224,
+              child: ListView(
+                padding: const EdgeInsets.all(12),
+                children: [
+                  _navHeading(context, '播放'),
+                  ListTile(
+                    selected: true,
+                    shape: const StadiumBorder(),
+                    selectedTileColor: Theme.of(context)
+                        .colorScheme
+                        .secondaryContainer,
+                    leading: const Icon(Icons.speaker_notes_outlined),
+                    title: const Text('弹幕设置'),
+                  ),
+                  _navHeading(context, '资源'),
+                  _nav(
+                    context,
+                    Icons.extension_outlined,
+                    '番剧规则与来源',
+                    '${AppRoutes.sources}?type=anime',
+                  ),
+                  _navHeading(context, '应用'),
+                  _nav(
+                    context,
+                    Icons.tune_outlined,
+                    '通用设置',
+                    AppRoutes.settings,
+                  ),
+                ],
+              ),
+            ),
+            const VerticalDivider(width: 1),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                    child: Text(
+                      '弹幕设置',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                  ),
+                  const Expanded(child: DanmakuSettingsPanel()),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    },
+  );
+
+  Widget _navHeading(BuildContext context, String title) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+    child: Text(
+      title,
+      style: Theme.of(context).textTheme.titleSmall
+          ?.copyWith(color: Theme.of(context).colorScheme.primary),
+    ),
+  );
+
+  Widget _nav(BuildContext context, IconData icon, String title, String path) =>
+      ListTile(
+        leading: Icon(icon),
+        title: Text(title),
+        onTap: () => context.push(path),
+      );
 }
 
 /// Reused in a bounded player sheet/side panel and the full settings page.
 /// Requires the application's ProviderScope; changes publish immediately.
 class DanmakuSettingsPanel extends ConsumerStatefulWidget {
-  const DanmakuSettingsPanel({super.key, this.inPlayer = false});
-  final bool inPlayer;
+  const DanmakuSettingsPanel({super.key, this.onCalibrate, this.onLocal});
+  final VoidCallback? onCalibrate;
+  final VoidCallback? onLocal;
 
   @override
   ConsumerState<DanmakuSettingsPanel> createState() =>
@@ -42,215 +131,590 @@ class _DanmakuSettingsPanelState extends ConsumerState<DanmakuSettingsPanel> {
       ScaffoldMessenger.maybeOf(context)
           ?.showSnackBar(SnackBar(content: Text(message)));
 
+  Future<void> _showRules() => Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      builder: (_) =>
+          const PageScaffold(title: '关键词屏蔽', child: _DanmakuShieldPage()),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
-    final settings = ref.watch(danmakuSettingsProvider);
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final wide = constraints.maxWidth >= 820;
-        final sections = [
-          _display(settings),
-          _style(settings),
-          _playback(settings),
-          _shield(settings),
-          _Section(
-            title: '设置与来源',
-            children: [
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.restore),
-                title: const Text('恢复默认显示设置'),
-                subtitle: const Text('保留全部屏蔽规则、屏蔽用户和来源匹配'),
-                onTap: _reset,
-              ),
-              const Text(
-                '来源匹配、分集纠正和时间偏移在播放器「弹幕来源」中调整。'
-                '来源是否有弹幕取决于该站点的内容覆盖与网络可用性，当前提供只读弹幕。',
-              ),
-            ],
-          ),
-        ];
-        return ListView(
-          key: PageStorageKey('danmaku-settings-${widget.inPlayer}'),
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+    final s = ref.watch(danmakuSettingsProvider);
+    if (widget.onCalibrate != null) {
+      return DefaultTabController(
+        length: 2,
+        child: Column(
           children: [
-            if (widget.inPlayer)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: Text(
-                  '弹幕设置 · 即时生效',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-              ),
-            if (wide)
-              Wrap(
-                spacing: 16,
-                runSpacing: 16,
+            const ListTile(
+              dense: true,
+              title: Text('弹幕设置'),
+              trailing: CloseButton(),
+            ),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: _QuickDanmakuTabs(),
+            ),
+            Expanded(
+              child: TabBarView(
                 children: [
-                  for (final section in sections)
-                    SizedBox(
-                      width: (constraints.maxWidth - 48) / 2,
-                      child: section,
+                  _list('appearance', [
+                    SettingsGroup(
+                      title: '显示效果',
+                      children: [
+                        _font(s),
+                        _opacity(s),
+                        _area(s),
+                        _lineHeight(s),
+                      ],
                     ),
+                    SettingsGroup(
+                      title: '弹幕类型',
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Wrap(
+                            spacing: 8,
+                            children: [
+                              _chip(
+                                '滚动',
+                                s.showScroll,
+                                (v) => s.copyWith(showScroll: v),
+                              ),
+                              _chip(
+                                '顶部',
+                                s.showTop,
+                                (v) => s.copyWith(showTop: v),
+                              ),
+                              _chip(
+                                '底部',
+                                s.showBottom,
+                                (v) => s.copyWith(showBottom: v),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ]),
+                  _list('playback', [
+                    SettingsGroup(
+                      title: '速度',
+                      children: [_duration(s), _followRate(s)],
+                    ),
+                    SettingsGroup(
+                      title: '校准与过滤',
+                      children: [
+                        _conversion(s),
+                        ListTile(
+                          leading: const Icon(Icons.sync_rounded),
+                          title: const Text('时间校准'),
+                          onTap: widget.onCalibrate,
+                        ),
+                        if (widget.onLocal != null)
+                          ListTile(
+                            dense: true,
+                            leading: const Icon(Icons.file_open_outlined),
+                            title: const Text('本地弹幕'),
+                            onTap: widget.onLocal,
+                          ),
+                        ListTile(
+                          leading: const Icon(Icons.block_rounded),
+                          title: const Text('关键词屏蔽'),
+                          onTap: _showRules,
+                        ),
+                      ],
+                    ),
+                  ]),
                 ],
-              )
-            else
-              for (final section in sections)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 16),
-                  child: section,
-                ),
+              ),
+            ),
           ],
-        );
-      },
-    );
+        ),
+      );
+    }
+    final preferences = ref.watch(preferencesProvider);
+    ref.watch(_sourceChanges);
+    final sources = readDanmakuSources(preferences);
+    return _list('global', [
+      SettingsGroup(
+        title: '弹幕来源',
+        children: [
+          for (final (kind, label, icon) in const [
+            (DanmakuProviderKind.bilibili, 'BiliBili', Icons.live_tv_rounded),
+            (DanmakuProviderKind.gamer, 'Gamer', Icons.sports_esports_rounded),
+            (DanmakuProviderKind.animeko, 'Animeko', Icons.forum_rounded),
+          ])
+            SwitchListTile(
+              secondary: Icon(icon),
+              title: Text(label),
+              value: sources.contains(kind),
+              onChanged: (enabled) async {
+                final next = readDanmakuSources(preferences);
+                if (enabled) {
+                  next.add(kind);
+                } else {
+                  next.remove(kind);
+                }
+                try {
+                  await storeDanmakuSources(preferences, next);
+                } catch (_) {
+                  if (mounted) _message('来源设置未能保存，请重试');
+                }
+              },
+            ),
+          ListTile(
+            leading: const Icon(Icons.manage_search_rounded),
+            title: const Text('弹幕切换'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push<void>(
+              MaterialPageRoute(builder: (_) => const _DanmakuMatchPage()),
+            ),
+          ),
+        ],
+      ),
+      SettingsGroup(
+        title: '弹幕屏蔽',
+        children: [
+          ListTile(
+            leading: const Icon(Icons.block_rounded),
+            title: const Text('关键词屏蔽'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _showRules,
+          ),
+        ],
+      ),
+      SettingsGroup(
+        title: '弹幕显示',
+        children: [
+          _conversion(s),
+          _area(s),
+          _duration(s),
+          _lineHeight(s),
+          _followRate(s),
+          _switch(
+            '顶部弹幕',
+            s.showTop,
+            (v) => s.copyWith(showTop: v),
+            icon: Icons.vertical_align_top,
+          ),
+          _switch(
+            '底部弹幕',
+            s.showBottom,
+            (v) => s.copyWith(showBottom: v),
+            icon: Icons.vertical_align_bottom,
+          ),
+          _switch(
+            '滚动弹幕',
+            s.showScroll,
+            (v) => s.copyWith(showScroll: v),
+            icon: Icons.swap_horiz,
+          ),
+          _switch(
+            '海量弹幕',
+            s.massive,
+            (v) => s.copyWith(massive: v),
+            icon: Icons.layers_outlined,
+          ),
+          _switch(
+            '弹幕去重',
+            s.mergeDuplicates,
+            (v) => s.copyWith(mergeDuplicates: v),
+            icon: Icons.filter_alt_outlined,
+          ),
+          _slider(
+            '屏幕弹幕上限',
+            s.maxActive.toDouble(),
+            20,
+            300,
+            28,
+            '${s.maxActive} 条',
+            (v) => s.copyWith(maxActive: v.round()),
+            icon: Icons.compress,
+          ),
+        ],
+      ),
+      SettingsGroup(
+        title: '弹幕样式',
+        children: [
+          _switch(
+            '弹幕描边',
+            s.outline,
+            (v) => s.copyWith(outline: v),
+            icon: Icons.border_color_outlined,
+          ),
+          _slider(
+            '弹幕描边粗细',
+            s.outlineWidth,
+            .1,
+            3,
+            29,
+            s.outlineWidth.toStringAsFixed(1),
+            (v) => s.copyWith(outlineWidth: v),
+            enabled: s.outline,
+            icon: Icons.line_weight,
+          ),
+          _switch(
+            '弹幕颜色',
+            s.showColor,
+            (v) => s.copyWith(showColor: v),
+            icon: Icons.palette_outlined,
+          ),
+          _font(s),
+          _slider(
+            '字体字重',
+            s.fontWeight.toDouble(),
+            1,
+            9,
+            8,
+            '${s.fontWeight}',
+            (v) => s.copyWith(fontWeight: v.round()),
+            icon: Icons.format_bold,
+          ),
+          _opacity(s),
+        ],
+      ),
+      AppCard(
+        padding: EdgeInsets.zero,
+        child: ListTile(
+          leading: const Icon(Icons.restore),
+          title: const Text('恢复默认设置'),
+          onTap: _reset,
+        ),
+      ),
+    ]);
   }
 
-  Widget _display(DanmakuSettings s) => _Section(
-    title: '显示',
-    children: [
-      _switch('显示弹幕', s.enabled, (v) => s.copyWith(enabled: v)),
-      _slider(
-        '显示区域',
-        s.area,
-        0,
-        1,
-        8,
-        '${(s.area * 100).round()}%',
-        (v) => s.copyWith(area: v),
-      ),
-      _slider(
-        '不透明度',
-        s.opacity,
-        0.1,
-        1,
-        90,
-        '${(s.opacity * 100).round()}%',
-        (v) => s.copyWith(opacity: v),
-      ),
-      Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          _chip('滚动', s.showScroll, (v) => s.copyWith(showScroll: v)),
-          _chip('顶部', s.showTop, (v) => s.copyWith(showTop: v)),
-          _chip('底部', s.showBottom, (v) => s.copyWith(showBottom: v)),
+  Widget _list(String key, List<Widget> children) => ListView(
+    key: PageStorageKey('danmaku-$key'),
+    padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+    children: children,
+  );
+
+  Widget _conversion(DanmakuSettings s) => ListTile(
+    leading: const Icon(Icons.translate_rounded),
+    title: const Text('简繁转换'),
+    trailing: DropdownButton<ZhConversionMode>(
+      value: s.conversion,
+      underline: const SizedBox.shrink(),
+      items: const [
+        DropdownMenuItem(value: ZhConversionMode.off, child: Text('不转换')),
+        DropdownMenuItem(value: ZhConversionMode.t2s, child: Text('转为简体')),
+        DropdownMenuItem(value: ZhConversionMode.s2t, child: Text('转为繁体')),
+      ],
+      onChanged: (v) {
+        if (v != null) unawaited(_update(s.copyWith(conversion: v)));
+      },
+    ),
+  );
+
+  Widget _area(DanmakuSettings s) => _slider(
+    '弹幕区域',
+    s.area,
+    0,
+    1,
+    8,
+    '${(s.area * 100).round()}%',
+    (v) => s.copyWith(area: v),
+    icon: Icons.crop_free,
+  );
+  Widget _duration(DanmakuSettings s) => _slider(
+    '弹幕持续时间',
+    s.durationSeconds,
+    2,
+    16,
+    14,
+    '${s.durationSeconds.round()} 秒',
+    (v) => s.copyWith(durationSeconds: v),
+    icon: Icons.timer_outlined,
+  );
+  Widget _lineHeight(DanmakuSettings s) => _slider(
+    '弹幕行高',
+    s.lineHeight,
+    0,
+    3,
+    30,
+    s.lineHeight.toStringAsFixed(1),
+    (v) => s.copyWith(lineHeight: v),
+    icon: Icons.format_line_spacing,
+  );
+  Widget _font(DanmakuSettings s) => _slider(
+    '字体大小',
+    s.fontSize,
+    10,
+    48,
+    38,
+    '${s.fontSize.round()}',
+    (v) => s.copyWith(fontSize: v),
+    icon: Icons.format_size,
+  );
+  Widget _opacity(DanmakuSettings s) => _slider(
+    '弹幕不透明度',
+    s.opacity,
+    .1,
+    1,
+    90,
+    '${(s.opacity * 100).round()}%',
+    (v) => s.copyWith(opacity: v),
+    icon: Icons.opacity,
+  );
+  Widget _followRate(DanmakuSettings s) => _switch(
+    '弹幕跟随视频倍速',
+    s.followVideoRate,
+    (v) => s.copyWith(followVideoRate: v),
+    icon: Icons.speed,
+  );
+
+  Widget _slider(
+    String label,
+    double value,
+    double min,
+    double max,
+    int divisions,
+    String valueLabel,
+    DanmakuSettings Function(double) next, {
+    required IconData icon,
+    bool enabled = true,
+  }) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            if (widget.onCalibrate == null) ...[
+              Icon(icon, size: 20),
+              const SizedBox(width: 12),
+            ],
+            Expanded(child: Text(label)),
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.secondaryContainer,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                child: Text(
+                  valueLabel,
+                  style: Theme.of(context).textTheme.labelMedium,
+                ),
+              ),
+            ),
+          ],
+        ),
+        Slider(
+          key: ValueKey(label),
+          value: value.clamp(min, max).toDouble(),
+          min: min,
+          max: max,
+          divisions: divisions,
+          padding: EdgeInsets.zero,
+          label: valueLabel,
+          onChanged: enabled ? (v) => unawaited(_update(next(v))) : null,
+        ),
+      ],
+    ),
+  );
+
+  Widget _switch(
+    String title,
+    bool value,
+    DanmakuSettings Function(bool) next, {
+    required IconData icon,
+  }) => SwitchListTile(
+    dense: widget.onCalibrate != null,
+    secondary: Icon(icon),
+    title: Text(title),
+    value: value,
+    onChanged: (v) => unawaited(_update(next(v))),
+  );
+
+  Widget _chip(
+    String title,
+    bool selected,
+    DanmakuSettings Function(bool) next,
+  ) => FilterChip(
+    label: Text(title),
+    selected: selected,
+    onSelected: (v) => unawaited(_update(next(v))),
+  );
+
+  Future<void> _reset() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('恢复默认弹幕设置？'),
+        content: const Text('保留屏蔽规则和分集匹配。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('恢复默认'),
+          ),
         ],
       ),
-      const SizedBox(height: 12),
-      DropdownButtonFormField<ZhConversionMode>(
-        key: ValueKey(s.conversion),
-        initialValue: s.conversion,
-        decoration: const InputDecoration(labelText: '简繁转换'),
-        items: const [
-          DropdownMenuItem(value: ZhConversionMode.off, child: Text('不转换')),
-          DropdownMenuItem(value: ZhConversionMode.t2s, child: Text('转为简体')),
-          DropdownMenuItem(value: ZhConversionMode.s2t, child: Text('转为繁体')),
-        ],
-        onChanged: (value) {
-          if (value != null) unawaited(_update(s.copyWith(conversion: value)));
-        },
-      ),
-      const Padding(
-        padding: EdgeInsets.only(top: 8),
-        child: Text('复用本地 OpenCC 单字字表，即时转换；多义字可能存在差异。'),
-      ),
-    ],
-  );
+    );
+    if (confirmed == true && mounted) {
+      await _update(ref.read(danmakuSettingsProvider).restoreDefaults());
+    }
+  }
+}
 
-  Widget _style(DanmakuSettings s) => _Section(
-    title: '样式',
-    children: [
-      _slider(
-        '字体大小',
-        s.fontSize,
-        10,
-        48,
-        38,
-        '${s.fontSize.round()}',
-        (v) => s.copyWith(fontSize: v),
-      ),
-      _slider(
-        '字体字重',
-        s.fontWeight.toDouble(),
-        1,
-        9,
-        8,
-        '${s.fontWeight}',
-        (v) => s.copyWith(fontWeight: v.round()),
-      ),
-      _slider(
-        '弹幕行高',
-        s.lineHeight,
-        0,
-        3,
-        30,
-        s.lineHeight.toStringAsFixed(1),
-        (v) => s.copyWith(lineHeight: v),
-        description: '小行高仍保留字形所需高度，避免航道相互遮挡。',
-      ),
-      _switch(
-        '弹幕颜色',
-        s.showColor,
-        (v) => s.copyWith(showColor: v),
-        subtitle: '关闭后统一显示白色',
-      ),
-      _switch('弹幕描边', s.outline, (v) => s.copyWith(outline: v)),
-      _slider(
-        '描边粗细',
-        s.outlineWidth,
-        0.1,
-        3,
-        29,
-        s.outlineWidth.toStringAsFixed(1),
-        (v) => s.copyWith(outlineWidth: v),
-        enabled: s.outline,
-      ),
-    ],
-  );
+class _QuickDanmakuTabs extends StatelessWidget {
+  const _QuickDanmakuTabs();
 
-  Widget _playback(DanmakuSettings s) => _Section(
-    title: '播放与密度',
-    children: [
-      _slider(
-        '持续时间',
-        s.durationSeconds,
-        2,
-        16,
-        14,
-        '${s.durationSeconds.round()} 秒',
-        (v) => s.copyWith(durationSeconds: v),
+  @override
+  Widget build(BuildContext context) {
+    final controller = DefaultTabController.of(context);
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, _) => SizedBox(
+        width: double.infinity,
+        child: SegmentedButton<int>(
+          showSelectedIcon: false,
+          style: const ButtonStyle(
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            visualDensity: VisualDensity.compact,
+          ),
+          segments: const [
+            ButtonSegment(value: 0, label: Text('外观')),
+            ButtonSegment(value: 1, label: Text('播放')),
+          ],
+          selected: {controller.index},
+          onSelectionChanged: (value) => controller.animateTo(value.single),
+        ),
       ),
-      _switch(
-        '跟随视频倍速',
-        s.followVideoRate,
-        (v) => s.copyWith(followVideoRate: v),
-        subtitle: '仅改变移动与停留速度，弹幕入场仍对齐视频时间轴',
-      ),
-      _switch(
-        '海量弹幕',
-        s.massive,
-        (v) => s.copyWith(massive: v),
-        subtitle: s.massive ? '允许同航道叠加，仍限制屏幕上的弹幕数量' : '检测航道碰撞，拥挤时跳过弹幕',
-      ),
-      _slider(
-        '屏幕弹幕上限',
-        s.maxActive.toDouble(),
-        20,
-        300,
-        28,
-        '${s.maxActive} 条',
-        (v) => s.copyWith(maxActive: v.round()),
-      ),
-      _switch(
-        '合并重复弹幕',
-        s.mergeDuplicates,
-        (v) => s.copyWith(mergeDuplicates: v),
-        subtitle: '同类型、同文字的弹幕在 5 秒内只显示一条',
-      ),
-    ],
-  );
+    );
+  }
+}
 
+class _DanmakuMatchPage extends ConsumerWidget {
+  const _DanmakuMatchPage();
+
+  Future<void> _openEpisode(
+    BuildContext context,
+    WidgetRef ref,
+    HistoryView entry,
+  ) async {
+    final item = entry.item!;
+    final library = ref.read(libraryRepositoryProvider);
+    final identity = ref.read(animeIdentityRepositoryProvider);
+    final client = ref.read(hybridDanmakuClientProvider);
+    final preferences = ref.read(preferencesProvider);
+    try {
+      final chapters = await library.loadChapters(item.sourceId, item.remoteId);
+      final chapter = chapters
+          .where(
+            (c) =>
+                c.sourceId == item.sourceId &&
+                c.remoteId == entry.chapterRemoteId,
+          )
+          .firstOrNull;
+      if (chapter == null) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(const SnackBar(content: Text('未缓存本集目录')));
+        }
+        return;
+      }
+      final subject = await identity.subjectFor(item);
+      if (!context.mounted || ModalRoute.isCurrentOf(context) != true) return;
+      final session = DanmakuSession(client: client, preferences: preferences);
+      session.configure(
+        item: item,
+        chapter: chapter,
+        canonicalSubjectId: subject?.remoteId,
+        allowAutomatic: DanmakuSession.canMatchAutomatically(chapter, chapters),
+      );
+      session.setEnabled(true);
+      try {
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            builder: (_) => PageScaffold(
+              title: '${item.title} · ${chapter.title}',
+              child: DanmakuSourcesPanel(session: session),
+            ),
+          ),
+        );
+      } finally {
+        session.dispose();
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('无法打开本集弹幕')));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => PageScaffold(
+    title: '选择观看记录',
+    child: ref
+        .watch(historyByTypeProvider(MediaType.anime))
+        .when(
+          loading: () => const Center(child: CircularProgressIndicator()),
+          error: (_, _) => Center(
+            child: TextButton(
+              onPressed: () =>
+                  ref.invalidate(historyByTypeProvider(MediaType.anime)),
+              child: const Text('重试'),
+            ),
+          ),
+          data: (history) {
+            final entries = history
+                .where((entry) => entry.item != null)
+                .toList();
+            return entries.isEmpty
+                ? const Center(child: Text('暂无观看记录'))
+                : ListView.builder(
+                    itemCount: entries.length,
+                    itemBuilder: (context, index) {
+                      final entry = entries[index];
+                      return ListTile(
+                        title: Text(entry.item!.title),
+                        subtitle: Text(entry.chapterTitle),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => _openEpisode(context, ref, entry),
+                      );
+                    },
+                  );
+          },
+        ),
+  );
+}
+
+final _sourceChanges = StreamProvider.autoDispose(
+  (ref) => ref.watch(preferencesProvider).watch(DanmakuSession.selectionKey),
+);
+
+class _DanmakuShieldPage extends ConsumerStatefulWidget {
+  const _DanmakuShieldPage();
+  @override
+  ConsumerState<_DanmakuShieldPage> createState() => _DanmakuShieldState();
+}
+
+class _DanmakuShieldState extends ConsumerState<_DanmakuShieldPage> {
+  Future<void> _update(DanmakuSettings value) async {
+    try {
+      await ref.read(danmakuSettingsProvider.notifier).update(value);
+    } catch (_) {
+      if (mounted) _message('屏蔽规则未能保存，请重试');
+    }
+  }
+
+  void _message(String message) =>
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+
+  @override
+  Widget build(BuildContext context) => ListView(
+    padding: const EdgeInsets.all(16),
+    children: [_shield(ref.watch(danmakuSettingsProvider))],
+  );
   Widget _shield(DanmakuSettings s) => _Section(
     title: '屏蔽规则',
     children: [
@@ -276,10 +740,6 @@ class _DanmakuSettingsPanelState extends ConsumerState<DanmakuSettingsPanel> {
         ],
       ),
       const SizedBox(height: 8),
-      const Text(
-        '支持关键词或 /正则/。安全正则支持字符类、锚点和一个可变重复项；'
-        '不支持分组、择一、环视或反向引用。每条最多 128 字，最多 256 条。',
-      ),
       if (s.blockedWords.isEmpty && s.shieldRules.isEmpty)
         const Padding(
           padding: EdgeInsets.only(top: 12),
@@ -391,60 +851,6 @@ class _DanmakuSettingsPanelState extends ConsumerState<DanmakuSettingsPanel> {
     ),
   );
 
-  Widget _slider(
-    String label,
-    double value,
-    double min,
-    double max,
-    int divisions,
-    String valueLabel,
-    DanmakuSettings Function(double) next, {
-    String? description,
-    bool enabled = true,
-  }) => Padding(
-    padding: const EdgeInsets.only(top: 12),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text('$label $valueLabel'),
-        if (description != null)
-          Text(description, style: Theme.of(context).textTheme.bodySmall),
-        Slider(
-          key: ValueKey(label),
-          value: value.clamp(min, max).toDouble(),
-          min: min,
-          max: max,
-          divisions: divisions,
-          label: valueLabel,
-          onChanged: enabled ? (v) => unawaited(_update(next(v))) : null,
-        ),
-      ],
-    ),
-  );
-
-  Widget _switch(
-    String title,
-    bool value,
-    DanmakuSettings Function(bool) next, {
-    String? subtitle,
-  }) => SwitchListTile(
-    contentPadding: EdgeInsets.zero,
-    title: Text(title),
-    subtitle: subtitle == null ? null : Text(subtitle),
-    value: value,
-    onChanged: (v) => unawaited(_update(next(v))),
-  );
-
-  Widget _chip(
-    String title,
-    bool selected,
-    DanmakuSettings Function(bool) next,
-  ) => FilterChip(
-    label: Text(title),
-    selected: selected,
-    onSelected: (v) => unawaited(_update(next(v))),
-  );
-
   Future<void> _editRule({
     DanmakuShieldRule? rule,
     int? index,
@@ -536,29 +942,6 @@ class _DanmakuSettingsPanelState extends ConsumerState<DanmakuSettingsPanel> {
         ],
       ),
     );
-  }
-
-  Future<void> _reset() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('恢复默认弹幕设置？'),
-        content: const Text('显示和播放设置恢复为默认值；所有屏蔽规则和屏蔽用户保持不变。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('恢复默认'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed == true && mounted) {
-      await _update(ref.read(danmakuSettingsProvider).restoreDefaults());
-    }
   }
 }
 

@@ -70,6 +70,8 @@ class _IosPluginLibraryPageState extends ConsumerState<IosPluginLibraryPage>
   final _search = TextEditingController();
   final Set<String> _busy = {};
   bool _savingRepositories = false;
+  bool _checkingUpdates = false;
+  int _updateCheckGeneration = 0;
 
   bool get _isSearchPage => widget._searchPage || widget.initialQuery != null;
 
@@ -274,30 +276,143 @@ class _IosPluginLibraryPageState extends ConsumerState<IosPluginLibraryPage>
     );
   }
 
-  /// The newest installable repository offer above the installed version.
-  CatalogOffer? _updateOffer(
-    String id,
-    String? version,
-    List<CatalogOffer> offers,
-  ) {
-    final installed = CatalogVersion.tryParse(version ?? '');
-    if (installed == null) return null;
+  /// Manually imported or edited rules have no trusted catalog origin. A
+  /// matching catalog id must never overwrite them.
+  bool _isCustomRule(SourceEntry entry) =>
+      entry.repoUrl == 'manual' ||
+      (entry.repoUrl == null && entry.descriptor.kind == SourceKind.plugin);
+
+  /// Updates may only come from the exact rule URL recorded at install time.
+  /// A bundled rule without origin may only be updated by the bundled catalog;
+  /// no configured repository can take over its identity.
+  bool _hasCatalogOrigin(SourceEntry entry, CatalogOffer offer) {
+    final origin = entry.repoUrl;
+    if (origin == null) {
+      return entry.descriptor.kind == SourceKind.builtin &&
+          offer.entry.url.startsWith('asset://');
+    }
+    return origin != 'manual' && origin == offer.entry.url;
+  }
+
+  /// The newest installable catalog offer above the installed version.
+  CatalogOffer? _updateOffer(SourceEntry entry, List<CatalogOffer> offers) {
+    final id = entry.descriptor.id;
+    final installed = CatalogVersion.tryParse(entry.descriptor.version ?? '');
+    if (installed == null || _isCustomRule(entry)) return null;
     CatalogOffer? best;
     for (final offer in offers) {
-      final entry = offer.entry;
-      if (entry.id != id ||
-          !entry.version.isNewerThan(installed) ||
+      final candidate = offer.entry;
+      if (candidate.id != id ||
+          !_hasCatalogOrigin(entry, offer) ||
+          !candidate.version.isNewerThan(installed) ||
           SourceHostFeatures.requiredFor(
-            entry.id,
-            entry.requiresHost,
+            candidate.id,
+            candidate.requiresHost,
           ).difference(SourceHostFeatures.supported).isNotEmpty) {
         continue;
       }
-      if (best == null || entry.version.isNewerThan(best.entry.version)) {
+      if (best == null || candidate.version.isNewerThan(best.entry.version)) {
         best = offer;
       }
     }
     return best;
+  }
+
+  /// Re-reads every enabled catalog repository and the bundled catalog, then
+  /// reports how many installed manga plugins have a strictly newer offer.
+  Future<void> _checkUpdates() async {
+    if (_checkingUpdates || _savingRepositories) return;
+    final generation = ++_updateCheckGeneration;
+    setState(() => _checkingUpdates = true);
+    try {
+      await loadCatalog(awaitRepositories: true);
+      await ref.read(sourcesProvider.future);
+    } catch (_) {
+      // Catalog and source failures stay visible in their own views.
+    }
+    if (!mounted || generation != _updateCheckGeneration) return;
+    final snapshot = ref.read(sourcesProvider).value;
+    if (snapshot == null) {
+      setState(() => _checkingUpdates = false);
+      showCatalogMessage('插件列表不可用，请稍后重试');
+      return;
+    }
+    final entries = [
+      for (final entry in snapshot.entries)
+        if (isIosMangaPlugin(entry)) entry,
+    ];
+    final offers = [
+      for (final offer in catalogOffers)
+        if (offer.entry.type == MediaType.manga) offer,
+    ];
+    final updates = entries
+        .where((entry) => _updateOffer(entry, offers) != null)
+        .length;
+    final failures =
+        (catalogLoadError == null ? 0 : 1) +
+        catalogRepositoryResults.values
+            .where((result) => result.error != null)
+            .length;
+    setState(() => _checkingUpdates = false);
+    if (entries.isEmpty) {
+      showCatalogMessage('没有已安装的插件');
+    } else if (updates == 0) {
+      showCatalogMessage(failures == 0 ? '没有可用更新' : '$failures 个仓库检查失败');
+    } else {
+      showCatalogMessage(
+        failures == 0
+            ? '发现 $updates 个插件更新'
+            : '发现 $updates 个插件更新；$failures 个仓库检查失败',
+      );
+    }
+  }
+
+  /// Applies one update only after explicit confirmation. The installed
+  /// version is re-read after the dialog so a concurrent change cannot be
+  /// overwritten; [CatalogInstaller] keeps the id, origin and enablement.
+  Future<void> _applyUpdate(SourceEntry entry, CatalogOffer offer) async {
+    final id = entry.descriptor.id;
+    if (_busy.contains(id) || isInstallingSource(id)) return;
+    final installedVersion = entry.descriptor.version ?? '未知';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('更新 ${entry.descriptor.name}'),
+        content: Text(
+          'v$installedVersion → v${offer.entry.version}\n\n'
+          '仅更新规则代码；插件 ID、安装来源和启用状态保持不变。'
+          '更新失败时保留已安装版本与书架、历史。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: ValueKey('ios-plugin-confirm-update:$id'),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('更新'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final current = ref
+        .read(sourcesProvider)
+        .value
+        ?.entries
+        .where((candidate) => candidate.descriptor.id == id)
+        .firstOrNull;
+    final currentVersion = CatalogVersion.tryParse(
+      current?.descriptor.version ?? '',
+    );
+    if (current == null ||
+        currentVersion == null ||
+        !offer.entry.version.isNewerThan(currentVersion)) {
+      showCatalogMessage('已安装版本已变化，请重新检查更新');
+      return;
+    }
+    await installOffer(offer);
   }
 
   bool _offerMatches(CatalogOffer offer) => _filters.matches(
@@ -309,7 +424,11 @@ class _IosPluginLibraryPageState extends ConsumerState<IosPluginLibraryPage>
 
   @override
   Widget build(BuildContext context) {
-    ref.listen(catalogRepositoriesProvider, (_, _) => unawaited(loadCatalog()));
+    ref.listen(catalogRepositoriesProvider, (_, _) {
+      _updateCheckGeneration++;
+      if (_checkingUpdates) setState(() => _checkingUpdates = false);
+      unawaited(loadCatalog());
+    });
     final repositories = ref.watch(catalogRepositoriesProvider);
     final offers = [
       for (final offer in catalogOffers)
@@ -327,6 +446,17 @@ class _IosPluginLibraryPageState extends ConsumerState<IosPluginLibraryPage>
               : '插件库',
         ),
         actions: [
+          if (!_isSearchPage && _section == _Section.installed)
+            IconButton(
+              key: const ValueKey('ios-plugin-check-updates'),
+              tooltip: '检查插件更新',
+              icon: _checkingUpdates
+                  ? _progress()
+                  : const Icon(Icons.system_update_alt_outlined),
+              onPressed: _checkingUpdates
+                  ? null
+                  : () => unawaited(_checkUpdates()),
+            ),
           if (!_isSearchPage)
             IconButton(
               tooltip: '搜索插件',
@@ -394,6 +524,8 @@ class _IosPluginLibraryPageState extends ConsumerState<IosPluginLibraryPage>
                         FocusManager.instance.primaryFocus?.unfocus(),
                   ),
                 ),
+              if (_section == _Section.installed && _checkingUpdates)
+                const LinearProgressIndicator(minHeight: 2),
               Expanded(
                 child: switch (_section) {
                   _Section.repositories => _repositoryList(repositories),
@@ -505,7 +637,7 @@ class _IosPluginLibraryPageState extends ConsumerState<IosPluginLibraryPage>
   Widget _installedTile(SourceEntry entry, List<CatalogOffer> offers) {
     final id = entry.descriptor.id;
     final version = entry.descriptor.version;
-    final update = _updateOffer(id, version, offers);
+    final update = _updateOffer(entry, offers);
     final installing = isInstallingSource(id);
     final busy = installing || _busy.contains(id);
     final error = update == null ? null : installErrorOf(update);
@@ -544,7 +676,9 @@ class _IosPluginLibraryPageState extends ConsumerState<IosPluginLibraryPage>
             IconButton(
               key: ValueKey('ios-plugin-update:$id'),
               tooltip: '更新',
-              onPressed: busy ? null : () => unawaited(installOffer(update)),
+              onPressed: busy
+                  ? null
+                  : () => unawaited(_applyUpdate(entry, update)),
               icon: const Icon(Icons.system_update_alt),
             ),
           _actionsMenu(
@@ -674,9 +808,16 @@ class _IosPluginLibraryPageState extends ConsumerState<IosPluginLibraryPage>
     final isInstalled = installed.containsKey(entry.id);
     final installedVersion = installed[entry.id];
     final old = CatalogVersion.tryParse(installedVersion ?? '');
-    final update = isInstalled && old != null && entry.version.isNewerThan(old);
+    // A catalog copy of a custom rule must never become an update entry point.
+    final originMatches = source == null || _hasCatalogOrigin(source, offer);
+    final update =
+        isInstalled &&
+        old != null &&
+        originMatches &&
+        entry.version.isNewerThan(old);
     final state = installStateOf(offer);
     final installing = state == CatalogInstallState.installing;
+    final custom = isInstalled && !originMatches;
     final done =
         (isInstalled && !update) || state == CatalogInstallState.installed;
     final missingHost = SourceHostFeatures.requiredFor(
@@ -702,6 +843,8 @@ class _IosPluginLibraryPageState extends ConsumerState<IosPluginLibraryPage>
             Text(
               update
                   ? '可更新 v$installedVersion→v${entry.version}'
+                  : custom
+                  ? '已安装 v${installedVersion ?? '未知'} · 自定义或异源规则，不从此仓库更新'
                   : '已安装 v${installedVersion ?? '未知'}',
             ),
           if (missingHost.isNotEmpty)
@@ -743,7 +886,11 @@ class _IosPluginLibraryPageState extends ConsumerState<IosPluginLibraryPage>
                   : '安装',
               onPressed: missingHost.isNotEmpty || isInstallingSource(entry.id)
                   ? null
-                  : () => unawaited(installOffer(offer)),
+                  : () => unawaited(
+                      update && source != null
+                          ? _applyUpdate(source, offer)
+                          : installOffer(offer),
+                    ),
               icon: Icon(
                 update ? Icons.system_update_alt : Icons.download_outlined,
               ),

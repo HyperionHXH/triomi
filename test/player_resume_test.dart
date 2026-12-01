@@ -37,11 +37,13 @@ void main() {
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       final db = openTestDatabase();
+      final prefs = memoryPreferences();
+      await const PlayerSettings(autoPip: false).save(prefs);
       final container = ProviderContainer(
         overrides: [
           databaseProvider.overrideWithValue(db),
           downloadRepositoryProvider.overrideWithValue(LocalVideo(db)),
-          preferencesProvider.overrideWithValue(memoryPreferences()),
+          preferencesProvider.overrideWithValue(prefs),
           secureStoreProvider.overrideWithValue(MemorySecureStore()),
         ],
       );
@@ -102,7 +104,9 @@ void main() {
       messenger.setMockMethodCallHandler(
         const MethodChannel('triomi/platform'),
         (call) async {
-          if (call.method == 'videoPolicy') policies.add(Map<Object?, Object?>.from(call.arguments as Map));
+          if (call.method == 'videoPolicy') {
+            policies.add(Map<Object?, Object?>.from(call.arguments as Map));
+          }
           return null;
         },
       );
@@ -227,78 +231,12 @@ void main() {
       );
       await tester.tap(find.byTooltip('播放设置'));
       await settleRoute();
-      Future<void> menuTap(String id) async {
-        final entry = find.byKey(ValueKey('player-menu-$id'));
-        await tester.ensureVisible(entry);
-        await tester.tap(entry);
-        await settle();
-        await settleRoute();
-      }
-
-      final playbackCalls = nativeCalls
-          .where((call) => call.method == 'play' || call.method == 'pause')
-          .length;
-      final speedEntry = find.byKey(const ValueKey('player-menu-speed'));
-      Focus.of(
-        tester.element(
-          find.descendant(of: speedEntry, matching: find.text('播放倍速')),
-        ),
-      ).requestFocus();
-      await tester.pump();
-      await tester.sendKeyEvent(LogicalKeyboardKey.space);
-      await settleRoute();
-      expect(
-        find.byKey(const ValueKey('player-menu-speed-1.5')),
-        findsOneWidget,
-      );
-      expect(
-        nativeCalls
-            .where((call) => call.method == 'play' || call.method == 'pause')
-            .length,
-        playbackCalls,
-      );
-      await menuTap('speed-1.5');
-      expect(
-        (nativeCalls.lastWhere((call) => call.method == 'setRate').arguments
-            as Map)['rate'],
-        1.5,
-      );
-      expect(
-        PlayerSettings.load(container.read(preferencesProvider)).speed,
-        1.5,
-      );
-      await menuTap('back');
-      await menuTap('ratio');
-      await menuTap('ratio-ratio4x3');
-      expect(
-        (nativeCalls
-                .lastWhere((call) => call.method == 'setAspectRatio')
-                .arguments
-            as Map)['ratio'],
-        closeTo(4 / 3, .0001),
-      );
-      expect(
-        PlayerSettings.load(container.read(preferencesProvider)).aspectRatio,
-        VideoAspectRatio.ratio4x3,
-      );
-      await menuTap('back');
-      await menuTap('preferences');
-      await menuTap('auto-next');
-      await menuTap('auto-pip');
       expect(policies.last['pip'], isFalse);
-      expect(PlayerSettings.load(container.read(preferencesProvider)).autoPip, isFalse);
-      await menuTap('background-audio');
-      expect(
-        (nativeCalls
-                .lastWhere((call) => call.method == 'setBackgroundAudio')
-                .arguments
-            as Map)['enabled'],
-        isTrue,
-      );
-      expect(
-        PlayerSettings.load(container.read(preferencesProvider)).autoNext,
-        isFalse,
-      );
+      expect(find.text('播放倍速'), findsNothing);
+      expect(find.text('画面比例'), findsNothing);
+      expect(find.text('弹幕切换'), findsNothing);
+      expect(find.text('播放偏好'), findsNothing);
+      expect(find.byType(TextField), findsNothing);
       // The native playing event must not re-arm chrome hiding under the menu.
       await event('state', {
         'position': 71000,
@@ -316,17 +254,11 @@ void main() {
       expect(find.byKey(const ValueKey('player-menu-back')), findsNothing);
       await tester.pump(const Duration(seconds: 5));
       expect(tester.widget<AnimatedOpacity>(chrome).opacity, 0);
-      // Restore the fixture's settings, then prove a consumed outside tap does
-      // not pause playback or hide the controls under the closing anchor.
+      // The menu consumes an outside tap without pausing playback.
       await tester.tapAt(tester.getCenter(find.byType(PlatformViewLink)));
       await settleRoute();
       await tester.tap(find.byTooltip('播放设置'));
       await settleRoute();
-      await menuTap('preferences');
-      await menuTap('auto-next');
-      await menuTap('auto-pip');
-      expect(policies.last['pip'], isTrue);
-      await menuTap('background-audio');
       final pauses = nativeCalls.where((call) => call.method == 'pause').length;
       await tester.tapAt(const Offset(12, 80));
       await settleRoute();
@@ -336,14 +268,21 @@ void main() {
         pauses,
       );
       expect(tester.widget<AnimatedOpacity>(chrome).opacity, 1);
-      await tester.tap(find.byTooltip('播放设置'));
+      await tester.tap(find.byTooltip('关闭自动连播'));
       await settleRoute();
-      await menuTap('speed');
-      await menuTap('speed-1.0');
-      await menuTap('back');
-      await menuTap('ratio');
-      await menuTap('ratio-original');
-      await tester.binding.handlePopRoute();
+      expect(PlayerSettings.load(prefs).autoNext, isFalse);
+      await tester.tap(find.byTooltip('开启自动连播'));
+      await settleRoute();
+      expect(PlayerSettings.load(prefs).autoNext, isTrue);
+      expect(PlayerSettings.load(prefs).autoPip, isFalse);
+      await tester.tap(find.byTooltip('视频比例'));
+      await settleRoute();
+      await tester.tap(find.text('4:3'));
+      await settleRoute();
+      expect(PlayerSettings.load(prefs).aspectRatio, VideoAspectRatio.ratio4x3);
+      await tester.tap(find.byTooltip('视频比例'));
+      await settleRoute();
+      await tester.tap(find.text('原始比例'));
       await settleRoute();
       final previous = find.widgetWithIcon(
         IconButton,
@@ -566,7 +505,10 @@ void main() {
       await settleRoute();
       await tester.binding.setSurfaceSize(const Size(900, 600));
       await settleRoute();
-      await tester.tap(find.byTooltip('分集评论'));
+      expect(find.byTooltip('分集评论'), findsNothing);
+      await tester.tap(find.byTooltip('剧集'));
+      await settleRoute();
+      await tester.tap(find.byKey(const ValueKey('player-comments-tab')));
       await settleRoute();
       expect(
         find.byKey(const ValueKey('player-comments-tab')).hitTestable(),

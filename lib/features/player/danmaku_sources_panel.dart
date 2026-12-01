@@ -1,9 +1,12 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'danmaku_episode_picker.dart';
 import 'data/danmaku_session.dart';
+import 'data/hybrid_danmaku_codec.dart';
 import 'data/hybrid_danmaku_models.dart';
 
 /// Bounded and independently scrollable on phones, short landscape and desktop.
@@ -11,12 +14,12 @@ class DanmakuSourcesPanel extends StatefulWidget {
   const DanmakuSourcesPanel({
     super.key,
     required this.session,
-    required this.onEnabledChanged,
-    required this.onAssociate,
+    this.onEnabledChanged,
+    this.calibrationOnly = false,
   });
   final DanmakuSession session;
-  final Future<void> Function(bool) onEnabledChanged;
-  final VoidCallback onAssociate;
+  final Future<void> Function(bool)? onEnabledChanged;
+  final bool calibrationOnly;
 
   @override
   State<DanmakuSourcesPanel> createState() => _DanmakuSourcesPanelState();
@@ -26,6 +29,29 @@ class _DanmakuSourcesPanelState extends State<DanmakuSourcesPanel> {
   final _reference = TextEditingController();
   final _gamerReference = TextEditingController();
   String? _inputError;
+  bool _importing = false;
+
+  Future<void> _importXml() => _guard(() async {
+    if (_importing) return;
+    final session = widget.session;
+    final key = session.bindingKey;
+    setState(() => _importing = true);
+    try {
+      final bytes = await const MethodChannel('triomi/platform')
+          .invokeMethod<Uint8List>('pickDanmakuXml');
+      if (bytes == null || !mounted || key != session.bindingKey) return;
+      final comments = await compute(HybridDanmakuCodec.localXml, bytes);
+      if (!mounted || key != session.bindingKey) return;
+      session.setLocalComments(comments);
+      if (!session.enabled) await widget.onEnabledChanged?.call(true);
+    } on PlatformException {
+      throw const FormatException('请选择可读取且不超过 2 MiB 的 XML 弹幕');
+    } on MissingPluginException {
+      throw const FormatException('当前平台不支持选择 XML 弹幕');
+    } finally {
+      if (mounted) setState(() => _importing = false);
+    }
+  });
 
   @override
   void dispose() {
@@ -49,9 +75,14 @@ class _DanmakuSourcesPanelState extends State<DanmakuSourcesPanel> {
     }
   }
 
-  Future<void> _offset(DanmakuProviderKind kind) async {
-    final bindingKey = widget.session.bindingKey;
-    var input = widget.session.source(kind).offsetSeconds.toString();
+  Future<void> _offset(DanmakuProviderKind? kind) async {
+    final session = widget.session;
+    final bindingKey = session.bindingKey;
+    var input =
+        (kind == null
+                ? session.localOffset
+                : session.source(kind).offsetSeconds)
+            .toString();
     String? error;
     final value = await showDialog<double>(
       context: context,
@@ -78,7 +109,7 @@ class _DanmakuSourcesPanelState extends State<DanmakuSourcesPanel> {
               ),
             ),
             child: AlertDialog(
-              title: Text('${_name(kind)} · 本集时间偏移'),
+              title: Text('${kind == null ? '本地 XML' : _name(kind)} · 本集时间偏移'),
               content: TextFormField(
                 initialValue: input,
                 autofocus: true,
@@ -88,7 +119,7 @@ class _DanmakuSourcesPanelState extends State<DanmakuSourcesPanel> {
                 ),
                 decoration: InputDecoration(
                   suffixText: '秒',
-                  helperText: '正数延后，负数提前；只影响此作品此集此来源',
+                  helperText: '正数延后，负数提前',
                   errorText: error,
                 ),
                 onChanged: (value) => input = value,
@@ -111,7 +142,11 @@ class _DanmakuSourcesPanelState extends State<DanmakuSourcesPanel> {
       ),
     );
     if (value != null && mounted && bindingKey == widget.session.bindingKey) {
-      await _guard(() => widget.session.setOffset(kind, value));
+      if (kind == null) {
+        session.setLocalOffset(value);
+      } else {
+        await _guard(() => session.setOffset(kind, value));
+      }
     }
   }
 
@@ -156,8 +191,10 @@ class _DanmakuSourcesPanelState extends State<DanmakuSourcesPanel> {
       final session = widget.session;
       final theme = Theme.of(context);
       return SafeArea(
-        child: SizedBox(
-          height: MediaQuery.sizeOf(context).height * .82,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * .85,
+          ),
           child: SingleChildScrollView(
             padding: EdgeInsets.fromLTRB(
               20,
@@ -169,99 +206,79 @@ class _DanmakuSourcesPanelState extends State<DanmakuSourcesPanel> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text('弹幕来源 / 匹配', style: theme.textTheme.titleLarge),
-                const SizedBox(height: 6),
-                const Text('B站、动画疯与 Animeko 弹幕池可分别开关。'),
-                const SizedBox(height: 14),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    ChoiceChip(
-                      key: const ValueKey('danmaku-source-all'),
-                      label: const Text('全部'),
-                      selected:
-                          session.enabled &&
-                          DanmakuProviderKind.values.every(session.includes),
-                      onSelected: (_) => _guard(() async {
-                        await session.selectSources(
-                          DanmakuProviderKind.values.toSet(),
-                        );
-                        await widget.onEnabledChanged(true);
-                      }),
-                    ),
-                    for (final kind in DanmakuProviderKind.values)
-                      FilterChip(
-                        key: ValueKey('danmaku-source-${kind.name}'),
-                        label: Text(_name(kind)),
-                        selected: session.includes(kind),
-                        onSelected: (value) => _guard(() async {
-                          final sources = {
-                            for (final source in DanmakuProviderKind.values)
-                              if (session.includes(source)) source,
-                          };
-                          if (value) {
-                            sources.add(kind);
-                          } else {
-                            sources.remove(kind);
-                          }
-                          await session.selectSources(sources);
-                          if (value) await widget.onEnabledChanged(true);
-                        }),
-                      ),
-                    ChoiceChip(
-                      key: const ValueKey('danmaku-source-off'),
-                      label: const Text('关'),
-                      selected: !session.enabled,
-                      onSelected: (_) =>
-                          _guard(() => widget.onEnabledChanged(false)),
-                    ),
-                  ],
-                ),
-                if (session.subjectId == null) ...[
-                  const SizedBox(height: 12),
-                  Text(session.associationError ?? '请先关联对应季度的 Bangumi 条目。'),
-                  const Text('在条目「选择来源」中关联当前作品，或用 B站 / 动画疯 URL 手动匹配。'),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton.icon(
-                      onPressed: widget.onAssociate,
-                      icon: const Icon(Icons.link),
-                      label: const Text('查找 Bangumi 动画条目'),
-                    ),
-                  ),
-                ],
-                for (final kind in DanmakuProviderKind.values) ...[
-                  const SizedBox(height: 12),
-                  _sourceCard(kind),
-                ],
-                const SizedBox(height: 16),
-                _referenceEditor(
-                  kind: DanmakuProviderKind.bilibili,
-                  controller: _reference,
-                  title: 'B站官方链接纠正',
-                  hint: 'https://www.bilibili.com/bangumi/play/ep…',
-                  description: '支持官方 ep / ss / md 完整 HTTPS URL。',
-                  submit: () => session.setBilibiliReference(_reference.text),
-                ),
-                const SizedBox(height: 16),
-                _referenceEditor(
-                  kind: DanmakuProviderKind.gamer,
-                  controller: _gamerReference,
-                  title: '动画疯官方链接纠正',
-                  hint: 'https://ani.gamer.com.tw/animeVideo.php?sn=…',
-                  description: '支持官方播放页 animeVideo.php 或作品页 animeRef.php。',
-                  submit: () => session.setGamerReference(_gamerReference.text),
+                Text(
+                  widget.onEnabledChanged != null
+                      ? '本地弹幕'
+                      : widget.calibrationOnly
+                      ? '时间校准'
+                      : '来源匹配',
+                  style: theme.textTheme.titleLarge,
                 ),
                 if (_inputError != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Text(
-                      _inputError!,
-                      style: TextStyle(color: theme.colorScheme.error),
-                    ),
+                  Text(
+                    _inputError!,
+                    style: TextStyle(color: theme.colorScheme.error),
                   ),
-                const Text('匹配与秒数偏移按作品＋章节保存，最多保留 128 项；不缓存视频，不保存无界播放历史。'),
+                if (widget.calibrationOnly) ...[
+                  for (final kind in DanmakuProviderKind.values)
+                    ListTile(
+                      title: Text(_name(kind)),
+                      subtitle: Text('${session.source(kind).offsetSeconds} 秒'),
+                      onTap: () => _offset(kind),
+                    ),
+                  if (session.localCount > 0)
+                    ListTile(
+                      title: const Text('本地 XML'),
+                      subtitle: Text('${session.localOffset} 秒'),
+                      onTap: () => _offset(null),
+                    ),
+                ] else if (widget.onEnabledChanged != null) ...[
+                  ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.file_open_outlined),
+                    title: const Text('导入本地弹幕'),
+                    subtitle: Text(
+                      session.localCount == 0
+                          ? 'XML'
+                          : '${session.localCount} 条',
+                    ),
+                    onTap: _importing ? null : _importXml,
+                    trailing: session.localCount > 0
+                        ? IconButton(
+                            tooltip: '移除本地弹幕',
+                            icon: const Icon(Icons.close),
+                            onPressed: _importing
+                                ? null
+                                : () => session.setLocalComments(const []),
+                          )
+                        : null,
+                  ),
+                ] else ...[
+                  if (session.subjectId == null) ...[
+                    Text(session.associationError ?? '未关联 Bangumi'),
+                  ],
+                  for (final kind in DanmakuProviderKind.values) ...[
+                    const SizedBox(height: 12),
+                    _sourceCard(kind),
+                  ],
+                  const SizedBox(height: 16),
+                  _referenceEditor(
+                    kind: DanmakuProviderKind.bilibili,
+                    controller: _reference,
+                    title: 'B站官方链接纠正',
+                    hint: 'https://www.bilibili.com/bangumi/play/ep…',
+                    submit: () => session.setBilibiliReference(_reference.text),
+                  ),
+                  const SizedBox(height: 16),
+                  _referenceEditor(
+                    kind: DanmakuProviderKind.gamer,
+                    controller: _gamerReference,
+                    title: '动画疯官方链接纠正',
+                    hint: 'https://ani.gamer.com.tw/animeVideo.php?sn=…',
+                    submit: () =>
+                        session.setGamerReference(_gamerReference.text),
+                  ),
+                ],
               ],
             ),
           ),
@@ -275,7 +292,6 @@ class _DanmakuSourcesPanelState extends State<DanmakuSourcesPanel> {
     required TextEditingController controller,
     required String title,
     required String hint,
-    required String description,
     required Future<void> Function() submit,
   }) {
     final available = widget.session.enabled && widget.session.includes(kind);
@@ -283,7 +299,6 @@ class _DanmakuSourcesPanelState extends State<DanmakuSourcesPanel> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(title, style: Theme.of(context).textTheme.titleMedium),
-        Text('$description 绑定仅用于当前作品与章节，不改变视频来源。'),
         const SizedBox(height: 8),
         TextField(
           key: ValueKey('danmaku-${kind.name}-url'),
@@ -301,7 +316,7 @@ class _DanmakuSourcesPanelState extends State<DanmakuSourcesPanel> {
           child: FilledButton.tonalIcon(
             onPressed: available ? () => _guard(submit) : null,
             icon: const Icon(Icons.manage_search),
-            label: const Text('读取真实分集'),
+            label: const Text('读取分集'),
           ),
         ),
       ],
@@ -320,13 +335,13 @@ class _DanmakuSourcesPanelState extends State<DanmakuSourcesPanel> {
         ? '读取失败'
         : state.selected != null
         ? state.comments.isEmpty
-              ? '已匹配，本集暂无弹幕'
+              ? '暂无弹幕'
               : '已载入 ${state.comments.length} 条'
         : state.episodes.isEmpty
         ? session.subjectId == null
-              ? '等待作品关联或官方链接'
-              : '该来源未找到匹配季度 / 分集'
-        : '需要手动选择分集';
+              ? '未匹配作品'
+              : '未找到分集'
+        : '请选择分集';
     return Card(
       margin: EdgeInsets.zero,
       child: Padding(
@@ -346,9 +361,6 @@ class _DanmakuSourcesPanelState extends State<DanmakuSourcesPanel> {
               ),
             if (state.selected != null) Text(state.selected!.title),
             if (state.error != null) SelectableText(state.error!),
-            Text(
-              '时间偏移 ${state.offsetSeconds > 0 ? '+' : ''}${state.offsetSeconds} 秒（正数延后 / 负数提前）',
-            ),
             Wrap(
               spacing: 6,
               runSpacing: 4,

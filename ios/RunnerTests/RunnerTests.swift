@@ -65,13 +65,39 @@ final class RunnerTests: XCTestCase {
       "manifest": manifest, "plist": FlutterStandardTypedData(bytes: data)])
   }
 
+  func testDanmakuDocumentReadRejectsNonXMLAndUnboundedInput() throws {
+    let fm = FileManager.default
+    let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try fm.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? fm.removeItem(at: directory) }
+    let xml = directory.appendingPathComponent("fixture.XML")
+    let original = Data("<i><d p=\"1,1,25,16777215\">本集弹幕</d></i>".utf8)
+    try original.write(to: xml)
+    XCTAssertEqual(try IosPlatformBridge.readDanmakuXml(xml), original)
+    let disguised = directory.appendingPathComponent("fixture.txt")
+    try original.write(to: disguised)
+    XCTAssertThrowsError(try IosPlatformBridge.readDanmakuXml(disguised))
+    let link = directory.appendingPathComponent("link.xml")
+    try fm.createSymbolicLink(at: link, withDestinationURL: xml)
+    XCTAssertThrowsError(try IosPlatformBridge.readDanmakuXml(link))
+    let file = try FileHandle(forWritingTo: xml)
+    defer { try? file.close() }
+    try file.truncate(atOffset: 2 * 1024 * 1024)
+    XCTAssertEqual(try IosPlatformBridge.readDanmakuXml(xml).count, 2 * 1024 * 1024)
+    try file.truncate(atOffset: 2 * 1024 * 1024 + 1)
+    XCTAssertThrowsError(try IosPlatformBridge.readDanmakuXml(xml))
+    try file.truncate(atOffset: 0)
+    XCTAssertThrowsError(try IosPlatformBridge.readDanmakuXml(xml))
+  }
+
   func testIosUpdaterReadsInstalledBundleRatherThanDownloadedRevision() throws {
     let bridge = try makeBridge()
     let current = try XCTUnwrap(invokeUpdate(bridge, "current") as? [String: Any])
     XCTAssertEqual(current["packageName"] as? String, Bundle.main.bundleIdentifier)
-    XCTAssertEqual(current["version"] as? String, "0.15.4")
-    XCTAssertEqual(current["versionCode"] as? Int, 198)
-    XCTAssertEqual(current["iosRevision"] as? Int, 1)
+    XCTAssertEqual(current["version"] as? String, Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+    let build = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String)
+    XCTAssertEqual(current["versionCode"] as? Int, Int(build))
+    XCTAssertEqual(current["iosRevision"] as? Int, Bundle.main.object(forInfoDictionaryKey: "TriomiIosRevision") as? Int ?? 0)
     XCTAssertEqual((current["sha256"] as? String)?.count, 64)
   }
 
@@ -84,7 +110,8 @@ final class RunnerTests: XCTestCase {
     for format in [PropertyListSerialization.PropertyListFormat.binary, .xml] {
       let identity = try XCTUnwrap(try inspectUpdate(bridge, path: path, plist: updatePlist(), format: format) as? [String: Any])
       XCTAssertEqual(identity["iosRevision"] as? Int, 2)
-      XCTAssertEqual(identity["versionCode"] as? Int, 198)
+      let build = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String)
+      XCTAssertEqual(identity["versionCode"] as? Int, Int(build))
       XCTAssertEqual(identity["platform"] as? String, "ios")
     }
     let changes: [[String: Any]] = [

@@ -92,7 +92,7 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
         result(FlutterError(code: "invalid_url", message: "A public HTTP(S) URL without credentials is required", details: nil)); return
       }
       IosSystemProxyRequest.resolve(url: url, result: result)
-    case "pickBackupFile", "pickFontFile", "pickImage", "pickDirectory", "pickLocalComic":
+    case "pickBackupFile", "pickFontFile", "pickImage", "pickDirectory", "pickLocalComic", "pickDanmakuXml":
       presentPicker(call.method, directory: args["directory"] as? Bool == true, result: result)
     case "cancelLocalComicPick":
       cancellationLock.lock(); cancelled = true; cancellationLock.unlock()
@@ -400,6 +400,7 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
     case "pickDirectory", "backupDirectory": types = [.folder]
     case "pickLocalComic": types = directory ? [.folder] : [.data, .image, .zip]
     case "pickImage": types = [.image]
+    case "pickDanmakuXml": types = [.xml]
     default: types = [.data]
     }
     let view = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: false)
@@ -459,6 +460,10 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
             image = ["bytes": FlutterStandardTypedData(bytes: bytes), "name": url.lastPathComponent, "mime": mime]
           }
           value = image
+        } else if kind == "pickDanmakuXml" {
+          var bytes = Data()
+          try Self.readCoordinated(urls[0]) { url in bytes = try Self.readDanmakuXml(url) }
+          value = FlutterStandardTypedData(bytes: bytes)
         } else {
           let ext = urls[0].pathExtension.lowercased()
           guard kind == "pickBackupFile" ? ext == "zip" : ["ttf", "otf"].contains(ext) else {
@@ -615,6 +620,28 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
     }
     guard copied > 0 else { throw Self.error("The selected document is empty") }
     try output.synchronize()
+  }
+
+  static func readDanmakuXml(_ source: URL) throws -> Data {
+    let limit = 2 * 1024 * 1024
+    guard source.pathExtension.lowercased() == "xml" else { throw Self.error("请选择 XML 弹幕文件") }
+    let fd = open(source.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+    guard fd >= 0 else { throw Self.error("无法打开 XML 弹幕文件") }
+    let input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    defer { try? input.close() }
+    var metadata = stat()
+    guard fstat(fd, &metadata) == 0, (metadata.st_mode & S_IFMT) == S_IFREG,
+          metadata.st_size > 0, metadata.st_size <= limit else {
+      throw Self.error("请选择不超过 2 MiB 的 XML 弹幕文件")
+    }
+    var bytes = Data(capacity: Int(metadata.st_size))
+    while let chunk = try input.read(upToCount: min(64 * 1024, limit + 1 - bytes.count)),
+          !chunk.isEmpty {
+      guard chunk.count <= limit - bytes.count else { throw Self.error("XML 弹幕文件超过 2 MiB") }
+      bytes.append(chunk)
+    }
+    guard !bytes.isEmpty else { throw Self.error("XML 弹幕文件为空") }
+    return bytes
   }
 
   static func readCoordinated(_ url: URL, body: (URL) throws -> Void) throws {

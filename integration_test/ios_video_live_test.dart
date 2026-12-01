@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:drift/native.dart';
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -20,6 +21,7 @@ import 'package:triomi/features/library/data/anime_identity_repository.dart';
 import 'package:triomi/features/library/data/library_repository.dart';
 import 'package:triomi/features/player/data/danmaku_overlay.dart';
 import 'package:triomi/features/player/data/hybrid_danmaku_client.dart';
+import 'package:triomi/features/player/data/player_settings.dart';
 import 'package:triomi/features/player/player_page.dart';
 
 import '../test/fixtures/fake_preferences.dart';
@@ -117,11 +119,23 @@ void main() {
       Slider timeline() => tester.widgetList<Slider>(find.byType(Slider)).first;
       DanmakuController overlay() =>
           tester.widget<DanmakuOverlay>(find.byType(DanmakuOverlay)).controller;
+      Finder control(String tooltip) => find.byTooltip(tooltip).hitTestable();
       Future<void> showControls() async {
-        if (find.byTooltip('播放设置').hitTestable().evaluate().isEmpty) {
+        if (control('播放设置').evaluate().isEmpty) {
           await tester.tapAt(tester.getCenter(find.byType(DanmakuOverlay)));
-          await tester.pump(const Duration(milliseconds: 250));
+          // The surface waits for the double-tap recognizer before revealing
+          // chrome, so a frame before this timeout cannot receive a tap.
+          await tester.pump(kDoubleTapTimeout);
+          await until(
+            () => control('播放设置').evaluate().length == 1,
+            'Playback controls must be reachable after tapping the video',
+          );
         }
+      }
+      Future<void> tapControl(String tooltip) async {
+        final target = control(tooltip);
+        expect(target, findsOneWidget, reason: '$tooltip must receive taps');
+        await tester.tap(target);
       }
 
       try {
@@ -172,7 +186,7 @@ void main() {
         await tester.pump();
         expect(overlay().enabled, isFalse);
         expect(overlay().active, isEmpty);
-        await tester.tap(find.byTooltip('开启弹幕'));
+        await tester.tap(find.byTooltip('打开弹幕'));
         await tester.pump();
         expect(overlay().enabled, isTrue);
         await tester.tap(find.byKey(const ValueKey('player-skip')));
@@ -304,6 +318,72 @@ void main() {
           lessThan(15),
           reason: 'Legacy EOF no longer traps history at the last half-second',
         );
+        await showControls();
+        await tapControl('暂停');
+        await until(
+          () => control('播放').evaluate().length == 1,
+          'Pause the native decoder before exercising the toolbar and sheets',
+        );
+        await tapControl('开启自动连播');
+        await until(
+          () => PlayerSettings.load(preferences).autoNext,
+          'The single autoplay control must save its value',
+        );
+        await tapControl('播放设置');
+        final volumeRow = find.byKey(const ValueKey('player-menu-volume'));
+        await until(
+          () => volumeRow.evaluate().length == 1,
+          'Open the compact menu during native playback',
+        );
+        final menu = find.byKey(const ValueKey('player-menu-panel'));
+        expect(menu, findsOneWidget);
+        if (Platform.isIOS) {
+          expect(
+            find.descendant(
+              of: menu,
+              matching: find.byKey(const ValueKey('player-menu-action-pip')),
+            ),
+            findsOneWidget,
+          );
+        }
+        for (final label in ['弹幕切换', '播放偏好', '播放倍速', '画面比例', '选集']) {
+          expect(
+            find.descendant(of: menu, matching: find.text(label)),
+            findsNothing,
+          );
+        }
+        await captureIosDeviceEvidence('avplayer-ios-212-menu');
+        await tester.binding.handlePopRoute();
+        await until(() => menu.evaluate().isEmpty, 'The menu must close');
+        await tester.pump(const Duration(milliseconds: 300));
+        await showControls();
+        await tapControl('倍速 · 1.0x');
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.tap(find.text('1.5x'));
+        await until(
+          () => PlayerSettings.load(preferences).speed == 1.5,
+          'The compact playback rate picker must save the selected rate',
+        );
+        await showControls();
+        await tapControl('弹幕设置');
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(find.text('外观'), findsOneWidget);
+        expect(find.byType(TextField), findsNothing);
+        await tester.tap(
+          find.descendant(
+            of: find.byType(SegmentedButton<int>),
+            matching: find.text('播放'),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.ensureVisible(find.text('时间校准'));
+        await tester.pump();
+        expect(find.text('本地弹幕'), findsOneWidget);
+        expect(find.text('弹幕切换'), findsNothing);
+        await captureIosDeviceEvidence('avplayer-ios-212-danmaku');
+        await tester.tap(find.byType(CloseButton));
+        await tester.pump(const Duration(milliseconds: 350));
+        if (Platform.isIOS) expect(find.byType(UiKitView), findsOneWidget);
         expect(tester.takeException(), isNull);
         // ignore: avoid_print
         print(

@@ -225,10 +225,10 @@ class CaptureProtocolTests(unittest.TestCase):
                  '06_danmaku_animeko_pool.png', '06_danmaku_gamer_pool.png')
         with patch.object(tour.subprocess, 'run', side_effect=self.screenshot):
             for name in names:
-                status, body = self.capture(name, route='/player', description='Loopback pool')
+                status, body = self.capture(name, route='/danmaku-settings', description='Loopback pool')
                 self.assertEqual(status, 200, body)
         self.assertEqual([item['name'] for item in self.session.manifest['captures']], list(names))
-        self.assertTrue(all(item['route'] == '/player'
+        self.assertTrue(all(item['route'] == '/danmaku-settings'
                             for item in self.session.manifest['captures']))
 
     def test_fixture_account_and_storage_mutations_are_disabled(self):

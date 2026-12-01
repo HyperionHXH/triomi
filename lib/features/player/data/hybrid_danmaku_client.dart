@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:html/parser.dart' as html;
 
 import '../../../core/models/media_type.dart';
 import '../../../core/models/source_exception.dart';
@@ -52,7 +53,13 @@ class HybridDanmakuClient {
     final ids = <String>{};
     // Bangumi's complete type-aware catalogue, bounded at 1000 entries.
     for (var offset = 0; offset < 1000; offset += 100) {
-      final page = await bangumi.episodes(id, offset: offset);
+      final List<Map<String, Object?>> page;
+      try {
+        page = await bangumi.episodes(id, offset: offset);
+      } on SourceException catch (error) {
+        if (!const {502, 503, 504}.contains(error.statusCode)) rethrow;
+        return _storeChoices(key, await _animekoWebEpisodes(id));
+      }
       _checkCancelled();
       if (page.length > 100) throw const FormatException('分集分页超过限制');
       for (final row in page) {
@@ -309,6 +316,56 @@ class HybridDanmakuClient {
 
     await Future.wait([worker(), worker()], eagerError: true);
     return result;
+  }
+
+  static final _webEpisodeId = RegExp(r'^/ep/([1-9]\d*)$');
+  static final _webEpisodeNumber = RegExp(r'^(\d+)\.(?!\d)');
+
+  Future<List<DanmakuEpisodeChoice>> _animekoWebEpisodes(String subject) async {
+    final path = '/subject/$subject/ep';
+    final text = utf8.decode(
+      await _bytes('https://bgm.tv$path', maximum: 2 * 1024 * 1024),
+    );
+    final doc = html.parse(text);
+    final catalogue = doc.querySelector(
+      '#columnInSubjectA .line_detail > ul.line_list',
+    );
+    if (doc.querySelector('#headerSubject a[href="$path"].focus') == null ||
+        catalogue == null) {
+      throw const FormatException('Bangumi 分集页不匹配');
+    }
+    final rows = <DanmakuEpisodeChoice>[];
+    final ids = <String>{};
+    var regular = false;
+    for (final row in catalogue.children) {
+      if (row.classes.contains('cat')) {
+        regular = row.text.trim() == '本篇';
+        continue;
+      }
+      final link = row.querySelector('h6 > a');
+      if (link == null) continue;
+      final match = _webEpisodeId.firstMatch(link.attributes['href'] ?? '');
+      if (match == null) throw const FormatException('Bangumi 分集链接无效');
+      final id = match[1]!;
+      if (!ids.add(id) || ids.length > 1000) {
+        throw const FormatException('Bangumi 分集身份无效或重复');
+      }
+      final title = link.text.trim();
+      final number = double.tryParse(
+        _webEpisodeNumber.firstMatch(title)?[1] ?? '',
+      );
+      rows.add(
+        DanmakuEpisodeChoice(
+          provider: DanmakuProviderKind.animeko,
+          id: id,
+          title: title,
+          number: regular ? number : null,
+          special: !regular || number == null || number <= 0,
+        ),
+      );
+    }
+    if (rows.isEmpty) throw const FormatException('Bangumi 分集页无可识别分集');
+    return rows;
   }
 
   Future<List<DanmakuComment>> _animekoComments(String id) async {

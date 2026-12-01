@@ -298,7 +298,7 @@ void main() {
       await settle();
       expect(overlay().enabled, isFalse);
       expect(overlay().active, isEmpty);
-      await tester.tap(find.byTooltip('开启弹幕'));
+      await tester.tap(find.byTooltip('打开弹幕'));
       await settle();
       expect(overlay().enabled, isTrue);
       expect(http.requests, isEmpty);

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,8 +14,8 @@ import 'package:triomi/core/storage/secure_store.dart';
 import 'package:triomi/core/theme/app_theme.dart';
 import 'package:triomi/features/completion_routes/completion_routes_page.dart';
 import 'package:triomi/features/library/data/library_repository.dart';
+import 'package:triomi/features/player/data/player_settings.dart';
 import 'package:triomi/features/profile/profile_page.dart';
-import 'package:triomi/features/profile/webdav_page.dart';
 import 'package:triomi/features/settings/settings_page.dart';
 import 'package:triomi/features/sources/sources_page.dart';
 import 'package:triomi/features/tracking/data/tracking_models.dart';
@@ -41,6 +42,27 @@ Future<void> _advance(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets(
+    'global playback preferences persist auto PiP without a second autoplay toggle',
+    (tester) async {
+      final prefs = memoryPreferences();
+      await const PlayerSettings(autoNext: false).save(prefs);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [preferencesProvider.overrideWithValue(prefs)],
+          child: const MaterialApp(home: PlaybackPreferencesPage()),
+        ),
+      );
+      await tester.tap(find.text('离开应用自动小窗'));
+      await tester.pumpAndSettle();
+      expect(PlayerSettings.load(prefs).autoPip, isFalse);
+      expect(PlayerSettings.load(prefs).autoNext, isFalse);
+      expect(find.textContaining('连播'), findsNothing);
+    },
+    variant: kDebugMode
+        ? TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS})
+        : const DefaultTestVariant(),
+  );
   for (final type in MediaType.values) {
     testWidgets(
       '${type.name} gear opens its own hub and source scope and returns',
@@ -88,16 +110,6 @@ void main() {
                 .type,
             type,
           );
-          if (type != MediaType.novel) {
-            final syncEntry = find.widgetWithText(ListTile, 'WebDAV 同步与备份');
-            await tester.ensureVisible(syncEntry);
-            await tester.tap(syncEntry);
-            await _advance(tester);
-            expect(find.byType(WebDavSyncPage), findsOneWidget);
-            expect(find.text('服务器地址'), findsOneWidget);
-            router.pop();
-            await _advance(tester);
-          }
           final trackingEntry = find.widgetWithText(
             ListTile,
             type == MediaType.anime ? '追番追踪账号' : '${type.label}追踪账号',
@@ -207,96 +219,93 @@ void main() {
     },
   );
 
-  testWidgets(
-    'media tracking filters bindings by workspace',
-    (tester) async {
-      final db = openTestDatabase();
-      final container = ProviderContainer(
-        overrides: [
-          databaseProvider.overrideWithValue(db),
-          preferencesProvider.overrideWithValue(memoryPreferences()),
-          secureStoreProvider.overrideWithValue(MemorySecureStore()),
-        ],
-      );
-      final router = AppRouter.create(
-        initialLocation: '${AppRoutes.tracking}?type=manga',
-      );
-      try {
-        await tester.runAsync(() async {
-          final library = LibraryRepository(db);
-          for (final type in MediaType.values) {
-            await library.cacheItem(
-              MediaItem(
+  testWidgets('media tracking filters bindings by workspace', (tester) async {
+    final db = openTestDatabase();
+    final container = ProviderContainer(
+      overrides: [
+        databaseProvider.overrideWithValue(db),
+        preferencesProvider.overrideWithValue(memoryPreferences()),
+        secureStoreProvider.overrideWithValue(MemorySecureStore()),
+      ],
+    );
+    final router = AppRouter.create(
+      initialLocation: '${AppRoutes.tracking}?type=manga',
+    );
+    try {
+      await tester.runAsync(() async {
+        final library = LibraryRepository(db);
+        for (final type in MediaType.values) {
+          await library.cacheItem(
+            MediaItem(
+              sourceId: type.name,
+              remoteId: '${type.name}-work',
+              type: type,
+              title: type.name,
+            ),
+          );
+          await container
+              .read(trackingRepositoryProvider)
+              .bind(
                 sourceId: type.name,
                 remoteId: '${type.name}-work',
-                type: type,
-                title: type.name,
-              ),
-            );
-            await container
-                .read(trackingRepositoryProvider)
-                .bind(
-                  sourceId: type.name,
-                  remoteId: '${type.name}-work',
-                  kind: TrackingServiceKind.bangumi,
-                  remoteTrackId: '12',
-                );
-          }
-        });
-        await tester.pumpWidget(
-          UncontrolledProviderScope(
-            container: container,
-            child: MaterialApp.router(
-              theme: AppTheme.light(),
-              routerConfig: router,
-            ),
+                kind: TrackingServiceKind.bangumi,
+                remoteTrackId: '12',
+              );
+        }
+      });
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp.router(
+            theme: AppTheme.light(),
+            routerConfig: router,
           ),
-        );
-        await _advance(tester);
-        expect(
-          tester.widget<TrackingPage>(find.byType(TrackingPage)).type,
-          MediaType.manga,
-        );
-        await tester.scrollUntilVisible(
-          find.text('manga-work'),
-          250,
-          scrollable: find
-              .descendant(
-                of: find.byType(TrackingPage),
-                matching: find.byType(Scrollable),
-              )
-              .first,
-        );
-        expect(find.text('anime-work'), findsNothing);
-        expect(find.text('manga-work'), findsOneWidget);
-        router.go('${AppRoutes.tracking}?type=novel');
-        await _advance(tester);
-        expect(
-          tester.widget<TrackingPage>(find.byType(TrackingPage)).type,
-          MediaType.novel,
-        );
-        await tester.scrollUntilVisible(
-          find.text('novel-work'),
-          250,
-          scrollable: find
-              .descendant(
-                of: find.byType(TrackingPage),
-                matching: find.byType(Scrollable),
-              )
-              .first,
-        );
-        expect(find.text('novel-work'), findsOneWidget);
-        expect(find.text('anime-work'), findsNothing);
-        expect(find.text('manga-work'), findsNothing);
-      } finally {
-        await tester.pumpWidget(const SizedBox.shrink());
-        router.dispose();
-        await tester.runAsync(() async {
-          container.dispose();
-          await db.close();
-        });
-        await tester.pump(const Duration(milliseconds: 1));
-      }
-    },
-  );
+        ),
+      );
+      await _advance(tester);
+      expect(
+        tester.widget<TrackingPage>(find.byType(TrackingPage)).type,
+        MediaType.manga,
+      );
+      await tester.scrollUntilVisible(
+        find.text('manga-work'),
+        250,
+        scrollable: find
+            .descendant(
+              of: find.byType(TrackingPage),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      expect(find.text('anime-work'), findsNothing);
+      expect(find.text('manga-work'), findsOneWidget);
+      router.go('${AppRoutes.tracking}?type=novel');
+      await _advance(tester);
+      expect(
+        tester.widget<TrackingPage>(find.byType(TrackingPage)).type,
+        MediaType.novel,
+      );
+      await tester.scrollUntilVisible(
+        find.text('novel-work'),
+        250,
+        scrollable: find
+            .descendant(
+              of: find.byType(TrackingPage),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      expect(find.text('novel-work'), findsOneWidget);
+      expect(find.text('anime-work'), findsNothing);
+      expect(find.text('manga-work'), findsNothing);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      router.dispose();
+      await tester.runAsync(() async {
+        container.dispose();
+        await db.close();
+      });
+      await tester.pump(const Duration(milliseconds: 1));
+    }
+  });
 }

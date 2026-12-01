@@ -42,12 +42,6 @@ class _NovelWorkspacePageState extends ConsumerState<NovelWorkspacePage> {
           icon: const Icon(Icons.search),
         ),
         IconButton(
-          tooltip: '小说下载',
-          icon: const Icon(Icons.download_outlined),
-          onPressed: () =>
-              context.push(AppRoutes.downloadsFor(MediaType.novel)),
-        ),
-        IconButton(
           tooltip: '小说设置',
           icon: const Icon(Icons.settings_outlined),
           onPressed: () =>

@@ -9,15 +9,16 @@ import '../../core/router/app_router.dart';
 import '../../core/source/bangumi_route_policy.dart';
 import '../../core/source/network_proxy.dart';
 import '../../core/source/source_providers.dart';
+import '../../core/storage/preferences.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/page_scaffold.dart';
 import '../library/library_categories_page.dart';
 import '../library/migration_plans_page.dart';
 import '../local/local_comic_library_page.dart';
-import '../manga/manga_extensions_page.dart';
 import '../novel/novel_workspace_page.dart';
 import '../player/data/danmaku_settings.dart';
+import '../player/data/player_settings.dart';
 import 'app_update_page.dart';
 import 'cache_management_page.dart';
 import 'cover_appearance_settings_page.dart';
@@ -64,6 +65,28 @@ class SettingsPage extends ConsumerWidget {
             ],
           ),
           SettingsGroup(
+            title: '播放',
+            children: [
+              ListTile(
+                leading: const Icon(Icons.tune_rounded),
+                title: const Text('播放偏好'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push<void>(
+                  MaterialPageRoute(
+                    builder: (_) => const PlaybackPreferencesPage(),
+                  ),
+                ),
+              ),
+              if (danmakuFeatureEnabled)
+                ListTile(
+                  leading: const Icon(Icons.speaker_notes_outlined),
+                  title: const Text('弹幕设置'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => context.push(AppRoutes.danmakuSettings),
+                ),
+            ],
+          ),
+          SettingsGroup(
             title: '网络与存储',
             children: <Widget>[
               SwitchListTile(
@@ -97,12 +120,6 @@ class SettingsPage extends ConsumerWidget {
                 onTap: () => _editProxy(context, ref),
               ),
               ListTile(
-                leading: const Icon(Icons.download_outlined),
-                title: const Text('下载管理'),
-                trailing: const Icon(Icons.chevron_right, size: 20),
-                onTap: () => context.push(AppRoutes.downloads),
-              ),
-              ListTile(
                 leading: const Icon(Icons.cleaning_services_outlined),
                 title: const Text('缓存与存储'),
                 trailing: const Icon(Icons.chevron_right),
@@ -112,17 +129,6 @@ class SettingsPage extends ConsumerWidget {
                     builder: (_) => const CacheManagementPage(),
                   ),
                 ),
-              ),
-            ],
-          ),
-          SettingsGroup(
-            title: '数据维护',
-            children: <Widget>[
-              ListTile(
-                leading: const Icon(Icons.cloud_sync_outlined),
-                title: const Text('WebDAV 同步与备份'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => context.push(AppRoutes.webdav),
               ),
             ],
           ),
@@ -282,7 +288,7 @@ class WorkspaceSettingsPage extends ConsumerWidget {
         children: [
           if (type == MediaType.anime) ...[
             SettingsGroup(
-              title: '账号与收藏同步',
+              title: '账号',
               children: [
                 route(
                   Icons.sync_outlined,
@@ -290,40 +296,23 @@ class WorkspaceSettingsPage extends ConsumerWidget {
                   '${AppRoutes.tracking}?type=anime',
                   subtitle: 'Bangumi / AniList',
                 ),
-                route(
-                  Icons.cloud_sync_outlined,
-                  'WebDAV 同步与备份',
-                  AppRoutes.webdav,
-                ),
               ],
             ),
             SettingsGroup(
-              title: '来源与播放',
+              title: '来源',
               children: [
                 route(
                   Icons.extension_outlined,
                   '番剧规则与来源',
                   '${AppRoutes.sources}?type=anime',
                 ),
-                if (danmakuFeatureEnabled)
-                  route(
-                    Icons.speaker_notes_outlined,
-                    '弹幕设置',
-                    AppRoutes.danmakuSettings,
-                  ),
               ],
             ),
           ],
           if (type == MediaType.manga) ...[
             SettingsGroup(
-              title: '扩展与来源',
+              title: '来源与账号',
               children: [
-                page(
-                  Icons.extension_outlined,
-                  '漫画扩展',
-                  const MangaExtensionsPage(),
-                  refreshSources: true,
-                ),
                 route(
                   Icons.language_outlined,
                   '漫画规则与来源',
@@ -334,11 +323,6 @@ class WorkspaceSettingsPage extends ConsumerWidget {
                   '漫画追踪账号',
                   '${AppRoutes.tracking}?type=manga',
                   subtitle: 'Bangumi / AniList',
-                ),
-                route(
-                  Icons.cloud_sync_outlined,
-                  'WebDAV 同步与备份',
-                  AppRoutes.webdav,
                 ),
               ],
             ),
@@ -422,15 +406,101 @@ class WorkspaceSettingsPage extends ConsumerWidget {
           SettingsGroup(
             title: '记录与下载',
             children: [
-              route(
-                Icons.history,
-                type == MediaType.anime ? '观看历史' : '阅读历史',
-                AppRoutes.historyFor(type),
-              ),
+              if (type != MediaType.anime)
+                route(Icons.history, '阅读历史', AppRoutes.historyFor(type)),
               route(
                 Icons.download_outlined,
                 '下载管理',
                 AppRoutes.downloadsFor(type),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class PlaybackPreferencesPage extends ConsumerStatefulWidget {
+  const PlaybackPreferencesPage({super.key});
+
+  @override
+  ConsumerState<PlaybackPreferencesPage> createState() =>
+      _PlaybackPreferencesState();
+}
+
+class _PlaybackPreferencesState extends ConsumerState<PlaybackPreferencesPage> {
+  bool _saving = false;
+
+  Future<void> _save(PlayerSettings Function(PlayerSettings) change) async {
+    final preferences = ref.read(preferencesProvider);
+    setState(() => _saving = true);
+    try {
+      await change(PlayerSettings.load(preferences)).save(preferences);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('设置未保存')));
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = PlayerSettings.load(ref.watch(preferencesProvider));
+    return PageScaffold(
+      title: '播放偏好',
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          SettingsGroup(
+            title: '播放',
+            children: [
+              if (!kIsWeb &&
+                  (defaultTargetPlatform == TargetPlatform.android ||
+                      defaultTargetPlatform == TargetPlatform.iOS))
+                SwitchListTile(
+                  secondary: const Icon(Icons.picture_in_picture_alt_outlined),
+                  title: const Text('离开应用自动小窗'),
+                  value: settings.autoPip,
+                  onChanged: _saving
+                      ? null
+                      : (v) => _save((s) => s.copyWith(autoPip: v)),
+                ),
+              SwitchListTile(
+                secondary: const Icon(Icons.headphones_outlined),
+                title: const Text('后台音频'),
+                value: settings.backgroundAudio,
+                onChanged: _saving
+                    ? null
+                    : (v) => _save((s) => s.copyWith(backgroundAudio: v)),
+              ),
+              ListTile(
+                leading: const Icon(Icons.touch_app_outlined),
+                title: const Text('长按倍速'),
+                trailing: DropdownButton<double>(
+                  value: settings.holdSpeed,
+                  items: [
+                    for (final rate in {
+                      1.0,
+                      1.5,
+                      2.0,
+                      2.5,
+                      3.0,
+                      settings.holdSpeed,
+                    }.toList()..sort())
+                      DropdownMenuItem(value: rate, child: Text('$rate×')),
+                  ],
+                  onChanged: _saving
+                      ? null
+                      : (v) async {
+                          if (v != null) {
+                            await _save((s) => s.copyWith(holdSpeed: v));
+                          }
+                        },
+                ),
               ),
             ],
           ),

@@ -63,6 +63,28 @@ String _index(String version) => jsonEncode({
   ],
 });
 
+String _ruleUrlFor(String id) => 'https://fixture.example.test/rules/$id.json';
+
+String _indexOf(List<String> ids, String version) => jsonEncode({
+  'schemaVersion': 1,
+  'name': 'Fixture repository',
+  'sources': [
+    for (final id in ids)
+      {
+        'id': id,
+        'name': 'Plugin $id',
+        'type': 'manga',
+        'lang': 'zh',
+        'version': version,
+        'url': _ruleUrlFor(id),
+        'hash': sha256
+            .convert(utf8.encode(_rule(id, version)))
+            .toString(),
+        'capabilities': ['search'],
+      },
+  ],
+});
+
 SourceCatalogEntry _offer(String id, String lang, bool nsfw) =>
     SourceCatalogEntry(
       id: id,
@@ -112,6 +134,7 @@ Future<void> _install(
   String id, {
   String version = '1.0.0',
   bool enabled = true,
+  String? repoUrl,
 }) => container
     .read(sourceRepositoryProvider)
     .upsert(
@@ -121,6 +144,7 @@ Future<void> _install(
       kind: SourceKind.plugin,
       version: version,
       ruleText: _rule(id, version),
+      repoUrl: repoUrl,
       enabled: enabled,
     );
 
@@ -241,6 +265,143 @@ void main() {
     expect(unusedHttp.requests, isEmpty);
   });
 
+  testWidgets(
+    'check updates offers only newer same-origin catalog versions',
+    (tester) async {
+      const repositoryUrl =
+          'https://fixture.example.test/repo/triomi/index.json';
+      final http = FakeHttpClient((request) async {
+        if (request.url == repositoryUrl) {
+          return SourceResponse(
+            statusCode: 200,
+            url: request.url,
+            body: _indexOf(['older', 'same', 'newer', 'custom'], '1.1.0'),
+          );
+        }
+        throw StateError('unexpected ${request.url}');
+      });
+      final container = _container(http);
+      await _install(container, 'older', repoUrl: _ruleUrlFor('older'));
+      await _install(
+        container,
+        'same',
+        version: '1.1.0',
+        repoUrl: _ruleUrlFor('same'),
+      );
+      await _install(
+        container,
+        'newer',
+        version: '2.0.0',
+        repoUrl: _ruleUrlFor('newer'),
+      );
+      await _install(container, 'custom', repoUrl: 'manual');
+      await container
+          .read(catalogRepositoriesProvider.notifier)
+          .add(repositoryUrl);
+      await _pump(tester, container);
+
+      expect(
+        find.byKey(const ValueKey('ios-plugin-update:older')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('ios-plugin-update:same')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('ios-plugin-update:newer')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('ios-plugin-update:custom')),
+        findsNothing,
+      );
+
+      await tester.tap(
+        find.byKey(const ValueKey('ios-plugin-check-updates')),
+      );
+      await _settleSources(tester);
+      expect(find.text('发现 1 个插件更新'), findsOneWidget);
+
+      final custom = await container
+          .read(sourceRepositoryProvider)
+          .byId('custom');
+      expect(custom!.repoUrl, 'manual');
+      expect(custom.ruleText, _rule('custom', '1.0.0'));
+    },
+  );
+
+  testWidgets(
+    'update asks for confirmation and rescan sees the new installed version',
+    (tester) async {
+      var indexVersion = '1.1.0';
+      final http = FakeHttpClient((request) async {
+        if (request.url == _indexUrl) {
+          return SourceResponse(
+            statusCode: 200,
+            url: request.url,
+            body: _index(indexVersion),
+          );
+        }
+        if (request.url == _ruleUrl) {
+          return SourceResponse(
+            statusCode: 200,
+            url: request.url,
+            body: _rule('fixture', indexVersion),
+          );
+        }
+        throw StateError('unexpected ${request.url}');
+      });
+      final container = _container(http);
+      await _install(container, 'fixture', enabled: false, repoUrl: _ruleUrl);
+      await container.read(catalogRepositoriesProvider.notifier).add(_indexUrl);
+      await _pump(tester, container);
+      final repository = container.read(sourceRepositoryProvider);
+
+      await tester.tap(
+        find.byKey(const ValueKey('ios-plugin-update:fixture')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('更新 Plugin fixture'), findsOneWidget);
+      expect(find.textContaining('v1.0.0 → v1.1.0'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect((await repository.byId('fixture'))!.version, '1.0.0');
+      expect(
+        (await repository.byId('fixture'))!.ruleText,
+        _rule('fixture', '1.0.0'),
+      );
+
+      await tester.tap(
+        find.byKey(const ValueKey('ios-plugin-update:fixture')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('ios-plugin-confirm-update:fixture')),
+      );
+      await _settleSources(tester);
+      final updated = (await repository.byId('fixture'))!;
+      expect(updated.version, '1.1.0');
+      expect(updated.enabled, isFalse);
+      expect(updated.repoUrl, _ruleUrl);
+      expect(
+        find.byKey(const ValueKey('ios-plugin-update:fixture')),
+        findsNothing,
+      );
+
+      indexVersion = '1.2.0';
+      await tester.tap(
+        find.byKey(const ValueKey('ios-plugin-check-updates')),
+      );
+      await _settleSources(tester);
+      expect(find.text('发现 1 个插件更新'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('ios-plugin-update:fixture')),
+        findsOneWidget,
+      );
+    },
+  );
+
   testWidgets('enable and disable persist in the rule registry', (
     tester,
   ) async {
@@ -337,7 +498,7 @@ void main() {
       throw StateError('unexpected ${request.url}');
     });
     final container = _container(http);
-    await _install(container, 'fixture', enabled: false);
+    await _install(container, 'fixture', enabled: false, repoUrl: _ruleUrl);
     await container.read(catalogRepositoriesProvider.notifier).add(_indexUrl);
     await _pump(tester, container);
     final repository = container.read(sourceRepositoryProvider);
@@ -345,6 +506,10 @@ void main() {
     final update = find.byKey(const ValueKey('ios-plugin-update:fixture'));
     expect(update, findsOneWidget);
     await tester.tap(update);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('ios-plugin-confirm-update:fixture')),
+    );
     await tester.pumpAndSettle();
     expect(
       find.byKey(const ValueKey('ios-plugin-error:fixture')),
@@ -356,6 +521,10 @@ void main() {
 
     corrupt = false;
     await tester.tap(update);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('ios-plugin-confirm-update:fixture')),
+    );
     await _settleSources(tester);
     expect((await repository.byId('fixture'))!.version, '1.1.0');
     expect((await repository.byId('fixture'))!.enabled, isFalse);

@@ -26,6 +26,7 @@ class MainActivity : FlutterActivity() {
     private var mihonSessionPending = false
     private lateinit var mihonHost: MihonHost
     private var pendingFontResult: MethodChannel.Result? = null
+    private var pendingDanmakuResult: MethodChannel.Result? = null
     private var pendingMihonSettingsResult: MethodChannel.Result? = null
     private var pendingNotificationResult: MethodChannel.Result? = null
     private val mihonExecutor = Executors.newCachedThreadPool()
@@ -147,6 +148,7 @@ class MainActivity : FlutterActivity() {
                     }
                     "pickLocalComic" -> localComicPicker.pick(result, call.argument<Boolean>("directory") == true)
                     "cancelLocalComicPick" -> { localComicPicker.cancel(); result.success(null) }
+                    "pickDanmakuXml" -> pickDanmakuXml(result)
                     "availableDiskBytes" -> {
                         try {
                             val path = requireNotNull(call.argument<String>("path"))
@@ -561,6 +563,8 @@ class MainActivity : FlutterActivity() {
         val notificationReply = pendingNotificationResult
         pendingNotificationResult = null
         notificationReply?.success(false)
+        pendingDanmakuResult?.success(null)
+        pendingDanmakuResult = null
         localComicPicker.close()
         if (::appUpdateHost.isInitialized) appUpdateHost.close()
         if (::backupDocumentHost.isInitialized) backupDocumentHost.close()
@@ -646,6 +650,24 @@ class MainActivity : FlutterActivity() {
             result.success(uri.toString())
         } catch (error: Exception) {
             result.error("save_failed", error.message, null)
+        }
+    }
+
+    private fun pickDanmakuXml(result: MethodChannel.Result) {
+        if (pendingDanmakuResult != null) {
+            result.error("picker_busy", "弹幕文件选择已打开", null)
+            return
+        }
+        pendingDanmakuResult = result
+        try {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/xml", "application/xml", "application/octet-stream"))
+            }, REQUEST_PICK_DANMAKU)
+        } catch (_: Exception) {
+            pendingDanmakuResult = null
+            result.error("picker_failed", "无法打开文件选择器", null)
         }
     }
 
@@ -740,6 +762,40 @@ class MainActivity : FlutterActivity() {
         if (::backupDocumentHost.isInitialized && backupDocumentHost.onActivityResult(requestCode, resultCode, data)) return
         if (localComicPicker.onActivityResult(requestCode, resultCode, data)) return
         if (::appUpdateHost.isInitialized && appUpdateHost.onActivityResult(requestCode, resultCode, data)) return
+        if (requestCode == REQUEST_PICK_DANMAKU) {
+            val pending = pendingDanmakuResult ?: return
+            val uri = data?.data
+            if (resultCode != RESULT_OK || uri == null) {
+                pendingDanmakuResult = null
+                pending.success(null)
+                return
+            }
+            exportExecutor.execute {
+                val bytes = runCatching {
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        val output = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(8192)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            require(output.size() + count <= 2 * 1024 * 1024)
+                            output.write(buffer, 0, count)
+                        }
+                        output.toByteArray()
+                    }
+                }.getOrNull()
+                runOnUiThread {
+                    if (pendingDanmakuResult !== pending) return@runOnUiThread
+                    pendingDanmakuResult = null
+                    if (bytes == null || bytes.isEmpty()) {
+                        pending.error("read_failed", "请选择可读取且不超过 2 MiB 的 XML 弹幕", null)
+                    } else {
+                        pending.success(bytes)
+                    }
+                }
+            }
+            return
+        }
         if (requestCode == REQUEST_MIHON_SETTINGS) {
             val pending = takeMihonSettingsResult()
             if (resultCode == RESULT_OK) {
@@ -837,5 +893,6 @@ class MainActivity : FlutterActivity() {
         private const val REQUEST_PICK_IMAGE = 4103
         private const val REQUEST_NOTIFICATION = 4104
         private const val REQUEST_MIHON_SETTINGS = 4106
+        private const val REQUEST_PICK_DANMAKU = 4107
     }
 }

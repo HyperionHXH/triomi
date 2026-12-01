@@ -16,6 +16,7 @@ import 'package:triomi/features/downloads/data/download_providers.dart';
 import 'package:triomi/features/library/data/library_providers.dart';
 import 'package:triomi/features/player/data/player_settings.dart';
 import 'package:triomi/features/player/player_page.dart';
+import 'package:triomi/features/settings/settings_page.dart';
 
 import 'fixtures/fake_preferences.dart';
 import 'fixtures/test_database.dart';
@@ -29,7 +30,6 @@ void main() {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     final database = openTestDatabase();
     final preferences = memoryPreferences();
-    await const PlayerSettings(autoPip: false).save(preferences);
     final container = ProviderContainer(
       overrides: [
         databaseProvider.overrideWithValue(database),
@@ -126,6 +126,23 @@ void main() {
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
+        child: const MaterialApp(home: PlaybackPreferencesPage()),
+      ),
+    );
+    await settle();
+    await tester.tap(find.text('离开应用自动小窗'));
+    await settle();
+    await tester.tap(find.text('后台音频'));
+    await settle();
+    expect(PlayerSettings.load(preferences).autoPip, isFalse);
+    expect(PlayerSettings.load(preferences).backgroundAudio, isTrue);
+    // The lifecycle assertions below isolate PiP with background audio off.
+    await tester.tap(find.text('后台音频'));
+    await settle();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
         child: const MaterialApp(
           home: PlayerPage(
             args: PlayerArgs(item: item, chapters: [chapter], initialIndex: 0),
@@ -138,6 +155,7 @@ void main() {
     expect((open.arguments as Map)['startMs'], 119000);
     expect((open.arguments as Map)['autoPip'], isFalse);
     expect(policies.last['pip'], isFalse);
+    expect(policies.last['backgroundAudio'], isFalse);
     await event('prepared', {
       'positionMs': 119000,
       'durationMs': 120000,
@@ -255,8 +273,7 @@ void main() {
     expect(calls.where((call) => call.method == 'seek').last.arguments, {
       'positionMs': 0,
     });
-    // The persisted opt-out must survive live preference changes, brightness
-    // gestures and reopening the source without disabling manual PiP or audio.
+    // Global playback preferences do not disable the independent manual PiP.
     if (find.byTooltip('播放设置').hitTestable().evaluate().isEmpty) {
       await tester.tapAt(tester.getCenter(find.byType(UiKitView)));
       await settle();
@@ -270,24 +287,6 @@ void main() {
       await settle();
     }
 
-    await menuTap('preferences');
-    await menuTap('auto-pip');
-    expect(
-      (calls.lastWhere((call) => call.method == 'setAutoPip').arguments
-          as Map)['enabled'],
-      isTrue,
-    );
-    await menuTap('auto-pip');
-    await menuTap('background-audio');
-    expect(PlayerSettings.load(preferences).autoPip, isFalse);
-    expect(PlayerSettings.load(preferences).backgroundAudio, isTrue);
-    expect(
-      (calls.lastWhere((call) => call.method == 'setBackgroundAudio').arguments
-          as Map)['enabled'],
-      isTrue,
-    );
-    expect(policies.last['pip'], isFalse);
-    await menuTap('back');
     await menuTap('action-pip');
     expect(calls.where((call) => call.method == 'enterPip'), hasLength(1));
     final surface = tester.getRect(find.byType(UiKitView));
@@ -301,14 +300,14 @@ void main() {
       (policy) => policy.containsKey('brightness') && policy['active'] == true,
     );
     expect(brightnessPolicy['pip'], isFalse);
-    expect(brightnessPolicy['backgroundAudio'], isTrue);
+    expect(brightnessPolicy['backgroundAudio'], isFalse);
     await tester.tap(find.byTooltip('播放设置'));
     await settle();
     await menuTap('action-retry');
     final replacement = calls.lastWhere((call) => call.method == 'open');
     expect((replacement.arguments as Map)['autoPip'], isFalse);
     expect(policies.last['pip'], isFalse);
-    expect(policies.last['backgroundAudio'], isTrue);
+    expect(policies.last['backgroundAudio'], isFalse);
     await tester.pumpWidget(const SizedBox.shrink());
     await settle();
     debugDefaultTargetPlatformOverride = null;
