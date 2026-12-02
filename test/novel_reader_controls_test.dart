@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -539,6 +541,150 @@ void main() {
       await settle(tester);
       expect(NovelReaderSettings.load(preferences).fontSize, 24);
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Windows paged and card wheel turns one page per inertial burst without stealing overlays',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      await open(tester);
+      for (final label in ['左右翻页', '卡片翻页']) {
+        if (label != '左右翻页') {
+          await controls(tester);
+          await mode(tester, label);
+          await controls(tester);
+        }
+        final before = indicator(tester);
+        final pageBefore = int.parse(before.split(' / ').first);
+        final center = tester.getCenter(find.byType(NovelReaderPage));
+        // Send an inertial wheel burst spanning past the 180ms page turn animation.
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            position: center,
+            scrollDelta: const Offset(0, 120),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            position: center,
+            scrollDelta: const Offset(0, 60),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 120));
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            position: center,
+            scrollDelta: const Offset(0, 20),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final afterBurst = int.parse(indicator(tester).split(' / ').first);
+        expect(
+          afterBurst,
+          pageBefore + 1,
+          reason: '$label wheel inertia must not skip multiple pages',
+        );
+
+        // After inertia settles (>240ms), another wheel tick turns one more page.
+        await tester.pump(const Duration(milliseconds: 260));
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            position: center,
+            scrollDelta: const Offset(0, 120),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          int.parse(indicator(tester).split(' / ').first),
+          pageBefore + 2,
+        );
+
+        // While chrome overlay is open, wheel does not turn underlying pages.
+        await controls(tester);
+        await tester.pump(const Duration(milliseconds: 260));
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            position: center,
+            scrollDelta: const Offset(0, 120),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          int.parse(indicator(tester).split(' / ').first),
+          pageBefore + 2,
+        );
+        await controls(tester);
+      }
+      expect(tester.takeException(), isNull);
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'Windows scroll mode uses PageDown/Space/PageUp per screen and Esc closes overlays before popping',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      await open(tester);
+      await controls(tester);
+      await mode(tester, '上下滚动');
+
+      double scrollProgress() => tester.widget<Slider>(find.byType(Slider)).value;
+
+      // Chrome is still visible right after closing settings; Esc closes chrome first.
+      expect(find.byTooltip('阅读菜单'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('阅读菜单'), findsNothing);
+      expect(find.byType(NovelReaderPage), findsOneWidget);
+
+      await controls(tester);
+      final start = scrollProgress();
+      await controls(tester);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+      await settle(tester);
+      await controls(tester);
+      final afterPageDown = scrollProgress();
+      expect(afterPageDown, greaterThan(start));
+      await controls(tester);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await settle(tester);
+      await controls(tester);
+      final afterSpace = scrollProgress();
+      expect(afterSpace, greaterThan(afterPageDown));
+      await controls(tester);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageUp);
+      await settle(tester);
+      await controls(tester);
+      final afterPageUp = scrollProgress();
+      expect(afterPageUp, lessThan(afterSpace));
+
+      // Open dialog overlay: Esc closes dialog first, then chrome, then pops reader.
+      await tester.tap(find.byTooltip('阅读菜单'));
+      await tester.pumpAndSettle();
+      expect(find.text('章节目录'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('章节目录'), findsNothing);
+      expect(find.byTooltip('阅读菜单'), findsOneWidget);
+      expect(find.byType(NovelReaderPage), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('阅读菜单'), findsNothing);
+      expect(find.byType(NovelReaderPage), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('Reader landing'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      debugDefaultTargetPlatformOverride = null;
     },
   );
 }

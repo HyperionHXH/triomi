@@ -1,6 +1,8 @@
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -113,9 +115,55 @@ void main() {
       await tester.tap(find.text('播放'));
       await frames();
       expect(find.text('时间校准'), findsOneWidget);
+      expect(find.text('来源匹配'), findsOneWidget);
       expect(find.text('弹幕切换'), findsNothing);
       await tester.tap(find.byType(CloseButton));
       await frames();
+      // Focus video surface, test M mute/restore, wheel volume, F fullscreen, and Esc priority.
+      await tester.tap(find.byKey(const ValueKey('player-blank-input')));
+      await frames();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyM);
+      await frames();
+      expect(player.state.volume, closeTo(0, 0.5));
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyM);
+      await frames();
+      expect(player.state.volume, closeTo(100, 0.5));
+      final area = tester.getRect(find.byKey(const ValueKey('player-blank-input')));
+      await tester.sendEventToBinding(
+        PointerScrollEvent(
+          position: area.center,
+          scrollDelta: const Offset(0, 120),
+        ),
+      );
+      await frames();
+      expect(player.state.volume, closeTo(95, 0.5));
+
+      // F enters fullscreen; reveal chrome before opening drawer/menu, then verify Esc priority.
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await frames();
+      expect(find.byTooltip('退出全屏'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('player-blank-input')));
+      await frames();
+      await tester.tap(find.byTooltip('剧集'));
+      await frames();
+      expect(find.byTooltip('关闭选集'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await frames();
+      expect(find.byTooltip('关闭选集'), findsNothing);
+      expect(find.byTooltip('退出全屏'), findsOneWidget);
+      await tester.tap(find.byTooltip('播放设置'));
+      await frames();
+      expect(find.text('音量'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await frames();
+      expect(find.text('音量'), findsNothing);
+      expect(find.byTooltip('退出全屏'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await frames();
+      expect(find.byTooltip('全屏'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await frames();
+      expect(find.byType(PlayerPage), findsOneWidget);
       expect(
         identical(
           tester.widget<Video>(find.byType(Video)).controller.player,

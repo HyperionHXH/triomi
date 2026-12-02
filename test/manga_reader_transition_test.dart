@@ -698,4 +698,114 @@ void main() {
       await closeReader(tester);
     },
   );
+
+  testWidgets(
+    'long catalog opens at current or nearest filtered chapter with fixed filter and switchable empty state',
+    (tester) async {
+      final longChapters = [
+        for (var i = 0; i < 60; i++)
+          Chapter(
+            sourceId: item.sourceId,
+            remoteId: '${i + 1}',
+            title: '长目录第${i + 1}话',
+            number: (i + 1).toDouble(),
+            sortIndex: i,
+          ),
+      ];
+      await open(
+        tester,
+        createArgs: (container) async {
+          final library = container.read(libraryRepositoryProvider);
+          await library.cacheItem(item);
+          await library.saveChapters(
+            itemSourceId: item.sourceId,
+            itemRemoteId: item.remoteId,
+            chapters: longChapters,
+          );
+          // Mark chapter 45 (and all except 42 & 49) read, then open chapter 45.
+          await library.setChapterRead(
+            sourceId: item.sourceId,
+            itemRemoteId: item.remoteId,
+            chapters: [
+              for (var i = 0; i < 60; i++)
+                if (i != 41 && i != 48) longChapters[i],
+            ],
+            read: true,
+          );
+          return MangaReaderArgs(
+            item: item,
+            chapters: longChapters,
+            initialIndex: 44,
+          );
+        },
+      );
+
+      // 1. All filter: opens positioned at current chapter 45 with filter fixed at top.
+      await tester.tap(find.byTooltip('目录'));
+      await tester.pumpAndSettle();
+      expect(find.text('章节目录筛选'), findsOneWidget);
+      final row45 = find.widgetWithText(ListTile, '长目录第45话');
+      expect(row45, findsOneWidget);
+      final filterRect = tester.getRect(find.text('章节目录筛选'));
+      final listTop = tester.getRect(row45);
+      expect(filterRect.bottom, lessThanOrEqualTo(listTop.top + 8));
+
+      // 2. Switch to unread: current chapter 45 is filtered out; jumps to nearest (42).
+      await tester.tap(find.text('全部章节'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('仅未读章节').last);
+      await tester.pumpAndSettle();
+      expect(row45, findsNothing);
+      expect(find.widgetWithText(ListTile, '长目录第42话'), findsOneWidget);
+
+      // Close, reopen with all chapters read under unread filter: empty list still switches filter.
+      Navigator.of(tester.element(find.text('章节目录筛选'))).pop();
+      await tester.pumpAndSettle();
+      await closeReader(tester);
+      await open(
+        tester,
+        createArgs: (c) async {
+          final library = c.read(libraryRepositoryProvider);
+          await library.cacheItem(item);
+          await library.saveChapters(
+            itemSourceId: item.sourceId,
+            itemRemoteId: item.remoteId,
+            chapters: longChapters,
+          );
+          await library.setChapterRead(
+            sourceId: item.sourceId,
+            itemRemoteId: item.remoteId,
+            chapters: longChapters,
+            read: true,
+          );
+          await c.read(mangaReaderPreferencesProvider).set('chapterFilter', 'unread');
+          return MangaReaderArgs(
+            item: item,
+            chapters: longChapters,
+            initialIndex: 44,
+          );
+        },
+      );
+      await tester.tap(find.byTooltip('目录'));
+      await tester.pumpAndSettle();
+      expect(find.text('没有符合条件的章节'), findsOneWidget);
+      expect(find.text('章节目录筛选'), findsOneWidget);
+      await tester.tap(find.text('仅未读章节'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('全部章节').last);
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(ListTile, '长目录第45话'), findsOneWidget);
+      expect(
+        nearestFilteredChapterIndex([10, 20, 41, 48], 44),
+        2,
+      );
+      expect(
+        nearestFilteredChapterIndex(const [], 44),
+        0,
+      );
+      Navigator.of(tester.element(find.text('章节目录筛选'))).pop();
+      await tester.pumpAndSettle();
+      await closeReader(tester);
+    },
+  );
 }

@@ -1940,74 +1940,88 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
       builder: (sheetContext) => Consumer(
         builder: (context, sheetRef, _) {
           final options = sheetRef.watch(mangaViewSettingsProvider).options;
+          final filter = options.choice('chapterFilter', [
+            'all',
+            'unread',
+            'read',
+          ]);
           final indices = [
             for (var i = 0; i < _chapters.length; i++)
               if (!_chapterFiltered(_chapters[i], options)) i,
           ];
+          final initialSlot = nearestFilteredChapterIndex(
+            indices,
+            _chapterIndex,
+          );
           return SafeArea(
             child: SizedBox(
               height: MediaQuery.sizeOf(context).height * .75,
-              child: ListView.builder(
-                itemCount: indices.length + 1,
-                itemBuilder: (context, slot) {
-                  if (slot == 0) {
-                    return Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: DropdownButtonFormField<String>(
-                        initialValue: options.choice('chapterFilter', [
-                          'all',
-                          'unread',
-                          'read',
-                        ]),
-                        decoration: const InputDecoration(labelText: '章节目录筛选'),
-                        items: const [
-                          DropdownMenuItem(value: 'all', child: Text('全部章节')),
-                          DropdownMenuItem(
-                            value: 'unread',
-                            child: Text('仅未读章节'),
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: DropdownButtonFormField<String>(
+                      initialValue: filter,
+                      decoration: const InputDecoration(labelText: '章节目录筛选'),
+                      items: const [
+                        DropdownMenuItem(value: 'all', child: Text('全部章节')),
+                        DropdownMenuItem(
+                          value: 'unread',
+                          child: Text('仅未读章节'),
+                        ),
+                        DropdownMenuItem(value: 'read', child: Text('仅已读章节')),
+                      ],
+                      onChanged: (value) {
+                        if (value != null) {
+                          unawaited(
+                            sheetRef
+                                .read(mangaReaderPreferencesProvider)
+                                .set('chapterFilter', value),
+                          );
+                        }
+                      },
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  Expanded(
+                    child: indices.isEmpty
+                        ? const Center(child: Text('没有符合条件的章节'))
+                        : ScrollablePositionedList.builder(
+                            key: ValueKey('manga-catalog-$filter'),
+                            initialScrollIndex: initialSlot,
+                            itemCount: indices.length,
+                            itemBuilder: (context, slot) {
+                              final index = indices[slot];
+                              final chapter = _chapters[index];
+                              final selected = index == _chapterIndex;
+                              return ListTile(
+                                dense: true,
+                                selected: selected,
+                                title: Text(chapter.title),
+                                subtitle: chapter.volumeTitle == null
+                                    ? null
+                                    : Text(chapter.volumeTitle!),
+                                trailing: chapter.locked
+                                    ? const Icon(Icons.lock_outline, size: 18)
+                                    : null,
+                                onTap: () {
+                                  Navigator.of(sheetContext).pop();
+                                  if (index == _chapterIndex) return;
+                                  unawaited(_persistProgress());
+                                  _transitionOrigin = null;
+                                  _openingNextChapter = false;
+                                  setState(() {
+                                    _chapterIndex = index;
+                                    _page = 0;
+                                  });
+                                  _resetPageController();
+                                  unawaited(_load());
+                                },
+                              );
+                            },
                           ),
-                          DropdownMenuItem(value: 'read', child: Text('仅已读章节')),
-                        ],
-                        onChanged: (value) {
-                          if (value != null) {
-                            unawaited(
-                              sheetRef
-                                  .read(mangaReaderPreferencesProvider)
-                                  .set('chapterFilter', value),
-                            );
-                          }
-                        },
-                      ),
-                    );
-                  }
-                  final index = indices[slot - 1];
-                  final chapter = _chapters[index];
-                  final selected = index == _chapterIndex;
-                  return ListTile(
-                    dense: true,
-                    selected: selected,
-                    title: Text(chapter.title),
-                    subtitle: chapter.volumeTitle == null
-                        ? null
-                        : Text(chapter.volumeTitle!),
-                    trailing: chapter.locked
-                        ? const Icon(Icons.lock_outline, size: 18)
-                        : null,
-                    onTap: () {
-                      Navigator.of(sheetContext).pop();
-                      if (index == _chapterIndex) return;
-                      unawaited(_persistProgress());
-                      _transitionOrigin = null;
-                      _openingNextChapter = false;
-                      setState(() {
-                        _chapterIndex = index;
-                        _page = 0;
-                      });
-                      _resetPageController();
-                      unawaited(_load());
-                    },
-                  );
-                },
+                  ),
+                ],
               ),
             ),
           );
@@ -2015,4 +2029,19 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
       ),
     );
   }
+}
+
+@visibleForTesting
+int nearestFilteredChapterIndex(List<int> indices, int currentIndex) {
+  if (indices.isEmpty) return 0;
+  var bestSlot = 0;
+  var bestDistance = (indices[0] - currentIndex).abs();
+  for (var slot = 1; slot < indices.length; slot++) {
+    final distance = (indices[slot] - currentIndex).abs();
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      bestSlot = slot;
+    }
+  }
+  return bestSlot;
 }

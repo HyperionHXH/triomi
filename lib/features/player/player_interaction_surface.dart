@@ -39,6 +39,7 @@ class PlayerInteractionSurface extends StatefulWidget {
     this.onStop,
     this.onNext,
     this.onPrevious,
+    this.onToggleFullscreen,
   });
 
   final bool enabled;
@@ -61,6 +62,7 @@ class PlayerInteractionSurface extends StatefulWidget {
   final VoidCallback? onStop;
   final VoidCallback? onNext;
   final VoidCallback? onPrevious;
+  final VoidCallback? onToggleFullscreen;
   final ValueChanged<Duration> onSeek;
   final VoidCallback onScrubStart;
   final ValueChanged<Duration> onScrubUpdate;
@@ -103,6 +105,7 @@ class _PlayerInteractionSurfaceState extends State<PlayerInteractionSurface>
   double _adjustDistance = 0;
   bool? _levelHudBrightness;
   double _levelHudValue = 0;
+  double _restoreVolume = 1.0;
   int _interactionGeneration = 0;
 
   bool get _active => widget.enabled && _foreground && _routeCurrent;
@@ -125,7 +128,24 @@ class _PlayerInteractionSurfaceState extends State<PlayerInteractionSurface>
   @override
   void didUpdateWidget(PlayerInteractionSurface oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!widget.enabled || widget.session != oldWidget.session) _reset();
+    if (!widget.enabled || widget.session != oldWidget.session) {
+      _reset();
+      return;
+    }
+    if (!oldWidget.enabled && _active) {
+      _notify(_restoreFocusIfNeeded);
+    }
+  }
+
+  void _restoreFocusIfNeeded() {
+    if (!mounted || !_active) return;
+    final node = FocusManager.instance.primaryFocus;
+    if (node != null && _ownsFocus(node)) return;
+    final focusContext = node?.context;
+    final editing =
+        focusContext?.widget is EditableText ||
+        focusContext?.findAncestorWidgetOfExactType<EditableText>() != null;
+    if (!editing) _focus.requestFocus();
   }
 
   @override
@@ -205,14 +225,22 @@ class _PlayerInteractionSurfaceState extends State<PlayerInteractionSurface>
     final node = FocusManager.instance.primaryFocus;
     if (node == null) return KeyEventResult.ignored;
     final key = event.logicalKey;
+    final windows = !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
     final arrow =
         key == LogicalKeyboardKey.arrowLeft ||
         key == LogicalKeyboardKey.arrowRight ||
         key == LogicalKeyboardKey.arrowUp ||
         key == LogicalKeyboardKey.arrowDown;
     final space = key == LogicalKeyboardKey.space;
+    final fullscreenKey =
+        windows &&
+        key == LogicalKeyboardKey.keyF &&
+        widget.onToggleFullscreen != null;
+    final muteKey = windows && key == LogicalKeyboardKey.keyM;
     final mediaAction = _mediaAction(key);
-    if (!arrow && !space && mediaAction == null) return KeyEventResult.ignored;
+    if (!arrow && !space && !fullscreenKey && !muteKey && mediaAction == null) {
+      return KeyEventResult.ignored;
+    }
     if (event is KeyUpEvent) {
       if (key == _heldKey) _clearKey();
       final focusContext = node.context;
@@ -232,7 +260,9 @@ class _PlayerInteractionSurfaceState extends State<PlayerInteractionSurface>
         editing ||
         HardwareKeyboard.instance.isAltPressed ||
         HardwareKeyboard.instance.isControlPressed ||
-        HardwareKeyboard.instance.isMetaPressed) {
+        HardwareKeyboard.instance.isMetaPressed ||
+        ((fullscreenKey || muteKey) &&
+            HardwareKeyboard.instance.isShiftPressed)) {
       _clearKey();
       return KeyEventResult.ignored;
     }
@@ -242,6 +272,27 @@ class _PlayerInteractionSurfaceState extends State<PlayerInteractionSurface>
     if (mediaAction != null) {
       // Hardware repeat must never toggle twice or skip multiple episodes.
       if (event is KeyDownEvent) mediaAction();
+      return KeyEventResult.handled;
+    }
+    if (fullscreenKey) {
+      if (event is KeyDownEvent) widget.onToggleFullscreen?.call();
+      return KeyEventResult.handled;
+    }
+    if (muteKey) {
+      if (event is KeyDownEvent) {
+        if (!widget.volumeEnabled) return KeyEventResult.handled;
+        final double target;
+        if (widget.volume > 0) {
+          _restoreVolume = widget.volume;
+          target = 0.0;
+        } else {
+          target = _restoreVolume > 0 ? _restoreVolume : 1.0;
+        }
+        widget.onVolumeChanged(target);
+        widget.onVolumeEnd();
+        _showLevel(false, widget.volumeFollowsDevice ? widget.volume : target);
+        _hideHudLater();
+      }
       return KeyEventResult.handled;
     }
     if (space) {
@@ -424,6 +475,30 @@ class _PlayerInteractionSurfaceState extends State<PlayerInteractionSurface>
     if (!_holding) return;
     setState(() => _holding = false);
     widget.onHoldChanged(false);
+  }
+
+  void _onPointerSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent ||
+        kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.windows ||
+        !_active ||
+        !widget.volumeEnabled ||
+        _dragOrigin != null ||
+        _adjustBrightness != null ||
+        _holding ||
+        event.scrollDelta.dy == 0) {
+      return;
+    }
+    GestureBinding.instance.pointerSignalResolver.register(event, (signal) {
+      if (!mounted || !_active || !widget.volumeEnabled) return;
+      final scroll = signal as PointerScrollEvent;
+      final value = (widget.volume + (scroll.scrollDelta.dy < 0 ? 0.05 : -0.05))
+          .clamp(0.0, 1.0);
+      widget.onVolumeChanged(value);
+      widget.onVolumeEnd();
+      _showLevel(false, widget.volumeFollowsDevice ? widget.volume : value);
+      _hideHudLater();
+    });
   }
 
   Widget _hud(IconData icon, String label, double progress, Key key) =>
@@ -620,6 +695,7 @@ class _PlayerInteractionSurfaceState extends State<PlayerInteractionSurface>
                 onPointerDown: (_) {
                   _focus.requestFocus();
                 },
+                onPointerSignal: _onPointerSignal,
                 onPointerUp: (_) => _endHold(),
                 onPointerCancel: (_) {
                   // An accepted drag can emit onEnd for a cancelled pointer. Cancel

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -75,8 +76,14 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
   ({String html, String text})? _rawContent;
 
   int _pageIndex = 0;
+  final FocusNode _focusNode = FocusNode(debugLabel: 'Novel reader');
   final ItemScrollController _itemScroll = ItemScrollController();
+  final ScrollOffsetController _scrollOffset = ScrollOffsetController();
   final ItemPositionsListener _positions = ItemPositionsListener.create();
+  double _scrollViewportHeight = 0;
+  bool _routeCurrent = true;
+  Timer? _wheelInertiaTimer;
+  int _wheelDirection = 0;
   int _requestSeq = 0;
   double? _resumePosition;
   bool _restoring = true;
@@ -133,8 +140,24 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final current = ModalRoute.isCurrentOf(context) ?? true;
+    final restored = !_routeCurrent && current;
+    _routeCurrent = current;
+    if (!current) {
+      _wheelInertiaTimer?.cancel();
+      _wheelDirection = 0;
+    } else if (restored) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _restoreReaderFocus());
+    }
+  }
+
+  @override
   void dispose() {
     _disposing = true;
+    _wheelInertiaTimer?.cancel();
+    _focusNode.dispose();
     _pageMotion.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _positions.itemPositions.removeListener(_onScrollPositionsChanged);
@@ -612,16 +635,122 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
     );
   }
 
+  bool _isEditing(FocusNode? node) {
+    final focusContext = node?.context;
+    return focusContext?.widget is EditableText ||
+        focusContext?.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
+  void _restoreReaderFocus() {
+    if (!mounted || _disposing || !_routeCurrent) return;
+    if (!_focusNode.hasFocus && !_isEditing(FocusManager.instance.primaryFocus)) {
+      _focusNode.requestFocus();
+    }
+  }
+
+  void _scrollByScreen(int direction) {
+    if (!_hasReadableContent || !_itemScroll.isAttached) return;
+    final viewport = _scrollViewportHeight > 0
+        ? _scrollViewportHeight
+        : MediaQuery.sizeOf(context).height;
+    final distance = math.max(120.0, viewport * 0.9);
+    unawaited(
+      _scrollOffset.animateScroll(
+        offset: direction * distance,
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOut,
+      ),
+    );
+  }
+
+  void _handlePagedPointerSignal(PointerSignalEvent event) {
+    if (event is PointerScrollInertiaCancelEvent) {
+      _wheelInertiaTimer?.cancel();
+      _wheelDirection = 0;
+      return;
+    }
+    if (event is! PointerScrollEvent ||
+        kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.windows ||
+        !_hasReadableContent ||
+        _chromeVisible ||
+        !_routeCurrent ||
+        event.scrollDelta.dy == 0) {
+      return;
+    }
+    GestureBinding.instance.pointerSignalResolver.register(event, (signal) {
+      if (!mounted ||
+          !_hasReadableContent ||
+          _chromeVisible ||
+          !_routeCurrent) {
+        return;
+      }
+      final scroll = signal as PointerScrollEvent;
+      final direction = scroll.scrollDelta.dy > 0 ? 1 : -1;
+      if (_wheelInertiaTimer?.isActive == true &&
+          _wheelDirection == direction) {
+        _wheelInertiaTimer?.cancel();
+        _wheelInertiaTimer = Timer(
+          const Duration(milliseconds: 240),
+          () => _wheelDirection = 0,
+        );
+        return;
+      }
+      if (_pageAnimating || _switchingChapter) return;
+      _wheelDirection = direction;
+      _wheelInertiaTimer?.cancel();
+      _wheelInertiaTimer = Timer(
+        const Duration(milliseconds: 240),
+        () => _wheelDirection = 0,
+      );
+      _turnPage(direction);
+    });
+  }
+
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
+    if (!_routeCurrent || _isEditing(FocusManager.instance.primaryFocus)) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.escape) {
+      if (event is! KeyDownEvent) return KeyEventResult.handled;
+      if (_chromeVisible && _hasReadableContent) {
+        setState(() => _chromeVisible = false);
+        _restoreReaderFocus();
+        return KeyEventResult.handled;
+      }
+      unawaited(Navigator.of(context).maybePop());
+      return KeyEventResult.handled;
+    }
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
+    if (_chromeVisible || !_hasReadableContent) {
+      return KeyEventResult.ignored;
+    }
+    if (HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isAltPressed ||
+        HardwareKeyboard.instance.isMetaPressed) {
+      return KeyEventResult.ignored;
+    }
     if (_settings.mode == NovelReadingMode.scroll) {
+      if (key == LogicalKeyboardKey.pageDown ||
+          (key == LogicalKeyboardKey.space &&
+              !HardwareKeyboard.instance.isShiftPressed)) {
+        _scrollByScreen(1);
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.pageUp ||
+          (key == LogicalKeyboardKey.space &&
+              HardwareKeyboard.instance.isShiftPressed)) {
+        _scrollByScreen(-1);
+        return KeyEventResult.handled;
+      }
       return KeyEventResult.ignored;
     }
     // 音量键翻页：默认关（防误触），开启后接管系统音量键。
     if (_settings.volumeKeyTurn) {
-      switch (event.logicalKey) {
+      switch (key) {
         case LogicalKeyboardKey.audioVolumeDown:
           _turnPage(1);
           return KeyEventResult.handled;
@@ -630,7 +759,7 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
           return KeyEventResult.handled;
       }
     }
-    switch (event.logicalKey) {
+    switch (key) {
       case LogicalKeyboardKey.arrowRight || LogicalKeyboardKey.pageDown:
         _turnPage(1);
         return KeyEventResult.handled;
@@ -707,6 +836,7 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
         backgroundColor: _settings.theme.background,
         body: SafeArea(
           child: Focus(
+            focusNode: _focusNode,
             autofocus: true,
             onKeyEvent: _handleKey,
             child: Stack(
@@ -795,6 +925,8 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
             ? constraints.maxWidth
             : contentWidth;
         return Listener(
+          onPointerDown: (_) => _restoreReaderFocus(),
+          onPointerSignal: _handlePagedPointerSignal,
           onPointerCancel: (_) {
             // Flutter can end an accepted drag after pointer cancellation.
             // Roll back first so that terminal callback cannot commit a page.
@@ -906,6 +1038,7 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
   );
 
   void _handlePageTap(TapUpDetails details) {
+    _restoreReaderFocus();
     final width =
         _pageWidth +
         (_settings.mode == NovelReadingMode.paged
@@ -922,37 +1055,49 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
   }
 
   Widget _buildScrollView() {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => setState(() => _chromeVisible = !_chromeVisible),
-      child: NotificationListener<ScrollNotification>(
-        onNotification: (notification) {
-          if (notification is ScrollEndNotification) {
-            _scheduleSave();
-            setState(() {});
-          }
-          return false;
-        },
-        child: ScrollablePositionedList.separated(
-          key: ValueKey('$_chapterIndex:$_requestSeq'),
-          itemScrollController: _itemScroll,
-          itemPositionsListener: _positions,
-          initialScrollIndex: (_resumePosition ?? 0).floor().clamp(
-            0,
-            _blocks.length - 1,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        _scrollViewportHeight = constraints.maxHeight;
+        return Listener(
+          onPointerDown: (_) => _restoreReaderFocus(),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              _restoreReaderFocus();
+              setState(() => _chromeVisible = !_chromeVisible);
+            },
+            child: NotificationListener<ScrollNotification>(
+              onNotification: (notification) {
+                if (notification is ScrollEndNotification) {
+                  _scheduleSave();
+                  setState(() {});
+                }
+                return false;
+              },
+              child: ScrollablePositionedList.separated(
+                key: ValueKey('$_chapterIndex:$_requestSeq'),
+                itemScrollController: _itemScroll,
+                scrollOffsetController: _scrollOffset,
+                itemPositionsListener: _positions,
+                initialScrollIndex: (_resumePosition ?? 0).floor().clamp(
+                  0,
+                  _blocks.length - 1,
+                ),
+                padding: EdgeInsets.all(_settings.pageMargin),
+                itemCount: _blocks.length,
+                separatorBuilder: (context, index) =>
+                    SizedBox(height: _settings.fontSize * 0.5),
+                itemBuilder: (context, index) => _BlockView(
+                  block: _blocks[index],
+                  settings: _settings,
+                  sourceId: _item.sourceId,
+                  sourceFont: _sourceFont,
+                ),
+              ),
+            ),
           ),
-          padding: EdgeInsets.all(_settings.pageMargin),
-          itemCount: _blocks.length,
-          separatorBuilder: (context, index) =>
-              SizedBox(height: _settings.fontSize * 0.5),
-          itemBuilder: (context, index) => _BlockView(
-            block: _blocks[index],
-            settings: _settings,
-            sourceId: _item.sourceId,
-            sourceFont: _sourceFont,
-          ),
-        ),
-      ),
+        );
+      },
     );
   }
 
@@ -971,7 +1116,10 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
             Positioned.fill(
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTap: () => setState(() => _chromeVisible = false),
+                onTap: () {
+                  setState(() => _chromeVisible = false);
+                  _restoreReaderFocus();
+                },
               ),
             ),
           Align(

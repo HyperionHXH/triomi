@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -14,6 +15,7 @@ import 'package:triomi/core/storage/secure_store.dart';
 import 'package:triomi/features/downloads/data/download_providers.dart';
 import 'package:triomi/features/downloads/data/download_repository.dart';
 import 'package:triomi/features/library/data/library_providers.dart';
+import 'package:triomi/features/player/data/danmaku_density.dart';
 import 'package:triomi/features/player/data/player_settings.dart';
 import 'package:triomi/features/player/episode_comments_panel.dart';
 import 'package:triomi/features/player/player_page.dart';
@@ -771,6 +773,241 @@ void main() {
         findsOneWidget,
         reason: 'failure must retain an immediately usable exit',
       );
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'Android landscape fullscreen insets only controls for cutout/gesture while keeping video full-bleed, and density bar tracks XML/toggles/episode switch',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      final db = openTestDatabase();
+      final prefs = memoryPreferences();
+      final container = ProviderContainer(
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+          downloadRepositoryProvider.overrideWithValue(LocalVideo(db)),
+          preferencesProvider.overrideWithValue(prefs),
+          secureStoreProvider.overrideWithValue(MemorySecureStore()),
+        ],
+      );
+      const item = MediaItem(
+        sourceId: 'resume-2',
+        remoteId: 'anime-2',
+        title: 'Anime 2',
+        type: MediaType.anime,
+      );
+      const chapters = [
+        Chapter(
+          sourceId: 'resume-2',
+          remoteId: 'ep1',
+          title: 'Episode 1',
+          volumeTitle: 'main',
+          sortIndex: 0,
+        ),
+        Chapter(
+          sourceId: 'resume-2',
+          remoteId: 'ep2',
+          title: 'Episode 2',
+          volumeTitle: 'main',
+          sortIndex: 1,
+        ),
+      ];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final channels = <MethodChannel>[];
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+        call,
+      ) async {
+        if (call.method == 'create') {
+          final id = (call.arguments as Map)['id'];
+          final channel = MethodChannel('triomi/native-video/$id');
+          channels.add(channel);
+          messenger.setMockMethodCallHandler(channel, (_) async => null);
+        }
+        return null;
+      });
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('triomi/platform'),
+        (call) async {
+          if (call.method == 'pickDanmakuXml') {
+            return Uint8List.fromList(
+              utf8.encode(
+                '<i><d p="15,1,25,16777215,0,0,0,0">hi</d>'
+                '<d p="60,1,25,16777215,0,0,0,0">mid</d></i>',
+              ),
+            );
+          }
+          return null;
+        },
+      );
+      Future<void> settle() async {
+        for (var i = 0; i < 12; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
+      }
+
+      Future<void> event(String method, Map<String, Object?> args) async {
+        final delivered = Completer<void>();
+        await messenger.handlePlatformMessage(
+          channels.last.name,
+          const StandardMethodCodec().encodeMethodCall(
+            MethodCall(method, args),
+          ),
+          (_) => delivered.complete(),
+        );
+        await delivered.future;
+        await settle();
+      }
+
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox());
+        await settle();
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        tester.view.resetPadding();
+        tester.view.resetViewPadding();
+        tester.view.resetSystemGestureInsets();
+        container.dispose();
+        await db.close();
+        for (final channel in channels) {
+          messenger.setMockMethodCallHandler(channel, null);
+        }
+        messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+        messenger.setMockMethodCallHandler(
+          const MethodChannel('triomi/platform'),
+          null,
+        );
+        await tester.pump(const Duration(seconds: 6));
+        debugDefaultTargetPlatformOverride = null;
+      });
+
+      tester.view.physicalSize = const Size(800, 360);
+      tester.view.devicePixelRatio = 1;
+      tester.view.padding = const FakeViewPadding(
+        left: 44,
+        top: 0,
+        right: 0,
+        bottom: 24,
+      );
+      tester.view.viewPadding = const FakeViewPadding(
+        left: 44,
+        top: 0,
+        right: 0,
+        bottom: 24,
+      );
+      tester.view.systemGestureInsets = const FakeViewPadding(
+        left: 44,
+        top: 0,
+        right: 24,
+        bottom: 24,
+      );
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            home: PlayerPage(
+              args: PlayerArgs(item: item, chapters: chapters, initialIndex: 0),
+            ),
+          ),
+        ),
+      );
+      await settle();
+      await event('prepared', {
+        'position': 10000,
+        'duration': 120000,
+        'bufferedPosition': 30000,
+        'playing': false,
+      });
+
+      // Enter Android landscape fullscreen.
+      await tester.tap(find.byTooltip('全屏'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(
+        tester.getRect(find.byType(AndroidViewSurface)),
+        const Rect.fromLTWH(0, 0, 800, 360),
+      );
+      expect(tester.getRect(find.byType(BackButton)).left, greaterThanOrEqualTo(44));
+      expect(
+        tester.getRect(find.byTooltip('播放设置')).right,
+        lessThanOrEqualTo(800 - 24),
+      );
+      expect(tester.getRect(find.byTooltip('上一集')).left, greaterThanOrEqualTo(44));
+      expect(
+        tester.getRect(find.byTooltip('退出全屏')).right,
+        lessThanOrEqualTo(800 - 24),
+      );
+      expect(
+        tester.getRect(find.byTooltip('退出全屏')).bottom,
+        lessThanOrEqualTo(360 - 24),
+      );
+
+      // PiP keeps full-bleed video and hides controls.
+      await event('pip', {'enabled': true});
+      expect(
+        tester.getRect(find.byType(AndroidViewSurface)),
+        const Rect.fromLTWH(0, 0, 800, 360),
+      );
+      expect(find.byTooltip('退出全屏'), findsNothing);
+      await event('pip', {'enabled': false});
+
+      // Import local XML danmaku and verify density bar appears above Slider.
+      await tester.tap(find.byTooltip('弹幕设置'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.text('播放'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('来源匹配'), findsOneWidget);
+      expect(find.text('弹幕切换'), findsNothing);
+      await tester.scrollUntilVisible(
+        find.text('本地弹幕'),
+        120,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.tap(find.widgetWithText(ListTile, '本地弹幕'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.widgetWithText(ListTile, '导入本地弹幕'));
+      await settle();
+      await tester.pump(const Duration(milliseconds: 300));
+      Navigator.of(tester.element(find.text('导入本地弹幕'))).pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      final densityFinder = find.byKey(const ValueKey('player-danmaku-density'));
+      expect(densityFinder, findsOneWidget);
+      final densityRect = tester.getRect(densityFinder);
+      final sliderRect = tester.getRect(
+        find.byWidgetPredicate(
+          (w) => w is Slider && w.max == 120000,
+        ),
+      );
+      expect(densityRect.bottom, lessThanOrEqualTo(sliderRect.top + 4));
+      expect(
+        tester.widget<DanmakuDensityBar>(densityFinder).buckets,
+        hasLength(danmakuDensityBucketCount),
+      );
+
+      // Closing danmaku hides density bar; reopening restores it.
+      await tester.tap(find.byTooltip('关闭弹幕'));
+      await settle();
+      expect(densityFinder, findsNothing);
+      await tester.tap(find.byTooltip('打开弹幕'));
+      await settle();
+      expect(densityFinder, findsOneWidget);
+
+      // Switching episode clears old density data immediately.
+      await tester.tap(find.byTooltip('下一集'));
+      await settle();
+      expect(densityFinder, findsNothing);
+      expect(tester.takeException(), isNull);
       debugDefaultTargetPlatformOverride = null;
     },
   );

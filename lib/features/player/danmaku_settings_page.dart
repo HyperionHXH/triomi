@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/models/chapter.dart';
+import '../../core/models/media_item.dart';
 import '../../core/models/media_type.dart';
 import '../../core/router/app_router.dart';
 import '../../core/storage/preferences.dart';
@@ -109,9 +111,15 @@ class DanmakuSettingsPage extends StatelessWidget {
 /// Reused in a bounded player sheet/side panel and the full settings page.
 /// Requires the application's ProviderScope; changes publish immediately.
 class DanmakuSettingsPanel extends ConsumerStatefulWidget {
-  const DanmakuSettingsPanel({super.key, this.onCalibrate, this.onLocal});
+  const DanmakuSettingsPanel({
+    super.key,
+    this.onCalibrate,
+    this.onLocal,
+    this.onSources,
+  });
   final VoidCallback? onCalibrate;
   final VoidCallback? onLocal;
+  final VoidCallback? onSources;
 
   @override
   ConsumerState<DanmakuSettingsPanel> createState() =>
@@ -206,6 +214,13 @@ class _DanmakuSettingsPanelState extends ConsumerState<DanmakuSettingsPanel> {
                       title: '校准与过滤',
                       children: [
                         _conversion(s),
+                        if (widget.onSources != null)
+                          ListTile(
+                            dense: true,
+                            leading: const Icon(Icons.manage_search_rounded),
+                            title: const Text('来源匹配'),
+                            onTap: widget.onSources,
+                          ),
                         ListTile(
                           leading: const Icon(Icons.sync_rounded),
                           title: const Text('时间校准'),
@@ -591,28 +606,91 @@ class _QuickDanmakuTabs extends StatelessWidget {
   }
 }
 
+class _DanmakuMatchCandidate {
+  const _DanmakuMatchCandidate({
+    required this.item,
+    required this.chapterRemoteId,
+    required this.chapterTitle,
+    this.chapters,
+  });
+
+  final MediaItem item;
+  final String chapterRemoteId;
+  final String chapterTitle;
+  final List<Chapter>? chapters;
+}
+
 class _DanmakuMatchPage extends ConsumerWidget {
   const _DanmakuMatchPage();
+
+  static List<_DanmakuMatchCandidate> _candidates(
+    RecentDanmakuEpisode? recent,
+    List<HistoryView> history,
+  ) {
+    final seen = <(String, String, String)>{};
+    final result = <_DanmakuMatchCandidate>[];
+    if (recent != null && recent.item.type == MediaType.anime) {
+      final key = (
+        recent.item.sourceId,
+        recent.item.remoteId,
+        recent.chapter.remoteId,
+      );
+      if (seen.add(key)) {
+        result.add(
+          _DanmakuMatchCandidate(
+            item: recent.item,
+            chapterRemoteId: recent.chapter.remoteId,
+            chapterTitle: recent.chapter.title,
+            chapters: recent.chapters,
+          ),
+        );
+      }
+    }
+    for (final entry in history) {
+      final item = entry.item;
+      if (item == null || item.type != MediaType.anime) continue;
+      final key = (entry.sourceId, entry.remoteId, entry.chapterRemoteId);
+      if (!seen.add(key)) continue;
+      result.add(
+        _DanmakuMatchCandidate(
+          item: item,
+          chapterRemoteId: entry.chapterRemoteId,
+          chapterTitle: entry.chapterTitle,
+        ),
+      );
+    }
+    return result;
+  }
 
   Future<void> _openEpisode(
     BuildContext context,
     WidgetRef ref,
-    HistoryView entry,
+    _DanmakuMatchCandidate candidate,
   ) async {
-    final item = entry.item!;
+    final item = candidate.item;
     final library = ref.read(libraryRepositoryProvider);
     final identity = ref.read(animeIdentityRepositoryProvider);
     final client = ref.read(hybridDanmakuClientProvider);
     final preferences = ref.read(preferencesProvider);
     try {
-      final chapters = await library.loadChapters(item.sourceId, item.remoteId);
-      final chapter = chapters
+      var chapters = await library.loadChapters(item.sourceId, item.remoteId);
+      var chapter = chapters
           .where(
             (c) =>
                 c.sourceId == item.sourceId &&
-                c.remoteId == entry.chapterRemoteId,
+                c.remoteId == candidate.chapterRemoteId,
           )
           .firstOrNull;
+      if (chapter == null && candidate.chapters != null) {
+        chapters = candidate.chapters!;
+        chapter = chapters
+            .where(
+              (c) =>
+                  c.sourceId == item.sourceId &&
+                  c.remoteId == candidate.chapterRemoteId,
+            )
+            .firstOrNull;
+      }
       if (chapter == null) {
         if (context.mounted) {
           ScaffoldMessenger.of(context)
@@ -634,7 +712,7 @@ class _DanmakuMatchPage extends ConsumerWidget {
         await Navigator.of(context).push<void>(
           MaterialPageRoute(
             builder: (_) => PageScaffold(
-              title: '${item.title} · ${chapter.title}',
+              title: '${item.title} · ${chapter!.title}',
               child: DanmakuSourcesPanel(session: session),
             ),
           ),
@@ -651,40 +729,41 @@ class _DanmakuMatchPage extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) => PageScaffold(
-    title: '选择观看记录',
-    child: ref
-        .watch(historyByTypeProvider(MediaType.anime))
-        .when(
-          loading: () => const Center(child: CircularProgressIndicator()),
-          error: (_, _) => Center(
-            child: TextButton(
-              onPressed: () =>
-                  ref.invalidate(historyByTypeProvider(MediaType.anime)),
-              child: const Text('重试'),
+  Widget build(BuildContext context, WidgetRef ref) {
+    final recent = ref.watch(recentDanmakuEpisodeProvider);
+    return PageScaffold(
+      title: '选择观看记录',
+      child: ref
+          .watch(historyByTypeProvider(MediaType.anime))
+          .when(
+            loading: () => const Center(child: CircularProgressIndicator()),
+            error: (_, _) => Center(
+              child: TextButton(
+                onPressed: () =>
+                    ref.invalidate(historyByTypeProvider(MediaType.anime)),
+                child: const Text('重试'),
+              ),
             ),
+            data: (history) {
+              final entries = _candidates(recent, history);
+              return entries.isEmpty
+                  ? const Center(child: Text('暂无观看记录'))
+                  : ListView.builder(
+                      itemCount: entries.length,
+                      itemBuilder: (context, index) {
+                        final entry = entries[index];
+                        return ListTile(
+                          title: Text(entry.item.title),
+                          subtitle: Text(entry.chapterTitle),
+                          trailing: const Icon(Icons.chevron_right),
+                          onTap: () => _openEpisode(context, ref, entry),
+                        );
+                      },
+                    );
+            },
           ),
-          data: (history) {
-            final entries = history
-                .where((entry) => entry.item != null)
-                .toList();
-            return entries.isEmpty
-                ? const Center(child: Text('暂无观看记录'))
-                : ListView.builder(
-                    itemCount: entries.length,
-                    itemBuilder: (context, index) {
-                      final entry = entries[index];
-                      return ListTile(
-                        title: Text(entry.item!.title),
-                        subtitle: Text(entry.chapterTitle),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: () => _openEpisode(context, ref, entry),
-                      );
-                    },
-                  );
-          },
-        ),
-  );
+    );
+  }
 }
 
 final _sourceChanges = StreamProvider.autoDispose(

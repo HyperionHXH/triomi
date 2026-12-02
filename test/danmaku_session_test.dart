@@ -756,6 +756,7 @@ void main() {
         ),
       );
       expect(find.text('发送弹幕'), findsNothing);
+      expect(find.text('调整偏移'), findsNothing);
       await tester.ensureVisible(
         find.byKey(const ValueKey('danmaku-bilibili-url')),
       );
