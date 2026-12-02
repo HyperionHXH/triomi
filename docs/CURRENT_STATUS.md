@@ -1,10 +1,14 @@
 # Triomi 当前状态
 
-## 0.18.8：横屏控制与阅读操作（构建 213）
+## 0.18.8：横屏控制与阅读操作（构建 213，已发布并完成公开核验）
 
 Android 横屏全屏时，视频保持铺满，顶栏和底栏按系统报告的挖孔与手势边距内移。Windows 播放器支持 `Esc` 逐级关闭浮层或退出全屏、`F` 全屏、`M` 静音、视频区域滚轮调音量。Windows 小说支持滚轮翻页和键盘按屏滚动，漫画目录打开定位当前章，筛选固定在顶部。
 
 进度条显示已加载弹幕的密度，不额外联网。全局弹幕来源匹配优先列出最近播放集，匹配页只保留来源与分集操作；播放器快捷面板可直达本集匹配，三点菜单不重复提供入口。
+
+定向静态分析无问题，103 项回归及 Windows 原生播放器集成测试通过。Windows Release 构建为 `0.18.8+213`。Android API35 覆盖安装本地验收包，已核对设备 APK 哈希和实播进度；手势导航与模拟角挖孔下，横屏播放按钮均在安全边缘内。挖孔设置已恢复，未覆盖物理设备矩阵。
+
+[标签 CI](https://github.com/HyperionHXH/triomi/actions/runs/46908244480) 四项通过，[正式发布流水线](https://github.com/HyperionHXH/triomi/actions/runs/46910823767) 的 Android、Windows 和发布任务均通过，发布提交为 [`2a419adecc`](https://github.com/HyperionHXH/triomi/commit/2a419adecc62569e9427e59df2ba38694b470df8)。[0.18.8](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.8) 五个公开文件回下载后，大小与 SHA-256 均与 GitHub 一致，四个载荷也与 `SHA256SUMS.txt` 一致。Android 正式 APK 的包名、版本码 213、生产证书、v2 签名及 Mihon ABI 128 项通过核验；Windows ZIP 的 466 个文件与更新清单逐项匹配，MSI 核对了文件字节、未安装。iOS 本次未更新。
 
 ## 0.18.7：播放控制与弹幕匹配（构建 212，已发布并完成公开核验）
 

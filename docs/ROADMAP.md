@@ -2,7 +2,7 @@
 
 ## 当前增量：0.18.8 横屏控制与阅读操作
 
-Android 横屏按钮避开挖孔与手势区；Windows 补齐播放与小说键鼠操作；漫画目录定位当前章。进度条增加弹幕密度，来源匹配页只保留来源操作。验收见 [CURRENT_STATUS](CURRENT_STATUS.md)。
+Android 横屏按钮避开挖孔与手势区；Windows 补齐播放与小说键鼠操作；漫画目录定位当前章。进度条增加弹幕密度，来源匹配页只保留来源操作。[0.18.8 已发布](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.8)，Android 与 Windows 正式包均已回下载核验。验收见 [CURRENT_STATUS](CURRENT_STATUS.md)。
 
 ## 当前增量：0.18.7 播放控制与弹幕匹配
 
