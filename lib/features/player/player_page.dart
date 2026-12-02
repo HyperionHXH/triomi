@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:math' show max, min;
+import 'dart:math' show min;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -1109,12 +1109,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         ),
       );
     }
-    final media = MediaQuery.of(context);
-    final androidLandscapeFullscreen =
-        _useNativeAndroidVideo &&
-        _fullscreen &&
-        !_inPip &&
-        media.size.width > media.size.height;
     final video = PlayerInteractionSurface(
       enabled:
           !_loading &&
@@ -1156,9 +1150,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         if (!_useNativeAndroidVideo) unawaited(_settings.save(_preferences));
       },
       onBrightnessChanged: (value) => unawaited(_setBrightness(value)),
-      seekHudTop:
-          (_chromeVisible ? 58 : 25) +
-          (androidLandscapeFullscreen ? media.padding.top : 0),
+      seekHudTop: _chromeVisible ? 58 : 25,
       onHoldChanged: (enabled) => unawaited(_holdSpeed(enabled)),
       controls: !_inPip ? _buildChrome() : null,
       child: Stack(
@@ -1561,32 +1553,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             icon: Icon(icon),
           );
 
-          final media = MediaQuery.of(context);
-          final androidLandscapeFullscreen =
-              _useNativeAndroidVideo &&
-              _fullscreen &&
-              !_inPip &&
-              media.size.width > media.size.height;
-          final horizontalSafe = androidLandscapeFullscreen
-              ? EdgeInsets.only(
-                  left: max(
-                    media.viewPadding.left,
-                    media.systemGestureInsets.left,
-                  ),
-                  right: max(
-                    media.viewPadding.right,
-                    media.systemGestureInsets.right,
-                  ),
-                )
-              : EdgeInsets.zero;
-          final bottomSafe = androidLandscapeFullscreen
-              ? horizontalSafe.copyWith(
-                  bottom: max(
-                    media.viewPadding.bottom,
-                    media.systemGestureInsets.bottom,
-                  ),
-                )
-              : EdgeInsets.zero;
           final visible =
               _chromeVisible ||
               _loading ||
@@ -1611,106 +1577,99 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                           colors: [Colors.black54, Colors.transparent],
                         ),
                       ),
-                      child: SafeArea(
-                        top: androidLandscapeFullscreen,
-                        bottom: false,
-                        left: androidLandscapeFullscreen,
-                        right: androidLandscapeFullscreen,
-                        minimum: horizontalSafe,
-                        child: Row(
-                          children: [
-                        BackButton(
-                          color: Colors.white,
-                          onPressed: () async {
-                            if (_fullscreen) {
-                              await _setFullscreen(false);
-                            } else if (context.mounted) {
-                              Navigator.of(context).maybePop();
-                            }
-                          },
-                        ),
-                        Expanded(
-                          child: Text(
-                            '${_item.title} · ${_chapter.title}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              color: Colors.white,
+                      child: Row(
+                        children: [
+                          BackButton(
+                            color: Colors.white,
+                            onPressed: () async {
+                              if (_fullscreen) {
+                                await _setFullscreen(false);
+                              } else if (context.mounted) {
+                                Navigator.of(context).maybePop();
+                              }
+                            },
+                          ),
+                          Expanded(
+                            child: Text(
+                              '${_item.title} · ${_chapter.title}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.titleSmall?.copyWith(
+                                color: Colors.white,
+                              ),
                             ),
                           ),
-                        ),
-                        Tooltip(
-                          message: '跳过 ${_settings.skipSeconds} 秒（长按设置）',
-                          child: GestureDetector(
-                            onLongPress: _pickSkipSeconds,
-                            onSecondaryTap: _pickSkipSeconds,
-                            child: SizedBox(
-                              width: buttonSize,
-                              height: 44,
-                              child: TextButton(
-                                key: const ValueKey('player-skip'),
-                                style: TextButton.styleFrom(
-                                  padding: EdgeInsets.zero,
-                                  minimumSize: Size.zero,
-                                  foregroundColor: Colors.white,
-                                  shape: const StadiumBorder(),
-                                ),
-                                onPressed:
-                                    _loading ||
-                                        _awaitingPlaybackStart ||
-                                        _error != null ||
-                                        _sliderMax <= 1
-                                    ? null
-                                    : () => _seekBy(
-                                        Duration(
-                                          seconds: _settings.skipSeconds,
+                          Tooltip(
+                            message: '跳过 ${_settings.skipSeconds} 秒（长按设置）',
+                            child: GestureDetector(
+                              onLongPress: _pickSkipSeconds,
+                              onSecondaryTap: _pickSkipSeconds,
+                              child: SizedBox(
+                                width: buttonSize,
+                                height: 44,
+                                child: TextButton(
+                                  key: const ValueKey('player-skip'),
+                                  style: TextButton.styleFrom(
+                                    padding: EdgeInsets.zero,
+                                    minimumSize: Size.zero,
+                                    foregroundColor: Colors.white,
+                                    shape: const StadiumBorder(),
+                                  ),
+                                  onPressed:
+                                      _loading ||
+                                          _awaitingPlaybackStart ||
+                                          _error != null ||
+                                          _sliderMax <= 1
+                                      ? null
+                                      : () => _seekBy(
+                                          Duration(
+                                            seconds: _settings.skipSeconds,
+                                          ),
                                         ),
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text(
+                                      '+${_settings.skipSeconds}s',
+                                      style: const TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w700,
                                       ),
-                                child: FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  child: Text(
-                                    '+${_settings.skipSeconds}s',
-                                    style: const TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w700,
                                     ),
                                   ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                        button(
-                          _settings.autoNext ? '关闭自动连播' : '开启自动连播',
-                          _settings.autoNext
-                              ? Icons.repeat_on_rounded
-                              : Icons.repeat_rounded,
-                          _toggleAutoNext,
-                        ),
-                        PlayerMenu(
-                          controller: _menuController,
-                          settings: _displaySettings,
-                          volumeEnabled:
-                              !_useNativeAndroidVideo || _mediaVolume.canSet,
-                          volumeStatus: _useNativeAndroidVideo
-                              ? _mediaVolume.status
-                              : null,
-                          onVolumeChanged: _useNativeAndroidVideo
-                              ? _changeMenuVolume
-                              : null,
-                          nativeAndroid: _useNativeAndroidVideo,
-                          lineName: _lines.length > 1
-                              ? _lines[_lineIndex].name
-                              : null,
-                          onSettingsChanged: _changeMenuSettings,
-                          onAction: _runMenuAction,
-                          onVisibilityChanged: _menuVisibilityChanged,
+                          button(
+                            _settings.autoNext ? '关闭自动连播' : '开启自动连播',
+                            _settings.autoNext
+                                ? Icons.repeat_on_rounded
+                                : Icons.repeat_rounded,
+                            _toggleAutoNext,
+                          ),
+                          PlayerMenu(
+                            controller: _menuController,
+                            settings: _displaySettings,
+                            volumeEnabled:
+                                !_useNativeAndroidVideo || _mediaVolume.canSet,
+                            volumeStatus: _useNativeAndroidVideo
+                                ? _mediaVolume.status
+                                : null,
+                            onVolumeChanged: _useNativeAndroidVideo
+                                ? _changeMenuVolume
+                                : null,
+                            nativeAndroid: _useNativeAndroidVideo,
+                            lineName: _lines.length > 1
+                                ? _lines[_lineIndex].name
+                                : null,
+                            onSettingsChanged: _changeMenuSettings,
+                            onAction: _runMenuAction,
+                            onVisibilityChanged: _menuVisibilityChanged,
                             builder: (context, toggle) =>
                                 button('播放设置', Icons.more_vert_rounded, toggle),
                           ),
                         ],
                       ),
-                    ),
                     ),
                   ),
                   const Spacer(),
@@ -1734,9 +1693,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                       child: SafeArea(
                         top: false,
                         bottom: _fullscreen,
-                        left: androidLandscapeFullscreen,
-                        right: androidLandscapeFullscreen,
-                        minimum: bottomSafe,
+                        left: false,
+                        right: false,
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
@@ -1772,27 +1730,25 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                                       SizedBox(
                                         height: 32,
                                         child: SliderTheme(
-                                          data: SliderTheme.of(context)
-                                              .copyWith(
-                                                trackHeight: 4,
-                                                trackShape:
-                                                    const RoundedRectSliderTrackShape(),
-                                                activeTrackColor: Colors.white,
-                                                secondaryActiveTrackColor:
-                                                    Colors.white54,
-                                                inactiveTrackColor:
-                                                    Colors.white30,
-                                                thumbColor: Colors.white,
-                                                overlayColor: Colors.white12,
-                                                overlayShape:
-                                                    const RoundSliderOverlayShape(
-                                                      overlayRadius: 18,
-                                                    ),
-                                                thumbShape:
-                                                    const RoundSliderThumbShape(
-                                                      enabledThumbRadius: 8,
-                                                    ),
-                                              ),
+                                          data: SliderTheme.of(context).copyWith(
+                                            trackHeight: 4,
+                                            trackShape:
+                                                const RoundedRectSliderTrackShape(),
+                                            activeTrackColor: Colors.white,
+                                            secondaryActiveTrackColor:
+                                                Colors.white54,
+                                            inactiveTrackColor: Colors.white30,
+                                            thumbColor: Colors.white,
+                                            overlayColor: Colors.white12,
+                                            overlayShape:
+                                                const RoundSliderOverlayShape(
+                                                  overlayRadius: 18,
+                                                ),
+                                            thumbShape:
+                                                const RoundSliderThumbShape(
+                                                  enabledThumbRadius: 8,
+                                                ),
+                                          ),
                                           child: Slider(
                                             padding: const EdgeInsets.symmetric(
                                               horizontal: 8,
@@ -1836,79 +1792,79 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                                   ),
                               ],
                             ),
-                          Row(
-                            children: [
-                              button(
-                                '上一集',
-                                Icons.skip_previous_rounded,
-                                previous == null
-                                    ? null
-                                    : () => _switchChapter(-1),
-                              ),
-                              button(
-                                _playing ? '暂停' : '播放',
-                                _playing
-                                    ? Icons.pause_rounded
-                                    : Icons.play_arrow_rounded,
-                                _togglePlay,
-                                prominent: true,
-                              ),
-                              button(
-                                '下一集',
-                                Icons.skip_next_rounded,
-                                next == null ? null : () => _switchChapter(1),
-                              ),
-                              if (wide) timeLabel,
-                              const Spacer(),
-                              if (danmakuFeatureEnabled) ...[
+                            Row(
+                              children: [
                                 button(
-                                  _danmakuOn ? '关闭弹幕' : '打开弹幕',
-                                  _danmakuOn
-                                      ? Icons.speaker_notes_outlined
-                                      : Icons.speaker_notes_off_outlined,
-                                  () => unawaited(
-                                    _runMenuAction(
-                                      PlayerMenuAction.toggleDanmaku,
-                                    ),
-                                  ),
+                                  '上一集',
+                                  Icons.skip_previous_rounded,
+                                  previous == null
+                                      ? null
+                                      : () => _switchChapter(-1),
                                 ),
                                 button(
-                                  '弹幕设置',
-                                  Icons.settings_applications_outlined,
-                                  () => unawaited(
-                                    _runMenuAction(
-                                      PlayerMenuAction.danmakuSettings,
+                                  _playing ? '暂停' : '播放',
+                                  _playing
+                                      ? Icons.pause_rounded
+                                      : Icons.play_arrow_rounded,
+                                  _togglePlay,
+                                  prominent: true,
+                                ),
+                                button(
+                                  '下一集',
+                                  Icons.skip_next_rounded,
+                                  next == null ? null : () => _switchChapter(1),
+                                ),
+                                if (wide) timeLabel,
+                                const Spacer(),
+                                if (danmakuFeatureEnabled) ...[
+                                  button(
+                                    _danmakuOn ? '关闭弹幕' : '打开弹幕',
+                                    _danmakuOn
+                                        ? Icons.speaker_notes_outlined
+                                        : Icons.speaker_notes_off_outlined,
+                                    () => unawaited(
+                                      _runMenuAction(
+                                        PlayerMenuAction.toggleDanmaku,
+                                      ),
                                     ),
                                   ),
+                                  button(
+                                    '弹幕设置',
+                                    Icons.settings_applications_outlined,
+                                    () => unawaited(
+                                      _runMenuAction(
+                                        PlayerMenuAction.danmakuSettings,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                                button(
+                                  '倍速 · ${_speed}x',
+                                  Icons.speed_rounded,
+                                  _pickSpeed,
+                                ),
+                                button(
+                                  '视频比例',
+                                  Icons.aspect_ratio_rounded,
+                                  _pickAspectRatio,
+                                ),
+                                button(
+                                  '剧集',
+                                  Icons.playlist_play_rounded,
+                                  _showEpisodes,
+                                ),
+                                button(
+                                  _fullscreen ? '退出全屏' : '全屏',
+                                  _fullscreen
+                                      ? Icons.fullscreen_exit_rounded
+                                      : Icons.fullscreen_rounded,
+                                  () => _setFullscreen(!_fullscreen),
                                 ),
                               ],
-                              button(
-                                '倍速 · ${_speed}x',
-                                Icons.speed_rounded,
-                                _pickSpeed,
-                              ),
-                              button(
-                                '视频比例',
-                                Icons.aspect_ratio_rounded,
-                                _pickAspectRatio,
-                              ),
-                              button(
-                                '剧集',
-                                Icons.playlist_play_rounded,
-                                _showEpisodes,
-                              ),
-                              button(
-                                _fullscreen ? '退出全屏' : '全屏',
-                                _fullscreen
-                                    ? Icons.fullscreen_exit_rounded
-                                    : Icons.fullscreen_rounded,
-                                () => _setFullscreen(!_fullscreen),
-                              ),
-                            ],
-                          ),
-                        ],
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
                     ),
                   ),
                 ],

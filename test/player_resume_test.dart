@@ -778,7 +778,7 @@ void main() {
   );
 
   testWidgets(
-    'Android landscape fullscreen insets only controls for cutout/gesture while keeping video full-bleed, and density bar tracks XML/toggles/episode switch',
+    'Android landscape keeps its wide controls and density tracks XML, toggles, and episode changes',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       final db = openTestDatabase();
@@ -932,16 +932,19 @@ void main() {
         tester.getRect(find.byType(AndroidViewSurface)),
         const Rect.fromLTWH(0, 0, 800, 360),
       );
-      expect(tester.getRect(find.byType(BackButton)).left, greaterThanOrEqualTo(44));
-      expect(
-        tester.getRect(find.byTooltip('播放设置')).right,
-        lessThanOrEqualTo(800 - 24),
+      final controls = [
+        find.byType(BackButton),
+        find.byTooltip('播放设置'),
+        find.byTooltip('上一集'),
+        find.byTooltip('退出全屏'),
+      ];
+      final landscapeBounds = controls.map(tester.getRect).toList();
+      tester.view.padding = tester.view.viewPadding = const FakeViewPadding(
+        bottom: 24,
       );
-      expect(tester.getRect(find.byTooltip('上一集')).left, greaterThanOrEqualTo(44));
-      expect(
-        tester.getRect(find.byTooltip('退出全屏')).right,
-        lessThanOrEqualTo(800 - 24),
-      );
+      tester.view.resetSystemGestureInsets();
+      await tester.pump();
+      expect(controls.map(tester.getRect), landscapeBounds);
       expect(
         tester.getRect(find.byTooltip('退出全屏')).bottom,
         lessThanOrEqualTo(360 - 24),
@@ -981,13 +984,13 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
-      final densityFinder = find.byKey(const ValueKey('player-danmaku-density'));
+      final densityFinder = find.byKey(
+        const ValueKey('player-danmaku-density'),
+      );
       expect(densityFinder, findsOneWidget);
       final densityRect = tester.getRect(densityFinder);
       final sliderRect = tester.getRect(
-        find.byWidgetPredicate(
-          (w) => w is Slider && w.max == 120000,
-        ),
+        find.byWidgetPredicate((w) => w is Slider && w.max == 120000),
       );
       expect(densityRect.bottom, lessThanOrEqualTo(sliderRect.top + 4));
       expect(
