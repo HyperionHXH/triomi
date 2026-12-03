@@ -831,12 +831,14 @@ void main() {
           greaterThanOrEqualTo(118),
         );
       } else {
-        expect(after.status, 'paused');
+        expect(after.status, 'failed');
+        expect(after.retryAt, isNull);
+        expect(after.retryCount, DownloadRetryPolicy.maxRetries);
         expect(after.errorMessage, contains('上限'));
       }
     }
     status = 403;
-    await repository.markQueued(row.id);
+    expect(await repository.requeueFailures(), 1);
     await expectLater(
       service.run(
         row: (await repository.rowById(row.id))!,
