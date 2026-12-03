@@ -84,6 +84,8 @@ iOS 15+ 使用 `feat/ios` 的原生 AVPlayer 后台音频/画中画、WebKit JS 
 
 项目使用 Flutter / Dart。当前构建环境为 Flutter 3.47.5；Android 需要 JDK 17 与 Android SDK，Windows 需要 Visual Studio 2022 的 C++ 桌面开发环境。
 
+iOS 开发使用 GitHub Actions 编译和 Windows USB 真机验收，不需要本地 Mac 虚拟机；见 [iOS 开发交接](docs/IOS_DEVELOPMENT_HANDOFF.md)。
+
 ```shell
 flutter pub get
 flutter run -d windows
