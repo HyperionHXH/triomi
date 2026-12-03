@@ -7,6 +7,8 @@
 - 保留生产 Bundle ID `io.github.hyperionhxh.triomi`、iOS 15 最低版本、原生 WebKit/AVPlayer、画中画、Keychain、IPA 核验和安装交接。Android APK/Mihon 宿主和 Windows 安装器不是 iOS 功能，不能为了解冲突覆盖 iOS 实现。
 - 正常升级跟随主线版本和构建号；仅做同版修订时递增 `ios/Runner/Info.plist` 内的 `TriomiIosRevision`，使用独立 `-rN` 标签，不替换历史发布资产。
 
+交接验证：[GitHub Actions 47105258252](https://github.com/HyperionHXH/triomi/actions/runs/47105258252) 从 `e9836569795dcd2f2bd89dd9f07abf64f1faf182` 构建；Windows 在无运行中的本地 VM 时下载并安装独立验收 IPA。iOS 15.8.3 真机 **456 项全部通过，零失败、零诊断**，回收 18 张实屏证据，独立应用自动卸载。32 项 USB 工具测试、11 项打包测试通过；候选运行没有发布新版本，正式 App 的身份和数据未改动。
+
 ## 新 Windows 机器准备
 
 只需要 Git、Python 3.12 或更新版本、Apple USB 驱动（Apple Mobile Device Service），以及可选的 GitHub CLI（`gh auth login` 后下载 Actions Artifacts）。**不需要 VMware、macOS、Xcode、Flutter 或 CocoaPods 在 Windows 上安装。** Flutter 与 Xcode 由 GitHub macOS runner 提供。Windows 将源码、Python 环境、缓存和输出放在有空间的数据盘；下面以 F 盘为例，换盘时替换路径即可。

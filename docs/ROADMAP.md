@@ -1,5 +1,9 @@
 # Triomi 主线执行清单
 
+## iOS 换机交接
+
+- [x] [GitHub 构建 + Windows USB iPhone](IOS_DEVELOPMENT_HANDOFF.md) 无本地 Mac 验收通过，发布继续使用独立正式 IPA。
+
 ## iOS 0.18.11 / 构建 216
 
 - [x] Mac 静态分析、287 项定向回归及 456 项 USB iPhone 验收通过；本地正式 IPA 身份核验通过。
