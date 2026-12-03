@@ -2,7 +2,7 @@
 
 ## 当前增量：0.18.9 恢复 Android 横屏控制栏
 
-仅撤回 0.18.8 新增的横屏控件内移，保留其他改进。验收见 [CURRENT_STATUS](CURRENT_STATUS.md)。
+仅撤回 0.18.8 新增的横屏控件内移，保留其他改进。[0.18.9 已发布](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.9)，Android 与 Windows 正式包均已回下载核验。验收见 [CURRENT_STATUS](CURRENT_STATUS.md)。
 
 ## 当前增量：0.18.8 横屏控制与阅读操作
 

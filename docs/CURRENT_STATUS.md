@@ -1,8 +1,12 @@
 # Triomi 当前状态
 
-## 0.18.9：恢复 Android 横屏控制栏（构建 214）
+## 0.18.9：恢复 Android 横屏控制栏（构建 214，已发布并完成公开核验）
 
 取消上一版新增的横屏挖孔与手势边距，恢复原有控制栏布局和底部安全区。视频比例和画中画不变；弹幕密度与来源匹配、漫画目录定位、Windows 键鼠操作均保留。
+
+定向静态分析无问题，播放器相关回归 45 项、Windows 原生播放器集成测试及 Release 构建均通过。Android API35 保数据覆盖验收包，核对了设备 APK 的 SHA-256；实播确认横屏控件恢复宽度，且能正常退出全屏。
+
+[标签 CI](https://github.com/HyperionHXH/triomi/actions/runs/46919631335) 四项通过，[发布流水线](https://github.com/HyperionHXH/triomi/actions/runs/46921767484) 三项通过，发布提交为 [`5d96f209d3`](https://github.com/HyperionHXH/triomi/commit/5d96f209d35af194bb5df35baa3766d357e76de7)。[0.18.9](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.9) 五个公开文件的大小与 SHA-256 均与 GitHub 一致，四个载荷也匹配 `SHA256SUMS.txt`。正式 APK 通过包名、版本码 214、生产证书、v2 签名及 Mihon ABI 128 项核验；Windows ZIP 的 466 个文件与更新清单匹配，MSI 完成字节核验、未安装。iOS 未更新。
 
 ## 0.18.8：横屏控制与阅读操作（构建 213，已发布并完成公开核验）
 
