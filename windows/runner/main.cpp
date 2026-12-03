@@ -64,10 +64,17 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
+  HMONITOR target_monitor = nullptr;
+  POINT cursor_pos{};
+  if (!worker && !backup_worker && !content_worker &&
+      ::GetCursorPos(&cursor_pos)) {
+    target_monitor = ::MonitorFromPoint(cursor_pos, MONITOR_DEFAULTTONEAREST);
+  }
+
   FlutterWindow window(project, worker, backup_worker, content_worker);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
-  if (!window.Create(L"triomi", origin, size)) {
+  if (!window.Create(L"triomi", origin, size, target_monitor)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

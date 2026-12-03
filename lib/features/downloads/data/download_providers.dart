@@ -288,17 +288,9 @@ class DownloadController extends AsyncNotifier<List<DownloadGroup>> {
     return added;
   }
 
-  /// 重试失败与中断的任务。
-  Future<void> retryFailed({MediaType? type}) async {
-    final rows = await _repository.grouped();
-    for (final group in rows) {
-      if (type != null && group.type != type) continue;
-      for (final entry in group.entries) {
-        if (entry.status == DownloadStatus.failed) {
-          await _repository.markQueued(entry.row.id);
-        }
-      }
-    }
+  /// Retry failures and pending backoff, without resuming manually paused tasks.
+  Future<void> retryFailed({MediaType? type, (String, String)? work}) async {
+    if (await _repository.requeueFailures(type: type, work: work) == 0) return;
     _queueGeneration++;
     await refresh();
     _wakeQueue();

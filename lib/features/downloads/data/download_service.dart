@@ -453,10 +453,7 @@ class DownloadService {
                 '网络暂时不可用，将自动重试（${row.retryCount + 1}/${DownloadRetryPolicy.maxRetries}）：${_describe(error)}',
           );
         } else {
-          await repository.markPaused(
-            row.id,
-            message: '自动重试已达上限，请检查网络后手动继续：${_describe(error)}',
-          );
+          await repository.markRetryExhausted(row.id, _describe(error));
         }
       } else {
         await repository.markFailed(row.id, _describe(error));

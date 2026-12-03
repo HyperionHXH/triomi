@@ -1,10 +1,7 @@
 part of 'detail_page.dart';
 
 class _AnimeHero extends StatelessWidget {
-  const _AnimeHero({
-    required this.item,
-    required this.onPlay,
-  });
+  const _AnimeHero({required this.item, required this.onPlay});
   final MediaItem item;
   final VoidCallback onPlay;
 
@@ -199,14 +196,14 @@ class _MangaHeader extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _MangaSearchLink(
+                    _DetailSearchLink(
                       item: item,
                       query: item.title,
                       style: theme.textTheme.titleLarge,
                     ),
                     if (item.author?.isNotEmpty == true) ...[
                       const SizedBox(height: 8),
-                      _MangaSearchLink(
+                      _DetailSearchLink(
                         item: item,
                         query: item.author!,
                         style: theme.textTheme.bodyMedium,
@@ -303,12 +300,17 @@ class _NovelBookHeader extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(item.title, style: theme.textTheme.titleLarge),
+                _DetailSearchLink(
+                  item: item,
+                  query: item.title,
+                  style: theme.textTheme.titleLarge,
+                ),
                 if (item.author?.isNotEmpty == true) ...[
                   const SizedBox(height: 8),
-                  Text(
-                    item.author!,
-                    style: TextStyle(color: theme.colorScheme.primary),
+                  _DetailSearchLink(
+                    item: item,
+                    query: item.author!,
+                    style: theme.textTheme.bodyMedium,
                   ),
                 ],
                 const SizedBox(height: 8),
@@ -504,8 +506,12 @@ class _AddRouteButton extends ConsumerWidget {
   }
 }
 
-class _MangaSearchLink extends StatelessWidget {
-  const _MangaSearchLink({required this.item, required this.query, this.style});
+class _DetailSearchLink extends StatelessWidget {
+  const _DetailSearchLink({
+    required this.item,
+    required this.query,
+    this.style,
+  });
   final MediaItem item;
   final String query;
   final TextStyle? style;
@@ -514,7 +520,7 @@ class _MangaSearchLink extends StatelessWidget {
   Widget build(BuildContext context) => InkWell(
     onTap: () => SearchPage.open(
       context,
-      type: MediaType.manga,
+      type: item.type,
       sourceId: item.sourceId,
       query: query,
     ),

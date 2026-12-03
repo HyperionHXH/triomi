@@ -814,23 +814,16 @@ class _SearchPageState extends ConsumerState<SearchPage> {
               },
             ),
           ),
-        if (items.isNotEmpty && isNovel)
-          SizedBox(
-            height: 330,
-            child: ListView.builder(
-              itemCount: items.length.clamp(0, 4),
+        if (isNovel)
+          for (final item in items.take(2))
+            Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
-              itemBuilder: (_, index) {
-                final item = items[index];
-                final action = _addAction(item);
-                return NovelBookCard(
-                  item: item,
-                  sourceLabel: '',
-                  actions: [?action],
-                );
-              },
+              child: NovelBookCard(
+                item: item,
+                sourceLabel: '',
+                actions: [?_addAction(item)],
+              ),
             ),
-          ),
       ],
     );
   }

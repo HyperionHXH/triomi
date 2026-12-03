@@ -1,5 +1,9 @@
 # Triomi 主线执行清单
 
+## 当前增量：0.18.10 条漫、续看与下载重试
+
+修正自动条漫与桌面阅读；减少小说跨源搜索、历史续看和批量重试所需操作。验收见 [CURRENT_STATUS](CURRENT_STATUS.md)。
+
 ## 当前增量：0.18.9 恢复 Android 横屏控制栏
 
 仅撤回 0.18.8 新增的横屏控件内移，保留其他改进。[0.18.9 已发布](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.9)，Android 与 Windows 正式包均已回下载核验。验收见 [CURRENT_STATUS](CURRENT_STATUS.md)。

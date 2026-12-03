@@ -1,10 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:triomi/core/db/database_provider.dart';
 import 'package:triomi/core/models/chapter.dart';
 import 'package:triomi/core/models/media_item.dart';
@@ -94,6 +97,9 @@ void main() {
     bool locked = false,
     int initialIndex = 2,
     Future<MangaReaderArgs> Function(ProviderContainer)? createArgs,
+    bool expectPageView = true,
+    bool wrapLandingRoute = false,
+    Future<Object?> Function(MethodCall)? onPlatformCall,
   }) async {
     final directory = Directory.systemTemp.createTempSync('triomi_transition_');
     final bytes = base64Decode(
@@ -124,7 +130,10 @@ void main() {
     const paths = MethodChannel('plugins.flutter.io/path_provider');
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(platform, (_) async => null);
+    messenger.setMockMethodCallHandler(
+      platform,
+      onPlatformCall ?? (_) async => null,
+    );
     messenger.setMockMethodCallHandler(paths, (_) async => directory.path);
     addTearDown(() async {
       await tester.pumpWidget(const SizedBox());
@@ -147,11 +156,17 @@ void main() {
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
-        child: MaterialApp(home: MangaReaderPage(args: args)),
+        child: wrapLandingRoute
+            ? MaterialApp(
+                home: const Scaffold(body: Text('Manga landing')),
+                initialRoute: '/reader',
+                routes: {'/reader': (_) => MangaReaderPage(args: args)},
+              )
+            : MaterialApp(home: MangaReaderPage(args: args)),
       ),
     );
     await settle(tester);
-    expect(find.byType(PageView), findsOneWidget);
+    if (expectPageView) expect(find.byType(PageView), findsOneWidget);
     return (container: container, downloads: downloads);
   }
 
@@ -778,7 +793,9 @@ void main() {
             chapters: longChapters,
             read: true,
           );
-          await c.read(mangaReaderPreferencesProvider).set('chapterFilter', 'unread');
+          await c
+              .read(mangaReaderPreferencesProvider)
+              .set('chapterFilter', 'unread');
           return MangaReaderArgs(
             item: item,
             chapters: longChapters,
@@ -795,17 +812,342 @@ void main() {
       await tester.tap(find.text('全部章节').last);
       await tester.pumpAndSettle();
       expect(find.widgetWithText(ListTile, '长目录第45话'), findsOneWidget);
-      expect(
-        nearestFilteredChapterIndex([10, 20, 41, 48], 44),
-        2,
-      );
-      expect(
-        nearestFilteredChapterIndex(const [], 44),
-        0,
-      );
+      expect(nearestFilteredChapterIndex([10, 20, 41, 48], 44), 2);
+      expect(nearestFilteredChapterIndex(const [], 44), 0);
       Navigator.of(tester.element(find.text('章节目录筛选'))).pop();
       await tester.pumpAndSettle();
       await closeReader(tester);
+    },
+  );
+
+  test(
+    'computeWebtoonWheelAction clamps to chapter boundary before transition',
+    () {
+      expect(
+        computeWebtoonWheelAction(
+          deltaY: -120,
+          remainingToEnd: 0,
+          localComplete: true,
+          inertiaActive: false,
+        ),
+        (step: -120.0, hitBoundary: false, triggerTransition: false),
+      );
+      expect(
+        computeWebtoonWheelAction(
+          deltaY: 120,
+          remainingToEnd: 40,
+          localComplete: true,
+          inertiaActive: false,
+        ),
+        (step: 40.0, hitBoundary: true, triggerTransition: false),
+      );
+      expect(
+        computeWebtoonWheelAction(
+          deltaY: 120,
+          remainingToEnd: 0,
+          localComplete: true,
+          inertiaActive: true,
+        ),
+        (step: 0.0, hitBoundary: true, triggerTransition: false),
+      );
+      expect(
+        computeWebtoonWheelAction(
+          deltaY: 120,
+          remainingToEnd: 0,
+          localComplete: true,
+          inertiaActive: false,
+        ),
+        (step: 0.0, hitBoundary: true, triggerTransition: true),
+      );
+      expect(
+        computeWebtoonWheelAction(
+          deltaY: 120,
+          remainingToEnd: 0,
+          localComplete: false,
+          inertiaActive: false,
+        ),
+        (step: 0.0, hitBoundary: true, triggerTransition: false),
+      );
+    },
+  );
+
+  testWidgets(
+    'autoWebtoon renders webtoon strip matching effective mode and Windows wheel stops at chapter boundary before transition',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      const webtoonItem = MediaItem(
+        sourceId: 'local-comic',
+        remoteId: 'webtoon-book',
+        title: 'Auto webtoon',
+        type: MediaType.manga,
+        tags: ['条漫'],
+      );
+      final fixture = await open(
+        tester,
+        expectPageView: false,
+        createArgs: (container) async {
+          await container
+              .read(mangaReaderPreferencesProvider)
+              .set('autoWebtoon', true);
+          return MangaReaderArgs(
+            item: webtoonItem,
+            chapters: catalog(),
+            initialIndex: 2,
+          );
+        },
+      );
+      expect(find.byType(ScrollablePositionedList), findsOneWidget);
+      expect(find.byType(PageView), findsNothing);
+
+      final center = tester.getCenter(find.byType(MangaReaderPage));
+      ScrollPosition scrollPosition() =>
+          tester.state<ScrollableState>(find.byType(Scrollable)).position;
+
+      expect(scrollPosition().pixels, closeTo(0, 1));
+      await tester.sendEventToBinding(
+        PointerScrollEvent(position: center, scrollDelta: const Offset(0, 180)),
+      );
+      await tester.pump();
+      expect(scrollPosition().pixels, closeTo(180, 1));
+
+      // Fast inertial burst reaching the end clamps to the last content boundary
+      // and must not trigger chapter transition in a single sweep.
+      for (var i = 0; i < 12; i++) {
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            position: center,
+            scrollDelta: const Offset(0, 200),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 40));
+      }
+      await tester.pump();
+      expect(find.text('已读完：'), findsNothing);
+      expect(scrollPosition().pixels, greaterThan(900));
+
+      // Upward wheel still scrolls back from the boundary.
+      final boundaryPixels = scrollPosition().pixels;
+      await tester.sendEventToBinding(
+        PointerScrollEvent(
+          position: center,
+          scrollDelta: const Offset(0, -120),
+        ),
+      );
+      await tester.pump();
+      expect(scrollPosition().pixels, closeTo(boundaryPixels - 120, 1));
+
+      // Scroll back to boundary and let inertia settle; next downward wheel shows transition.
+      await tester.sendEventToBinding(
+        PointerScrollEvent(position: center, scrollDelta: const Offset(0, 200)),
+      );
+      await tester.pump();
+      expect(find.text('已读完：'), findsNothing);
+
+      await tester.pump(const Duration(milliseconds: 280));
+      await tester.sendEventToBinding(
+        PointerScrollEvent(position: center, scrollDelta: const Offset(0, 120)),
+      );
+      await tester.pump();
+      expect(find.text('已读完：'), findsOneWidget);
+      expect(find.text('真正的第二话'), findsOneWidget);
+
+      // Trailing inertia on the transition screen does not auto-open next chapter.
+      await tester.sendEventToBinding(
+        PointerScrollEvent(position: center, scrollDelta: const Offset(0, 120)),
+      );
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(fixture.downloads.requests, ['local-comic/1']);
+      await closeReader(tester);
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'Windows paged wheel inertia stops at chapter end instead of jumping straight to transition',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final fixture = await open(tester);
+      final center = tester.getCenter(find.byType(MangaReaderPage));
+
+      for (final delta in [120.0, 80.0, 40.0]) {
+        await tester.sendEventToBinding(
+          PointerScrollEvent(position: center, scrollDelta: Offset(0, delta)),
+        );
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('2/2'), findsOneWidget);
+      expect(find.text('已读完：'), findsNothing);
+
+      // After inertia settles, another downward wheel reveals chapter transition.
+      await tester.pump(const Duration(milliseconds: 280));
+      await tester.sendEventToBinding(
+        PointerScrollEvent(position: center, scrollDelta: const Offset(0, 120)),
+      );
+      await tester.pump();
+      expect(find.text('已读完：'), findsOneWidget);
+      expect(fixture.downloads.requests, ['local-comic/1']);
+      await closeReader(tester);
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'Windows F toggles fullscreen, Esc unwinds transition -> chrome -> fullscreen -> pop, and focus restores after overlays',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final fullscreenCalls = <bool>[];
+      await open(
+        tester,
+        wrapLandingRoute: true,
+        onPlatformCall: (call) async {
+          if (call.method == 'setWindowFullscreen') {
+            final enabled = (call.arguments as Map)['enabled'] as bool;
+            fullscreenCalls.add(enabled);
+            return enabled;
+          }
+          return null;
+        },
+      );
+
+      double chromeOpacity() =>
+          tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity)).opacity;
+
+      // Open TOC and settings, verify Esc closes modal (not reader) and focus returns.
+      await tester.tap(find.byTooltip('目录'));
+      await tester.pumpAndSettle();
+      expect(find.text('章节目录筛选'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('章节目录筛选'), findsNothing);
+      expect(chromeOpacity(), 1);
+      expect(find.byType(MangaReaderPage), findsOneWidget);
+
+      await tester.tap(find.byTooltip('阅读设置'));
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(chromeOpacity(), 1);
+
+      // Reader focus is restored: PageDown turns page immediately without tapping.
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('2/2'), findsOneWidget);
+
+      // F toggles Windows fullscreen.
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.pump();
+      expect(fullscreenCalls, [true]);
+      expect(find.byTooltip('退出全屏'), findsOneWidget);
+
+      // Enter chapter transition, then unwind with Esc step-by-step.
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+      await tester.pump();
+      expect(find.text('已读完：'), findsOneWidget);
+
+      // 1. Esc cancels chapter transition (restores chrome, stays fullscreen).
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(find.text('已读完：'), findsNothing);
+      expect(chromeOpacity(), 1);
+      expect(fullscreenCalls, [true]);
+
+      // 2. Esc collapses toolbar (stays on reader & stays fullscreen).
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(chromeOpacity(), 0);
+      expect(find.byType(MangaReaderPage), findsOneWidget);
+      expect(fullscreenCalls, [true]);
+
+      // 3. Esc exits Windows fullscreen (stays on reader).
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(fullscreenCalls, [true, false]);
+      expect(find.byType(MangaReaderPage), findsOneWidget);
+
+      // 4. Esc exits the reader route.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('Manga landing'), findsOneWidget);
+
+      // Re-open, enter fullscreen, and verify Back button restores window.
+      tester.state<NavigatorState>(find.byType(Navigator)).pushNamed('/reader');
+      await settle(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.pump();
+      expect(fullscreenCalls, [true, false, true]);
+      await tester.tap(find.byTooltip('返回'));
+      await tester.pumpAndSettle();
+      expect(fullscreenCalls, [true, false, true, false]);
+      expect(find.text('Manga landing'), findsOneWidget);
+
+      // Re-open, enter fullscreen, and verify dispose restores window.
+      tester.state<NavigatorState>(find.byType(Navigator)).pushNamed('/reader');
+      await settle(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.pump();
+      expect(fullscreenCalls, [true, false, true, false, true]);
+      await closeReader(tester);
+      expect(fullscreenCalls, [true, false, true, false, true, false]);
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'manga reader does not steal Esc or navigation keys from an active EditableText',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final controller = TextEditingController();
+      final inputFocus = FocusNode();
+      addTearDown(controller.dispose);
+      addTearDown(inputFocus.dispose);
+
+      final fixture = await open(tester);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: fixture.container,
+          child: MaterialApp(
+            home: Stack(
+              children: [
+                MangaReaderPage(
+                  args: MangaReaderArgs(
+                    item: item,
+                    chapters: catalog(),
+                    initialIndex: 2,
+                  ),
+                ),
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  width: 200,
+                  child: Material(
+                    child: TextField(
+                      controller: controller,
+                      focusNode: inputFocus,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await settle(tester);
+      inputFocus.requestFocus();
+      await tester.pump();
+      expect(inputFocus.hasFocus, isTrue);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+      await tester.pump();
+      expect(inputFocus.hasFocus, isTrue);
+      expect(find.text('1/2'), findsOneWidget);
+      await closeReader(tester);
+      debugDefaultTargetPlatformOverride = null;
     },
   );
 }

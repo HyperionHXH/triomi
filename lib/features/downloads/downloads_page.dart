@@ -68,7 +68,7 @@ class _DownloadsPageState extends ConsumerState<DownloadsPage> {
               case 'resume':
                 unawaited(queue.resumePaused(type: widget.type));
               case 'retry':
-                unawaited(queue.retryFailed(type: widget.type));
+                unawaited(_retryFailures());
               case 'clear':
                 unawaited(_confirmClear());
               case 'reorder':
@@ -200,6 +200,11 @@ class _DownloadsPageState extends ConsumerState<DownloadsPage> {
                               group: group,
                               onRemove: () => unawaited(_confirmRemove(group)),
                               onEntryAction: _entryAction,
+                              onRetry: () => unawaited(
+                                _retryFailures(
+                                  work: (group.sourceId, group.remoteId),
+                                ),
+                              ),
                               onOpenChapter: (entry) =>
                                   unawaited(_openChapter(group, entry)),
                               onOpen: () => unawaited(_openItem(group)),
@@ -212,6 +217,19 @@ class _DownloadsPageState extends ConsumerState<DownloadsPage> {
         ),
       ),
     );
+  }
+
+  Future<void> _retryFailures({(String, String)? work}) async {
+    try {
+      await ref
+          .read(downloadsProvider.notifier)
+          .retryFailed(type: widget.type, work: work);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('重试失败：$error')));
+      }
+    }
   }
 
   Future<void> _entryAction(DownloadEntry entry, String action) async {
@@ -427,6 +445,7 @@ class _DownloadGroupCard extends StatelessWidget {
     required this.group,
     required this.onRemove,
     required this.onEntryAction,
+    required this.onRetry,
     required this.onOpenChapter,
     required this.onOpen,
   });
@@ -434,6 +453,7 @@ class _DownloadGroupCard extends StatelessWidget {
   final DownloadGroup group;
   final VoidCallback onRemove;
   final Future<void> Function(DownloadEntry, String) onEntryAction;
+  final VoidCallback onRetry;
   final ValueChanged<DownloadEntry> onOpenChapter;
   final VoidCallback onOpen;
 
@@ -453,18 +473,11 @@ class _DownloadGroupCard extends StatelessWidget {
         .where(
           (entry) =>
               entry.status == DownloadStatus.paused &&
-              entry.row.sourceId != 'local-comic',
-        )
-        .toList();
-    final failed = group.entries
-        .where(
-          (entry) =>
               entry.row.sourceId != 'local-comic' &&
-              (entry.status == DownloadStatus.failed ||
-                  (entry.status == DownloadStatus.queued &&
-                      entry.row.retryAt != null)),
+              !entry.canRetry,
         )
         .toList();
+    final failed = group.entries.where((entry) => entry.canRetry).length;
     final speed = running.fold<double>(
       0,
       (total, entry) => total + entry.row.speedBytesPerSecond,
@@ -549,10 +562,10 @@ class _DownloadGroupCard extends StatelessWidget {
                       onPressed: () => unawaited(act('resume', paused)),
                       icon: const Icon(Icons.play_arrow_rounded),
                     ),
-                  if (failed.isNotEmpty)
+                  if (failed > 0)
                     IconButton(
                       tooltip: '重试此作品',
-                      onPressed: () => unawaited(act('resume', failed)),
+                      onPressed: onRetry,
                       icon: const Icon(Icons.refresh_rounded),
                     ),
                   PopupMenuButton<String>(
@@ -606,7 +619,7 @@ class _DownloadGroupCard extends StatelessWidget {
             collapsedShape: const Border(),
             title: Text(
               '${group.doneCount}/${group.entries.length} 已完成'
-              '${failed.isNotEmpty ? ' · ${failed.length} 失败/重试' : ''}'
+              '${failed > 0 ? ' · $failed 失败/重试' : ''}'
               '${running.isNotEmpty && speed > 0 ? ' · ${_bytes(speed)}/s' : ''}',
             ),
             childrenPadding: const EdgeInsets.symmetric(
@@ -725,26 +738,17 @@ class _DownloadChapterTile extends StatelessWidget {
                   tooltip: '暂停',
                   icon: const Icon(Icons.pause_rounded),
                 ),
-              if (entry.status == DownloadStatus.paused ||
-                  entry.status == DownloadStatus.failed ||
-                  (entry.status == DownloadStatus.queued &&
-                      row.retryAt != null))
+              if (entry.status == DownloadStatus.paused || entry.canRetry)
                 IconButton(
                   onPressed: row.sourceId == 'local-comic'
                       ? null
                       : () => onAction('resume'),
                   icon: Icon(
-                    entry.status == DownloadStatus.paused && row.retryCount == 0
-                        ? Icons.play_arrow_rounded
-                        : Icons.refresh_rounded,
+                    entry.canRetry
+                        ? Icons.refresh_rounded
+                        : Icons.play_arrow_rounded,
                   ),
-                  tooltip:
-                      entry.status == DownloadStatus.failed ||
-                          row.retryAt != null ||
-                          (entry.status == DownloadStatus.paused &&
-                              row.retryCount > 0)
-                      ? '立即重试'
-                      : '继续',
+                  tooltip: entry.canRetry ? '立即重试' : '继续',
                 ),
               IconButton(
                 tooltip: entry.status == DownloadStatus.done ? '移除下载' : '取消任务',

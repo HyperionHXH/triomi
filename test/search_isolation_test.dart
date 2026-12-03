@@ -669,6 +669,48 @@ void main() {
   });
 
   testWidgets(
+    'novel search scrolls across sources without a nested preview list',
+    (tester) async {
+      _SearchSource source(String id) => _SearchSource(
+        id,
+        MediaType.novel,
+        (_) async => [
+          for (var index = 1; index <= 4; index++)
+            MediaItem(
+              sourceId: id,
+              remoteId: '$index',
+              type: MediaType.novel,
+              title: '$id-book-$index',
+            ),
+        ],
+      );
+      final close = await render(tester, MediaType.novel, [
+        source('A'),
+        source('B'),
+      ]);
+      await search(tester, 'book');
+      expect(find.byType(ListView), findsOneWidget);
+      expect(find.text('A-book-1'), findsOneWidget);
+      expect(find.text('A-book-3'), findsNothing);
+      await tester.scrollUntilVisible(
+        find.text('B'),
+        160,
+        scrollable: find.byType(Scrollable).last,
+      );
+      expect(find.text('B').hitTestable(), findsOneWidget);
+      await tester.tap(find.text('B'));
+      await advance(tester);
+      await tester.scrollUntilVisible(
+        find.text('B-book-3'),
+        140,
+        scrollable: find.byType(Scrollable).last,
+      );
+      expect(find.text('B-book-3').hitTestable(), findsOneWidget);
+      await close();
+    },
+  );
+
+  testWidgets(
     'fast manga source remains usable while another source is pending',
     (tester) async {
       final slow = Completer<List<MediaItem>>();

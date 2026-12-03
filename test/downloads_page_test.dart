@@ -26,6 +26,7 @@ class _Queue extends DownloadController {
   final actions = <(String, int)>[];
   List<int>? orderedIds;
   MediaType? orderedType;
+  final retryScopes = <(MediaType?, (String, String)?)>[];
   @override
   Future<List<DownloadGroup>> build() async => [];
   @override
@@ -36,6 +37,9 @@ class _Queue extends DownloadController {
   Future<void> resumeEntry(int id) async => actions.add(('resume', id));
   @override
   Future<void> cancelEntry(int id) async => actions.add(('cancel', id));
+  @override
+  Future<void> retryFailed({MediaType? type, (String, String)? work}) async =>
+      retryScopes.add((type, work));
   @override
   Future<void> reorder({
     required MediaType? type,
@@ -306,12 +310,8 @@ void main() {
       await _tapVisible(tester, find.byTooltip('暂停此作品').first);
       await _tapVisible(tester, find.byTooltip('继续此作品'));
       await _tapVisible(tester, find.byTooltip('重试此作品').first);
-      expect(queue.actions, [
-        ('pause', 1),
-        ('pause', 2),
-        ('resume', 3),
-        ('resume', 4),
-      ]);
+      expect(queue.actions, [('pause', 1), ('pause', 2), ('resume', 3)]);
+      expect(queue.retryScopes, [(null, ('work-source', 'work-manga'))]);
       expect(find.text('Chapter 1'), findsNothing);
     },
   );

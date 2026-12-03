@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -428,5 +430,32 @@ void main() {
     // 关闭夜间模式后遮罩完全移除，退出阅读不需要恢复任何亮度。
     await configure(null);
     expect(scrim, findsNothing);
+  });
+
+  testWidgets('Windows 条漫滚轮与双击/触摸缩放共存且互不回退', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await open(tester, mode: 'webtoon');
+    final center = tester.getCenter(find.byType(MangaZoomView).first);
+    ScrollPosition position() =>
+        tester.state<ScrollableState>(find.byType(Scrollable)).position;
+
+    await tester.sendEventToBinding(
+      PointerScrollEvent(position: center, scrollDelta: const Offset(0, 160)),
+    );
+    await tester.pump();
+    expect(position().pixels, closeTo(160, 1));
+
+    await doubleTap(tester);
+    expect(zoomState(tester).debugScale, 2);
+
+    await doubleTap(tester);
+    expect(zoomState(tester).debugScale, 1);
+
+    await tester.drag(find.byType(MangaZoomView).first, const Offset(0, -240));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(position().pixels, greaterThan(300));
+    expect(tester.takeException(), isNull);
+    debugDefaultTargetPlatformOverride = null;
   });
 }
