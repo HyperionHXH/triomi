@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -21,6 +22,7 @@ import '../../../core/widgets/source_network_image.dart';
 import '../../downloads/data/download_providers.dart';
 import '../../library/data/library_providers.dart';
 import '../../library/data/library_repository.dart';
+import '../../reader/windows_reader_fullscreen.dart';
 import '../../tracking/data/tracking_providers.dart';
 import '../data/lk/lk_source.dart';
 import 'chapter_font.dart';
@@ -76,8 +78,14 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
   ({String html, String text})? _rawContent;
 
   int _pageIndex = 0;
+  final FocusNode _focusNode = FocusNode(debugLabel: 'Novel reader');
   final ItemScrollController _itemScroll = ItemScrollController();
+  final ScrollOffsetController _scrollOffset = ScrollOffsetController();
   final ItemPositionsListener _positions = ItemPositionsListener.create();
+  double _scrollViewportHeight = 0;
+  bool _routeCurrent = true;
+  Timer? _wheelInertiaTimer;
+  int _wheelDirection = 0;
   int _requestSeq = 0;
   double? _resumePosition;
   bool _restoring = true;
@@ -89,6 +97,10 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
   int _turnDirection = 1;
   late final AnimationController _pageMotion;
   double _pageWidth = 1;
+  double _viewportWidth = 1;
+  double? _lastScrollContentWidth;
+  int _scrollResizeToken = 0;
+  late final WindowsReaderFullscreen _windowFullscreen;
   bool _pageAnimating = false;
   bool _switchingChapter = false;
   Timer? _saveDebounce;
@@ -97,6 +109,9 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
   bool _scrollUpdateScheduled = false;
   double? _publishedScrollPosition;
   int? _publishedScrollPercent;
+
+  bool get _isWindows =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
 
   bool get _hasReadableContent =>
       !_loading && _error == null && !_locked && _blocks.isNotEmpty;
@@ -108,6 +123,12 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
   @override
   void initState() {
     super.initState();
+    _windowFullscreen = WindowsReaderFullscreen(
+      onChanged: () {
+        if (mounted) setState(() {});
+      },
+      onError: () => _toast('全屏切换失败，请重试'),
+    );
     _pageMotion = AnimationController.unbounded(vsync: this)
       ..addListener(() {
         if (mounted) setState(() => _pageDrag = _pageMotion.value);
@@ -134,8 +155,27 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final current = ModalRoute.isCurrentOf(context) ?? true;
+    final restored = !_routeCurrent && current;
+    _routeCurrent = current;
+    if (!current) {
+      _wheelInertiaTimer?.cancel();
+      _wheelDirection = 0;
+    } else if (restored) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _restoreReaderFocus(),
+      );
+    }
+  }
+
+  @override
   void dispose() {
     _disposing = true;
+    _wheelInertiaTimer?.cancel();
+    _windowFullscreen.dispose();
+    _focusNode.dispose();
     _pageMotion.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _positions.itemPositions.removeListener(_onScrollPositionsChanged);
@@ -145,7 +185,9 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
     if (_keepScreenOn) {
       unawaited(platformChannel.setKeepScreenOn(false, owner: _screenOwner));
     }
-    unawaited(SystemChrome.setPreferredOrientations(<DeviceOrientation>[]));
+    if (!_isWindows) {
+      unawaited(SystemChrome.setPreferredOrientations(<DeviceOrientation>[]));
+    }
     super.dispose();
   }
 
@@ -196,8 +238,9 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
     WidgetsBinding.instance.scheduleFrame();
   }
 
-  /// 应用屏幕方向（B4）；空列表 = 跟随系统。
+  /// 应用屏幕方向（B4）；空列表 = 跟随系统。Windows 不锁定屏幕方向。
   Future<void> _applyOrientation(ReaderOrientation orientation) async {
+    if (_isWindows) return;
     await SystemChrome.setPreferredOrientations(switch (orientation) {
       ReaderOrientation.system => <DeviceOrientation>[],
       ReaderOrientation.portrait => <DeviceOrientation>[
@@ -246,6 +289,8 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
     _saveDebounce?.cancel();
     _restoring = true;
     _resumePosition = null;
+    _lastScrollContentWidth = null;
+    ++_scrollResizeToken;
     setState(() {
       _loading = true;
       _error = null;
@@ -620,16 +665,178 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
     );
   }
 
+  bool _isEditing(FocusNode? node) {
+    final focusContext = node?.context;
+    return focusContext?.widget is EditableText ||
+        focusContext?.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
+  void _restoreReaderFocus() {
+    if (!mounted || _disposing || !_routeCurrent) return;
+    if (!_focusNode.hasFocus &&
+        !_isEditing(FocusManager.instance.primaryFocus)) {
+      _focusNode.requestFocus();
+    }
+  }
+
+  Future<void> _popReader() async {
+    await _windowFullscreen.restore();
+    if (mounted) await Navigator.of(context).maybePop();
+  }
+
+  void _restoreScrollAnchor(double anchor, int token) {
+    final index = anchor.floor().clamp(0, _blocks.length - 1);
+    final fraction = (anchor - anchor.floor()).clamp(0.0, 0.999999);
+    final item = _positions.itemPositions.value
+        .where((p) => p.index == index)
+        .firstOrNull;
+    if (item != null) {
+      _itemScroll.jumpTo(
+        index: index,
+        alignment: -fraction * (item.itemTrailingEdge - item.itemLeadingEdge),
+      );
+      return;
+    }
+    _itemScroll.jumpTo(index: index);
+    if (fraction <= 0) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          _disposing ||
+          token != _scrollResizeToken ||
+          _settings.mode != NovelReadingMode.scroll ||
+          !_itemScroll.isAttached) {
+        return;
+      }
+      final target = _positions.itemPositions.value
+          .where((p) => p.index == index)
+          .firstOrNull;
+      if (target != null) {
+        _itemScroll.jumpTo(
+          index: index,
+          alignment:
+              -fraction * (target.itemTrailingEdge - target.itemLeadingEdge),
+        );
+      }
+    });
+  }
+
+  void _scrollByScreen(int direction) {
+    if (!_hasReadableContent || !_itemScroll.isAttached) return;
+    final viewport = _scrollViewportHeight > 0
+        ? _scrollViewportHeight
+        : MediaQuery.sizeOf(context).height;
+    final distance = math.max(120.0, viewport * 0.9);
+    unawaited(
+      _scrollOffset.animateScroll(
+        offset: direction * distance,
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOut,
+      ),
+    );
+  }
+
+  void _handlePagedPointerSignal(PointerSignalEvent event) {
+    if (event is PointerScrollInertiaCancelEvent) {
+      _wheelInertiaTimer?.cancel();
+      _wheelDirection = 0;
+      return;
+    }
+    if (event is! PointerScrollEvent ||
+        kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.windows ||
+        !_hasReadableContent ||
+        _chromeVisible ||
+        !_routeCurrent ||
+        event.scrollDelta.dy == 0) {
+      return;
+    }
+    GestureBinding.instance.pointerSignalResolver.register(event, (signal) {
+      if (!mounted ||
+          !_hasReadableContent ||
+          _chromeVisible ||
+          !_routeCurrent) {
+        return;
+      }
+      final scroll = signal as PointerScrollEvent;
+      final direction = scroll.scrollDelta.dy > 0 ? 1 : -1;
+      if (_wheelInertiaTimer?.isActive == true &&
+          _wheelDirection == direction) {
+        _wheelInertiaTimer?.cancel();
+        _wheelInertiaTimer = Timer(
+          const Duration(milliseconds: 240),
+          () => _wheelDirection = 0,
+        );
+        return;
+      }
+      if (_pageAnimating || _switchingChapter) return;
+      _wheelDirection = direction;
+      _wheelInertiaTimer?.cancel();
+      _wheelInertiaTimer = Timer(
+        const Duration(milliseconds: 240),
+        () => _wheelDirection = 0,
+      );
+      _turnPage(direction);
+    });
+  }
+
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
+    if (!_routeCurrent || _isEditing(FocusManager.instance.primaryFocus)) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.escape) {
+      if (event is! KeyDownEvent) return KeyEventResult.handled;
+      if (_chromeVisible && _hasReadableContent) {
+        setState(() => _chromeVisible = false);
+        _restoreReaderFocus();
+        return KeyEventResult.handled;
+      }
+      if (_windowFullscreen.isFullscreen) {
+        unawaited(_windowFullscreen.setFullscreen(false));
+        return KeyEventResult.handled;
+      }
+      unawaited(_popReader());
+      return KeyEventResult.handled;
+    }
+    final hasModifier =
+        HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isAltPressed ||
+        HardwareKeyboard.instance.isMetaPressed;
+    if (!hasModifier &&
+        _windowFullscreen.isSupported &&
+        key == LogicalKeyboardKey.keyF) {
+      if (event is KeyDownEvent) {
+        unawaited(_windowFullscreen.toggle());
+      }
+      return KeyEventResult.handled;
+    }
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
+    if (_chromeVisible || !_hasReadableContent) {
+      return KeyEventResult.ignored;
+    }
+    if (hasModifier) {
+      return KeyEventResult.ignored;
+    }
     if (_settings.mode == NovelReadingMode.scroll) {
+      if (key == LogicalKeyboardKey.pageDown ||
+          (key == LogicalKeyboardKey.space &&
+              !HardwareKeyboard.instance.isShiftPressed)) {
+        _scrollByScreen(1);
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.pageUp ||
+          (key == LogicalKeyboardKey.space &&
+              HardwareKeyboard.instance.isShiftPressed)) {
+        _scrollByScreen(-1);
+        return KeyEventResult.handled;
+      }
       return KeyEventResult.ignored;
     }
     // 音量键翻页：默认关（防误触），开启后接管系统音量键。
     if (_settings.volumeKeyTurn) {
-      switch (event.logicalKey) {
+      switch (key) {
         case LogicalKeyboardKey.audioVolumeDown:
           _turnPage(1);
           return KeyEventResult.handled;
@@ -638,7 +845,7 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
           return KeyEventResult.handled;
       }
     }
-    switch (event.logicalKey) {
+    switch (key) {
       case LogicalKeyboardKey.arrowRight || LogicalKeyboardKey.pageDown:
         _turnPage(1);
         return KeyEventResult.handled;
@@ -713,19 +920,25 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
       value: _settings.theme == NovelTheme.dark
           ? SystemUiOverlayStyle.light
           : SystemUiOverlayStyle.dark,
-      child: Theme(
-        data: readerTheme,
-        child: Scaffold(
-          backgroundColor: _settings.theme.background,
-          body: SafeArea(
-            child: Focus(
-              autofocus: true,
-              onKeyEvent: _handleKey,
-              child: Stack(
-                children: <Widget>[
-                  _buildBody(),
-                  if (_chromeVisible || !_hasReadableContent) _buildChrome(),
-                ],
+      child: PopScope(
+        onPopInvokedWithResult: (didPop, result) {
+          if (didPop) unawaited(_windowFullscreen.restore());
+        },
+        child: Theme(
+          data: readerTheme,
+          child: Scaffold(
+            backgroundColor: _settings.theme.background,
+            body: SafeArea(
+              child: Focus(
+                focusNode: _focusNode,
+                autofocus: true,
+                onKeyEvent: _handleKey,
+                child: Stack(
+                  children: <Widget>[
+                    _buildBody(),
+                    if (_chromeVisible || !_hasReadableContent) _buildChrome(),
+                  ],
+                ),
               ),
             ),
           ),
@@ -763,7 +976,12 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
   Widget _buildPagedView() {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final contentWidth = constraints.maxWidth - _settings.pageMargin * 2;
+        final bodyLayout = novelBodyLayout(
+          viewportWidth: constraints.maxWidth,
+          pageMargin: _settings.pageMargin,
+          isWindows: _isWindows,
+        );
+        final contentWidth = bodyLayout.contentWidth;
         final contentHeight =
             constraints.maxHeight -
             _settings.pageMargin * 2 -
@@ -776,6 +994,7 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
             '${_sourceFont ?? 'default'}|'
             '${contentWidth.round()}x${contentHeight.round()}';
         if (_layoutKey != layoutKey) {
+          final hadLayout = _layoutKey != null;
           final anchor = _resumePosition ?? _readingPosition;
           // A resize/reflow keeps the committed character anchor, not a
           // partially animated target measured against the old viewport.
@@ -798,16 +1017,26 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
             _pageIndex = _pages.isEmpty ? 0 : _pages.length - 1;
           }
           if (_pageIndex < 0) _pageIndex = 0;
+          if (hadLayout && _chromeVisible) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted && !_disposing) setState(() {});
+            });
+          }
         }
 
         if (_pages.isEmpty) {
           return const Center(child: Text('本章没有内容'));
         }
         final current = _pageIndex.clamp(0, _pages.length - 1);
-        _pageWidth = _settings.mode == NovelReadingMode.card
+        _viewportWidth = constraints.maxWidth;
+        _pageWidth =
+            _settings.mode == NovelReadingMode.card &&
+                bodyLayout.horizontalPadding == _settings.pageMargin
             ? constraints.maxWidth
             : contentWidth;
         return Listener(
+          onPointerDown: (_) => _restoreReaderFocus(),
+          onPointerSignal: _handlePagedPointerSignal,
           onPointerCancel: (_) {
             // Flutter can end an accepted drag after pointer cancellation.
             // Roll back first so that terminal callback cannot commit a page.
@@ -843,7 +1072,10 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
               unawaited(_settlePageTurn(delta));
             },
             child: Padding(
-              padding: EdgeInsets.all(_settings.pageMargin),
+              padding: EdgeInsets.symmetric(
+                horizontal: bodyLayout.horizontalPadding,
+                vertical: _settings.pageMargin,
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
@@ -920,11 +1152,8 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
   );
 
   void _handlePageTap(TapUpDetails details) {
-    final width =
-        _pageWidth +
-        (_settings.mode == NovelReadingMode.paged
-            ? _settings.pageMargin * 2
-            : 0);
+    _restoreReaderFocus();
+    final width = _viewportWidth;
     final x = details.localPosition.dx;
     if (x < width * 0.25) {
       _turnPage(-1);
@@ -936,38 +1165,78 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
   }
 
   Widget _buildScrollView() {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => setState(() => _chromeVisible = !_chromeVisible),
-      child: NotificationListener<ScrollNotification>(
-        onNotification: (notification) {
-          if (notification is ScrollEndNotification) {
-            _scheduleSave();
-            setState(() {});
-          }
-          return false;
-        },
-        child: ScrollablePositionedList.separated(
-          key: ValueKey('$_chapterIndex:$_requestSeq'),
-          itemScrollController: _itemScroll,
-          itemPositionsListener: _positions,
-          initialScrollIndex: (_resumePosition ?? 0).floor().clamp(
-            0,
-            _blocks.length - 1,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        _scrollViewportHeight = constraints.maxHeight;
+        final bodyLayout = novelBodyLayout(
+          viewportWidth: constraints.maxWidth,
+          pageMargin: _settings.pageMargin,
+          isWindows: _isWindows,
+        );
+        final previousWidth = _lastScrollContentWidth;
+        _lastScrollContentWidth = bodyLayout.contentWidth;
+        if (previousWidth != null &&
+            (previousWidth - bodyLayout.contentWidth).abs() >= 1 &&
+            !_restoring &&
+            _hasReadableContent) {
+          final anchor = _readingPosition;
+          final token = ++_scrollResizeToken;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted ||
+                _disposing ||
+                token != _scrollResizeToken ||
+                _settings.mode != NovelReadingMode.scroll ||
+                !_hasReadableContent ||
+                !_itemScroll.isAttached) {
+              return;
+            }
+            _restoreScrollAnchor(anchor, token);
+          });
+        }
+        return Listener(
+          onPointerDown: (_) => _restoreReaderFocus(),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              _restoreReaderFocus();
+              setState(() => _chromeVisible = !_chromeVisible);
+            },
+            child: NotificationListener<ScrollNotification>(
+              onNotification: (notification) {
+                if (notification is ScrollEndNotification) {
+                  _scheduleSave();
+                  setState(() {});
+                }
+                return false;
+              },
+              child: ScrollablePositionedList.separated(
+                key: ValueKey('$_chapterIndex:$_requestSeq'),
+                itemScrollController: _itemScroll,
+                scrollOffsetController: _scrollOffset,
+                itemPositionsListener: _positions,
+                initialScrollIndex: (_resumePosition ?? 0).floor().clamp(
+                  0,
+                  _blocks.length - 1,
+                ),
+                padding: EdgeInsets.symmetric(
+                  horizontal: bodyLayout.horizontalPadding,
+                  vertical: _settings.pageMargin,
+                ),
+                itemCount: _blocks.length,
+                separatorBuilder: (context, index) =>
+                    SizedBox(height: _settings.fontSize * 0.5),
+                itemBuilder: (context, index) => _BlockView(
+                  block: _blocks[index],
+                  settings: _settings,
+                  sourceId: _item.sourceId,
+                  imageHeaders: _imageHeaders,
+                  sourceFont: _sourceFont,
+                ),
+              ),
+            ),
           ),
-          padding: EdgeInsets.all(_settings.pageMargin),
-          itemCount: _blocks.length,
-          separatorBuilder: (context, index) =>
-              SizedBox(height: _settings.fontSize * 0.5),
-          itemBuilder: (context, index) => _BlockView(
-            block: _blocks[index],
-            settings: _settings,
-            sourceId: _chapter.sourceId,
-            imageHeaders: _imageHeaders,
-            sourceFont: _sourceFont,
-          ),
-        ),
-      ),
+        );
+      },
     );
   }
 
@@ -986,7 +1255,10 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
             Positioned.fill(
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTap: () => setState(() => _chromeVisible = false),
+                onTap: () {
+                  setState(() => _chromeVisible = false);
+                  _restoreReaderFocus();
+                },
               ),
             ),
           Align(
@@ -998,7 +1270,7 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
                 children: [
                   BackButton(
                     color: _settings.theme.foreground,
-                    onPressed: () => Navigator.of(context).maybePop(),
+                    onPressed: () => unawaited(_popReader()),
                   ),
                   Expanded(
                     child: Text(
@@ -1007,6 +1279,16 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
+                  if (_windowFullscreen.isSupported)
+                    IconButton(
+                      tooltip: _windowFullscreen.isFullscreen ? '退出全屏' : '全屏',
+                      onPressed: () => unawaited(_windowFullscreen.toggle()),
+                      icon: Icon(
+                        _windowFullscreen.isFullscreen
+                            ? Icons.fullscreen_exit
+                            : Icons.fullscreen,
+                      ),
+                    ),
                   IconButton(
                     tooltip: '阅读菜单',
                     color: _settings.theme.foreground,
@@ -1177,6 +1459,28 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
 /// DefaultTextStyle 合并进来——Material 的 `bodyMedium` 带 `letterSpacing: 0.3` 与
 /// `leadingDistribution: even`，于是同一个片段渲染时换行更多、整页比模型高，
 /// 表现为「这页正好填满时」正文底部溢出（实测 10px）。渲染与测量必须是同一份样式。
+/// Windows 宽窗下的舒适单栏正文最大宽度（逻辑像素）。
+@visibleForTesting
+const double novelDesktopMaxContentWidth = 760;
+
+/// 计算正文实际渲染与分页共享的列宽与左右留白：
+/// 仅在 Windows 宽窗时居中限宽，窄窗与 Android 保持原有页边距。
+@visibleForTesting
+({double contentWidth, double horizontalPadding}) novelBodyLayout({
+  required double viewportWidth,
+  required double pageMargin,
+  required bool isWindows,
+}) {
+  final available = math.max(1.0, viewportWidth - pageMargin * 2);
+  if (!isWindows || available <= novelDesktopMaxContentWidth) {
+    return (contentWidth: available, horizontalPadding: pageMargin);
+  }
+  return (
+    contentWidth: novelDesktopMaxContentWidth,
+    horizontalPadding: (viewportWidth - novelDesktopMaxContentWidth) / 2,
+  );
+}
+
 @visibleForTesting
 TextStyle readerTextStyle(TextStyle base, String? sourceFont) =>
     (sourceFont == null ? base : base.copyWith(fontFamily: sourceFont))
@@ -1621,25 +1925,26 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                     ],
                   ),
                 ),
-                _section(
-                  '屏幕方向',
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      for (final entry in const [
-                        (ReaderOrientation.system, '跟随系统'),
-                        (ReaderOrientation.portrait, '竖屏'),
-                        (ReaderOrientation.landscape, '横屏'),
-                      ])
-                        ChoiceChip(
-                          label: Text(entry.$2),
-                          selected: value.orientation == entry.$1,
-                          onSelected: (_) =>
-                              _change(value.copyWith(orientation: entry.$1)),
-                        ),
-                    ],
+                if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows)
+                  _section(
+                    '屏幕方向',
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        for (final entry in const [
+                          (ReaderOrientation.system, '跟随系统'),
+                          (ReaderOrientation.portrait, '竖屏'),
+                          (ReaderOrientation.landscape, '横屏'),
+                        ])
+                          ChoiceChip(
+                            label: Text(entry.$2),
+                            selected: value.orientation == entry.$1,
+                            onSelected: (_) =>
+                                _change(value.copyWith(orientation: entry.$1)),
+                          ),
+                      ],
+                    ),
                   ),
-                ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('音量键翻页'),

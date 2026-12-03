@@ -1,5 +1,11 @@
 # Triomi 当前状态
 
+## iOS 主线同步：0.18.11 / 构建 216
+
+同步 `fc16c00..44dab34`：自动条漫、漫画目录定位、小说按书名或作者跨源搜索、从历史直达已缓存目录中的分集与章节、批量重试失败和等待重试的下载。播放器增加弹幕密度和本集匹配入口；iOS 保留原生播放、系统安全区、画中画、下载前后台边界和 IPA 交接。Windows 键鼠与窗口操作仅在对应平台启用。
+
+Mac 静态分析无问题，287 项定向回归通过。USB iPhone（iOS 15.8.3）独立验收 456 项通过、零失败，覆盖历史章节定位和回退、原生播放与本集弹幕匹配、阅读手势及 IPA 身份校验。正式 IPA 在本地完成编译与包内身份核验，未覆盖手机上的正式 Triomi。
+
 ## iOS 主线同步：0.18.7 / 构建 212
 
 同步 `542914f..fc16c00`：按日期查看新漫画章节、按来源重试，精简播放器入口，统一在线弹幕匹配并支持从 iOS「文件」选择本集 XML。保留 AVPlayer、自动与手动画中画、后台音频和 IPA 交接。iOS 插件可检查同源的兼容 JS/API 规则更新，经确认后保留来源身份与启用状态，不执行 APK。
@@ -190,6 +196,36 @@ Windows真实程序已通过新增2项文件SQLite/生产路由阅读验收：�
 195/f00fcf7的42467785685已证实两个arm64预取/设备编译通过，模拟器是universal构建还需要x64库，同一504错误页阻塞。196补齐实际需要的x64 simulator资产，官方API实取并精确匹配包内`c41f725b...`，三个库全部验证通过；不移除x64架构或绕过校验。早期原生host失败后的所有模拟器/解码器setup也统一success门槛，诊断仍always上传。
 
 196/648e405的42468991179已通过所有原生准备/设备打包/桥/JSC/综合验收，官方API预取三个架构闭合下载故障。主巡检仍在恢复输入断言失败，但新严格输出已证明第二个EditableText是来源网址SelectableText内部的readOnly控件，不是先前判断的新旧路由；该判断纠正。197限定为TextFormField内部编辑控件。补本地夹具baseUrl使同一SelectableText真实出现，先红精确复现Too many elements、改定位后4项生产UI回归全通过且analyze零问题；生产页面/数据/网络不改。保留87图和严格唯一断言，不用first绕过。
+
+## 0.18.11：漫画条漫、续看与下载重试（构建 216，已发布并完成公开核验）
+
+自动识别的条漫按长条显示，Windows 支持滚轮滚动。桌面漫画与小说阅读器支持全屏，小说宽窗口正文居中，启动窗口不越出显示器工作区。小说跨源结果共用一个滚动列表，详情可按书名或作者重搜。
+
+历史记录可直达有缓存目录的分集与章节；无匹配目录时仍打开详情。下载页可批量重试失败、重试耗尽或等待重试的任务，主动暂停的任务不受影响。
+
+Windows 原生播放器与小说实窗验收已通过，核对了小说正文居中及全屏退出。Android API 35 模拟器已实测历史直接续播和小说作者跨源搜索入口。
+
+`0.18.10` 标签因旧的 HTTP 429 重试耗尽断言未通过 CI，未发布安装包。`0.18.11` 校正该回归，48 项下载相关测试通过，Android 与 Windows Release 构建通过；Android 最终验收包完成保数据覆盖安装、哈希核对和历史续播实测。
+
+[标签 CI](https://github.com/HyperionHXH/triomi/actions/runs/47044495712) 四项通过，[发布流水线](https://github.com/HyperionHXH/triomi/actions/runs/47045961797) 三项通过，发布提交为 [`0d55c622d4`](https://github.com/HyperionHXH/triomi/commit/0d55c622d4ac78a1badecc73ef627dd8677b3161)。[0.18.11](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.11) 的五个公开文件均已回下载；大小和 SHA-256 与 GitHub 一致，四个载荷匹配 `SHA256SUMS.txt`。Android APK 通过版本码 216、生产证书、v2 签名和 Mihon ABI 128 项验证；Windows ZIP 的 466 个文件逐项匹配更新清单，MSI 核验字节、未安装。iOS 未更新。
+
+## 0.18.9：恢复 Android 横屏控制栏（构建 214，已发布并完成公开核验）
+
+取消上一版新增的横屏挖孔与手势边距，恢复原有控制栏布局和底部安全区。视频比例和画中画不变；弹幕密度与来源匹配、漫画目录定位、Windows 键鼠操作均保留。
+
+定向静态分析无问题，播放器相关回归 45 项、Windows 原生播放器集成测试及 Release 构建均通过。Android API35 保数据覆盖验收包，核对了设备 APK 的 SHA-256；实播确认横屏控件恢复宽度，且能正常退出全屏。
+
+[标签 CI](https://github.com/HyperionHXH/triomi/actions/runs/46919631335) 四项通过，[发布流水线](https://github.com/HyperionHXH/triomi/actions/runs/46921767484) 三项通过，发布提交为 [`5d96f209d3`](https://github.com/HyperionHXH/triomi/commit/5d96f209d35af194bb5df35baa3766d357e76de7)。[0.18.9](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.9) 五个公开文件的大小与 SHA-256 均与 GitHub 一致，四个载荷也匹配 `SHA256SUMS.txt`。正式 APK 通过包名、版本码 214、生产证书、v2 签名及 Mihon ABI 128 项核验；Windows ZIP 的 466 个文件与更新清单匹配，MSI 完成字节核验、未安装。iOS 未更新。
+
+## 0.18.8：横屏控制与阅读操作（构建 213，已发布并完成公开核验）
+
+Android 横屏全屏时，视频保持铺满，顶栏和底栏按系统报告的挖孔与手势边距内移。Windows 播放器支持 `Esc` 逐级关闭浮层或退出全屏、`F` 全屏、`M` 静音、视频区域滚轮调音量。Windows 小说支持滚轮翻页和键盘按屏滚动，漫画目录打开定位当前章，筛选固定在顶部。
+
+进度条显示已加载弹幕的密度，不额外联网。全局弹幕来源匹配优先列出最近播放集，匹配页只保留来源与分集操作；播放器快捷面板可直达本集匹配，三点菜单不重复提供入口。
+
+定向静态分析无问题，103 项回归及 Windows 原生播放器集成测试通过。Windows Release 构建为 `0.18.8+213`。Android API35 覆盖安装本地验收包，已核对设备 APK 哈希和实播进度；手势导航与模拟角挖孔下，横屏播放按钮均在安全边缘内。挖孔设置已恢复，未覆盖物理设备矩阵。
+
+[标签 CI](https://github.com/HyperionHXH/triomi/actions/runs/46908244480) 四项通过，[正式发布流水线](https://github.com/HyperionHXH/triomi/actions/runs/46910823767) 的 Android、Windows 和发布任务均通过，发布提交为 [`2a419adecc`](https://github.com/HyperionHXH/triomi/commit/2a419adecc62569e9427e59df2ba38694b470df8)。[0.18.8](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.8) 五个公开文件回下载后，大小与 SHA-256 均与 GitHub 一致，四个载荷也与 `SHA256SUMS.txt` 一致。Android 正式 APK 的包名、版本码 213、生产证书、v2 签名及 Mihon ABI 128 项通过核验；Windows ZIP 的 466 个文件与更新清单逐项匹配，MSI 核对了文件字节、未安装。iOS 本次未更新。
 
 ## 0.18.7：播放控制与弹幕匹配（构建 212，已发布并完成公开核验）
 

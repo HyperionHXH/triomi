@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/db/database_provider.dart';
+import '../../../core/models/chapter.dart';
+import '../../../core/models/media_item.dart';
 import '../../../core/models/media_type.dart';
 import '../../../core/storage/preferences.dart';
 import 'library_category.dart';
@@ -104,9 +106,36 @@ class HistoryController extends AsyncNotifier<List<HistoryView>> {
 
   Future<void> clear() async {
     await ref.read(libraryRepositoryProvider).clearHistory();
+    ref.read(recentDanmakuEpisodeProvider.notifier).clear();
     await refresh();
   }
 }
+
+class RecentDanmakuEpisode {
+  const RecentDanmakuEpisode({
+    required this.item,
+    required this.chapter,
+    required this.chapters,
+  });
+
+  final MediaItem item;
+  final Chapter chapter;
+  final List<Chapter> chapters;
+}
+
+class RecentDanmakuEpisodeController extends Notifier<RecentDanmakuEpisode?> {
+  @override
+  RecentDanmakuEpisode? build() => null;
+
+  void record(RecentDanmakuEpisode episode) => state = episode;
+
+  void clear() => state = null;
+}
+
+final recentDanmakuEpisodeProvider =
+    NotifierProvider<RecentDanmakuEpisodeController, RecentDanmakuEpisode?>(
+      RecentDanmakuEpisodeController.new,
+    );
 
 final historyProvider =
     AsyncNotifierProvider<HistoryController, List<HistoryView>>(

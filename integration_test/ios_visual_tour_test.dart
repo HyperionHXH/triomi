@@ -1430,7 +1430,39 @@ void main() {
         AppRoutes.player,
         '生产播放器弹幕显示设置实际关闭顶部类型，即时生效',
       );
-      Navigator.of(tester.element(find.byType(DanmakuSettingsPanel))).pop();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(SegmentedButton<int>),
+          matching: find.text('播放'),
+        ),
+      );
+      await pumpFor();
+      await tapText('时间校准');
+      final calibrationPanel = find.byType(DanmakuSourcesPanel);
+      final calibration = tester.widget<DanmakuSourcesPanel>(calibrationPanel);
+      for (final (kind, label) in const [
+        (DanmakuProviderKind.bilibili, 'B站'),
+        (DanmakuProviderKind.animeko, 'Animeko'),
+        (DanmakuProviderKind.gamer, 'Gamer 动画疯'),
+      ]) {
+        await tester.tap(find.widgetWithText(ListTile, label));
+        await pumpFor();
+        await tester.enterText(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.byType(TextFormField),
+          ),
+          '1.5',
+        );
+        await tapText('保存');
+        expect(calibration.session.source(kind).offsetSeconds, 1.5);
+      }
+      await screenshot(
+        '06_danmaku_offsets.png',
+        AppRoutes.player,
+        '播放器时间校准为本集分别保存三个弹幕池的偏移。',
+      );
+      Navigator.of(tester.element(calibrationPanel)).pop();
       await pumpFor();
       await showPlayerControls();
       await tester.tap(find.byTooltip('播放'));
@@ -1527,26 +1559,9 @@ void main() {
               session.source(kind).selected?.number == 2,
           '${kind.name} manual episode correction must be applied',
         );
-        final offset = find.descendant(of: card, matching: find.text('调整偏移'));
-        await tester.ensureVisible(offset);
-        await tester.tap(offset);
-        await pumpFor();
-        await tester.enterText(
-          find.descendant(
-            of: find.byType(AlertDialog),
-            matching: find.byType(TextFormField),
-          ),
-          '1.5',
-        );
-        await tapText('保存');
-        expect(session.source(kind).offsetSeconds, 1.5);
         expect(DanmakuProviderKind.values.every(session.includes), isTrue);
+        expect(session.source(kind).offsetSeconds, 1.5);
       }
-      await screenshot(
-        '06_danmaku_offsets.png',
-        AppRoutes.danmakuSettings,
-        '生产独立池按本集保存偏移；Gamer 分集纠正与偏移可见',
-      );
       Navigator.of(tester.element(sourcePanel)).pop();
       await pumpFor();
 

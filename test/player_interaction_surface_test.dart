@@ -32,6 +32,7 @@ class _PlayerHarnessState extends State<_PlayerHarness> {
   final holds = <bool>[];
   int saves = 0;
   int toggles = 0;
+  int fullscreenToggles = 0;
   int controlActivations = 0;
   final sliderFocus = FocusNode();
   final buttonFocus = FocusNode();
@@ -68,6 +69,7 @@ class _PlayerHarnessState extends State<_PlayerHarness> {
             seekHudTop: widget.topToolbar ? 58 : 25,
             onTap: () {},
             onTogglePlay: () => toggles++,
+            onToggleFullscreen: () => fullscreenToggles++,
             onPlay: mediaActionsEnabled ? () => mediaActions.add('play') : null,
             onPause: mediaActionsEnabled
                 ? () => mediaActions.add('pause')
@@ -843,4 +845,108 @@ void main() {
     await pointer.up();
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+    'Windows F/M and unobstructed wheel adjust fullscreen/mute/volume while ignoring editing, overlays and controls',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final key = GlobalKey<_PlayerHarnessState>();
+      await tester.pumpWidget(_PlayerHarness(key: key));
+      await tester.pump();
+      final state = key.currentState!;
+      final area = tester.getRect(
+        find.byKey(const ValueKey('player-blank-input')),
+      );
+
+      // F toggles fullscreen once per press (not on repeat) and respects text/overlays.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyF);
+      await tester.pump();
+      expect(state.fullscreenToggles, 1);
+
+      // M mutes from 0.5 -> 0.0 and restores 0.5, showing HUD.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyM);
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.keyM);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyM);
+      await tester.pump();
+      expect(state.volume, 0.0);
+      expect(state.saves, 1);
+      expect(find.text('音量 0%'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyM);
+      await tester.pump();
+      expect(state.volume, closeTo(0.5, 0.001));
+      expect(state.saves, 2);
+      expect(find.text('音量 50%'), findsOneWidget);
+
+      // Unobstructed surface wheel changes volume; obstructed control does not.
+      await tester.sendEventToBinding(
+        PointerScrollEvent(
+          position: area.center,
+          scrollDelta: const Offset(0, -120),
+        ),
+      );
+      await tester.pump();
+      expect(state.volume, closeTo(0.55, 0.001));
+      expect(find.text('音量 55%'), findsOneWidget);
+      await tester.sendEventToBinding(
+        PointerScrollEvent(
+          position: tester.getCenter(find.text('Control')),
+          scrollDelta: const Offset(0, 120),
+        ),
+      );
+      await tester.pump();
+      expect(state.volume, closeTo(0.55, 0.001));
+
+      // Text input and modal overlays keep F/M/wheel untouched.
+      state.textFocus.requestFocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyM);
+      expect(state.fullscreenToggles, 1);
+      expect(state.volume, closeTo(0.55, 0.001));
+
+      state.buttonFocus.requestFocus();
+      await tester.pump();
+      final context = tester.element(find.byType(PlayerInteractionSurface));
+      unawaited(
+        showDialog<void>(
+          context: context,
+          builder: (_) => const AlertDialog(content: Text('Overlay')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyM);
+      await tester.sendEventToBinding(
+        PointerScrollEvent(
+          position: area.center,
+          scrollDelta: const Offset(0, -120),
+        ),
+      );
+      expect(state.fullscreenToggles, 1);
+      expect(state.volume, closeTo(0.55, 0.001));
+      Navigator.of(context, rootNavigator: true).pop();
+      await tester.pumpAndSettle();
+
+      // Android ignores Windows F/M/wheel.
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      state.buttonFocus.requestFocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyM);
+      await tester.sendEventToBinding(
+        PointerScrollEvent(
+          position: area.center,
+          scrollDelta: const Offset(0, -120),
+        ),
+      );
+      expect(state.fullscreenToggles, 1);
+      expect(state.volume, closeTo(0.55, 0.001));
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpWidget(const SizedBox());
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
 }

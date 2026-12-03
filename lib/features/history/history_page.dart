@@ -9,6 +9,10 @@ import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/page_scaffold.dart';
 import '../discover/widgets/media_item_card.dart';
 import '../library/data/library_providers.dart';
+import '../library/data/library_repository.dart';
+import '../novel/reader/novel_reader_page.dart';
+import '../player/player_page.dart';
+import '../reader/manga_reader_page.dart';
 
 /// 阅读历史。
 ///
@@ -82,14 +86,20 @@ class HistoryPage extends ConsumerWidget {
                       '第 ${entry.position.floor() + 1} 页',
                     if (item?.type == MediaType.novel) '已保存阅读位置',
                     if (item?.type == MediaType.anime)
-                      '已观看 ${entry.position.floor()} 秒',
+                      '已观看 ${_formatPosition(entry.position)}',
                     _formatTime(entry.visitedAt),
                   ].join('  ·  '),
                   softWrap: true,
                   style: Theme.of(context).textTheme.bodySmall
                       ?.copyWith(color: context.palette.mutedForeground),
                 ),
-                trailing: const Icon(Icons.chevron_right, size: 20),
+                trailing: item == null
+                    ? null
+                    : IconButton(
+                        tooltip: item.type == MediaType.anime ? '继续观看' : '继续阅读',
+                        icon: const Icon(Icons.play_arrow_rounded),
+                        onPressed: () => _resume(context, ref, entry),
+                      ),
                 onTap: item == null
                     ? null
                     : () =>
@@ -100,6 +110,52 @@ class HistoryPage extends ConsumerWidget {
         },
       ),
     );
+  }
+
+  Future<void> _resume(
+    BuildContext context,
+    WidgetRef ref,
+    HistoryView entry,
+  ) async {
+    final item = entry.item!;
+    final route = ModalRoute.of(context);
+    final library = ref.read(libraryRepositoryProvider);
+    final chapters = await library.loadChapters(entry.sourceId, entry.remoteId);
+    if (!context.mounted || route?.isCurrent == false) return;
+    final index = chapters.indexWhere(
+      (chapter) =>
+          chapter.sourceId == entry.sourceId &&
+          chapter.remoteId == entry.chapterRemoteId &&
+          (!chapter.locked || item.type == MediaType.novel),
+    );
+    if (index < 0) {
+      await context.push<void>(AppRoutes.detailFor(item), extra: item);
+      return;
+    }
+    final (destination, args) = switch (item.type) {
+      MediaType.manga => (
+        AppRoutes.reader,
+        MangaReaderArgs(item: item, chapters: chapters, initialIndex: index),
+      ),
+      MediaType.anime => (
+        AppRoutes.player,
+        PlayerArgs(item: item, chapters: chapters, initialIndex: index),
+      ),
+      MediaType.novel => (
+        AppRoutes.novelReader,
+        NovelReaderArgs(item: item, chapters: chapters, initialIndex: index),
+      ),
+    };
+    await context.push<void>(destination, extra: args);
+  }
+
+  static String _formatPosition(double seconds) {
+    final total = seconds.floor();
+    final duration = Duration(seconds: total);
+    String pair(int value) => value.toString().padLeft(2, '0');
+    final clock =
+        '${pair(duration.inMinutes.remainder(60))}:${pair(duration.inSeconds.remainder(60))}';
+    return duration.inHours == 0 ? clock : '${duration.inHours}:$clock';
   }
 
   Future<void> _confirmClear(BuildContext context, WidgetRef ref) async {

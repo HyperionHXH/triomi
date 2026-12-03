@@ -380,10 +380,6 @@ class _DanmakuSourcesPanelState extends State<DanmakuSourcesPanel> {
                   label: const Text('重试'),
                 ),
                 TextButton(
-                  onPressed: () => _offset(kind),
-                  child: const Text('调整偏移'),
-                ),
-                TextButton(
                   onPressed: () => _guard(() => session.resetMatch(kind)),
                   child: const Text('恢复自动匹配'),
                 ),

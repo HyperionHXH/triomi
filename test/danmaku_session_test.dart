@@ -754,17 +754,20 @@ void main() {
     );
     session.setEnabled(true);
     await tester.pumpWidget(
-      MediaQuery(
-        data: const MediaQueryData(viewInsets: EdgeInsets.only(bottom: -300)),
-        child: MaterialApp(
-          home: Scaffold(body: DanmakuSourcesPanel(session: session)),
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            viewInsets: const EdgeInsets.only(bottom: -300),
+          ),
+          child: child!,
+        ),
+        home: Material(
+          child: DanmakuSourcesPanel(session: session, calibrationOnly: true),
         ),
       ),
     );
     await tester.pumpAndSettle();
-    final offsetButton = find.widgetWithText(TextButton, '调整偏移').first;
-    final onOpen = tester.widget<TextButton>(offsetButton).onPressed!;
-    onOpen();
+    await tester.tap(find.widgetWithText(ListTile, 'B站'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     await tester.enterText(find.byType(TextFormField), '1.5');
@@ -844,6 +847,7 @@ void main() {
         ),
       );
       expect(find.text('发送弹幕'), findsNothing);
+      expect(find.text('调整偏移'), findsNothing);
       await tester.ensureVisible(
         find.byKey(const ValueKey('danmaku-bilibili-url')),
       );

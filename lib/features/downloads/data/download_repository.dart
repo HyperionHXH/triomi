@@ -12,6 +12,8 @@ import '../../../core/storage/storage_paths.dart';
 import '../../library/data/library_repository.dart';
 import 'image_download_checkpoint.dart';
 
+const _legacyRetryExhausted = '自动重试已达上限，请检查网络后手动继续：';
+
 /// 下载任务状态。
 enum DownloadStatus {
   queued('queued', '等待中'),
@@ -49,6 +51,13 @@ class DownloadEntry {
   final MediaType? type;
 
   DownloadStatus get status => DownloadStatus.parse(row.status);
+
+  bool get canRetry =>
+      row.sourceId != 'local-comic' &&
+      (status == DownloadStatus.failed ||
+          status == DownloadStatus.queued && row.retryAt != null ||
+          status == DownloadStatus.paused &&
+              row.errorMessage?.startsWith(_legacyRetryExhausted) == true);
 }
 
 /// 一本作品的下载汇总。
@@ -168,6 +177,45 @@ class DownloadRepository {
         );
   }
 
+  Future<int> requeueFailures({MediaType? type, (String, String)? work}) {
+    final downloads = _db.downloads;
+    final items = _db.mediaItems;
+    return (_db.update(downloads)..where((row) {
+          final eligible =
+              row.status.equals('failed') |
+              (row.status.equals('queued') & row.retryAt.isNotNull()) |
+              (row.status.equals('paused') &
+                  row.errorMessage.like('$_legacyRetryExhausted%'));
+          return eligible &
+              row.sourceId.equals('local-comic').not() &
+              (work == null
+                  ? const Constant(true)
+                  : row.sourceId.equals(work.$1) &
+                        row.remoteId.equals(work.$2)) &
+              (type == null
+                  ? const Constant(true)
+                  : existsQuery(
+                      _db.selectOnly(items)
+                        ..addColumns([items.sourceId])
+                        ..where(
+                          items.sourceId.equalsExp(row.sourceId) &
+                              items.remoteId.equalsExp(row.remoteId) &
+                              items.type.equalsValue(type),
+                        ),
+                    ));
+        }))
+        .write(
+          const DownloadsCompanion(
+            status: Value('queued'),
+            retryAt: Value(null),
+            retryCount: Value(0),
+            errorMessage: Value(null),
+            finishedAt: Value(null),
+            speedBytesPerSecond: Value(0),
+          ),
+        );
+  }
+
   Future<void> markRunning(int id) => _update(
     id,
     const DownloadsCompanion(
@@ -269,6 +317,17 @@ class DownloadRepository {
     DownloadsCompanion(
       status: const Value('failed'),
       errorMessage: Value(message),
+      speedBytesPerSecond: const Value(0),
+      retryAt: const Value(null),
+      finishedAt: Value(DateTime.now()),
+    ),
+  );
+
+  Future<void> markRetryExhausted(int id, String error) => _updateRunning(
+    id,
+    DownloadsCompanion(
+      status: const Value('failed'),
+      errorMessage: Value('自动重试已达上限：$error'),
       speedBytesPerSecond: const Value(0),
       retryAt: const Value(null),
       finishedAt: Value(DateTime.now()),

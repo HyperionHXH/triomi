@@ -379,9 +379,23 @@ void main() {
         await tester.ensureVisible(find.text('时间校准'));
         await tester.pump();
         expect(find.text('本地弹幕'), findsOneWidget);
-        expect(find.text('弹幕切换'), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byType(TabBarView),
+            matching: find.text('弹幕切换'),
+          ),
+          findsNothing,
+        );
         await captureIosDeviceEvidence('avplayer-ios-212-danmaku');
-        await tester.tap(find.byType(CloseButton));
+        final sourceMatch = find.text('来源匹配');
+        await tester.ensureVisible(sourceMatch);
+        await tester.pump();
+        await tester.tap(sourceMatch);
+        await until(
+          () => find.text('B站官方链接纠正').evaluate().isNotEmpty,
+          'Quick settings source-match must open the live sources panel',
+        );
+        await tester.binding.handlePopRoute();
         await tester.pump(const Duration(milliseconds: 350));
         if (Platform.isIOS) expect(find.byType(UiKitView), findsOneWidget);
         expect(tester.takeException(), isNull);

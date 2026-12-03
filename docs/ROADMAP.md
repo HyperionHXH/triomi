@@ -1,5 +1,10 @@
 # Triomi 主线执行清单
 
+## iOS 0.18.11 / 构建 216
+
+- [x] Mac 静态分析、287 项定向回归及 456 项 USB iPhone 验收通过；本地正式 IPA 身份核验通过。
+- [ ] 通过验收后独立发布 IPA，并回下载校验四项公开资产。
+
 ## iOS 0.18.7 / 构建 212
 
 - [x] Mac 定向回归 344 项、独立 USB iPhone 验收 452 项通过，覆盖漫画更新、兼容插件更新和播放／弹幕改动。
@@ -143,6 +148,18 @@
 - [x] 安装器/导入/加载/JS初始化能力检查，缺失依赖不落库；目录显示支持/缺失并阻止未知网关安装。
 - [x] 全量本地回归、原平台构建、应用与匹配规则提交推送。
 - [x] 确切提交macOS编译/原生桥/实际iOS契约/截图录屏验收，下载相同提交IPA并记录证据（2a25ab0/41761181957，Actions未签名IPA；不新发Release）。
+
+## 当前增量：0.18.11 条漫、续看与下载重试
+
+修正自动条漫与桌面阅读；减少小说跨源搜索、历史续看和批量重试所需操作。[0.18.11 已发布](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.11)，Android 与 Windows 正式包均已回下载核验。验收见 [CURRENT_STATUS](CURRENT_STATUS.md)。
+
+## 当前增量：0.18.9 恢复 Android 横屏控制栏
+
+仅撤回 0.18.8 新增的横屏控件内移，保留其他改进。[0.18.9 已发布](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.9)，Android 与 Windows 正式包均已回下载核验。验收见 [CURRENT_STATUS](CURRENT_STATUS.md)。
+
+## 当前增量：0.18.8 横屏控制与阅读操作
+
+Android 横屏按钮避开挖孔与手势区；Windows 补齐播放与小说键鼠操作；漫画目录定位当前章。进度条增加弹幕密度，来源匹配页只保留来源操作。[0.18.8 已发布](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.8)，Android 与 Windows 正式包均已回下载核验。验收见 [CURRENT_STATUS](CURRENT_STATUS.md)。
 
 ## 当前增量：0.18.7 播放控制与弹幕匹配
 

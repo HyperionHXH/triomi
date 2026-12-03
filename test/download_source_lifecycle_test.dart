@@ -832,58 +832,64 @@ void main() {
     },
   );
 
-  test('scheduled Retry-After does not hot-loop or block other jobs and exhaustion pauses', () async {
-    final source = TransientQueueSource();
-    await setup([source.entry()]);
-    await enqueue(source.id, ['retry', 'other']);
-    final rows = await repository.listForItem(source.id, 'book');
-    final retry = rows.firstWhere((row) => row.chapterRemoteId == 'retry');
-    final other = rows.firstWhere((row) => row.chapterRemoteId == 'other');
-    final controller = container.read(downloadsProvider.notifier);
-    Future<DownloadRow> waitStatus(int id, String status) async {
-      for (var count = 0; count < 200; count++) {
-        final row = (await repository.rowById(id))!;
-        if (row.status == status) return row;
-        await Future<void>.delayed(const Duration(milliseconds: 5));
+  test(
+    'Retry-After does not block other jobs and exhaustion remains retryable',
+    () async {
+      final source = TransientQueueSource();
+      await setup([source.entry()]);
+      await enqueue(source.id, ['retry', 'other']);
+      final rows = await repository.listForItem(source.id, 'book');
+      final retry = rows.firstWhere((row) => row.chapterRemoteId == 'retry');
+      final other = rows.firstWhere((row) => row.chapterRemoteId == 'other');
+      final controller = container.read(downloadsProvider.notifier);
+      Future<DownloadRow> waitStatus(int id, String status) async {
+        for (var count = 0; count < 200; count++) {
+          final row = (await repository.rowById(id))!;
+          if (row.status == status) return row;
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        fail('row did not reach $status');
       }
-      fail('row did not reach $status');
-    }
 
-    await controller.resume();
-    await waitStatus(other.id, 'done');
-    final waiting = await waitStatus(retry.id, 'queued');
-    expect(waiting.retryCount, 1);
-    expect(waiting.retryAt!.isAfter(DateTime.now()), isTrue);
-    await Future<void>.delayed(const Duration(milliseconds: 30));
-    expect(source.requested, ['retry', 'other']);
-    for (var attempt = 1; attempt <= 3; attempt++) {
-      await (db.update(
-        db.downloads,
-      )..where((row) => row.id.equals(retry.id))).write(
-        DownloadsCompanion(
-          retryAt: Value(DateTime.now().subtract(const Duration(seconds: 1))),
-        ),
-      );
       await controller.resume();
-      await waitUntil(() => source.requested.length >= attempt + 2);
-      final after = await waitStatus(
-        retry.id,
-        attempt == 3 ? 'paused' : 'queued',
+      await waitStatus(other.id, 'done');
+      final waiting = await waitStatus(retry.id, 'queued');
+      expect(waiting.retryCount, 1);
+      expect(waiting.retryAt!.isAfter(DateTime.now()), isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(source.requested, ['retry', 'other']);
+      for (var attempt = 1; attempt <= 3; attempt++) {
+        await (db.update(
+          db.downloads,
+        )..where((row) => row.id.equals(retry.id))).write(
+          DownloadsCompanion(
+            retryAt: Value(DateTime.now().subtract(const Duration(seconds: 1))),
+          ),
+        );
+        await controller.resume();
+        await waitUntil(() => source.requested.length >= attempt + 2);
+        final after = await waitStatus(
+          retry.id,
+          attempt == 3 ? 'failed' : 'queued',
+        );
+        expect(after.retryCount, attempt == 3 ? 3 : attempt + 1);
+      }
+      expect(
+        (await repository.rowById(retry.id))!.errorMessage,
+        contains('上限'),
       );
-      expect(after.retryCount, attempt == 3 ? 3 : attempt + 1);
-    }
-    expect((await repository.rowById(retry.id))!.errorMessage, contains('上限'));
-    await controller.resumeEntry(retry.id);
-    await waitUntil(() => source.requested.length == 6);
-    final manuallyRetried = await waitStatus(retry.id, 'queued');
-    expect(
-      manuallyRetried.retryCount,
-      1,
-      reason: 'explicit manual retry resets the bounded attempt budget',
-    );
-    await controller.pauseEntry(retry.id);
-    expect((await repository.rowById(retry.id))!.status, 'paused');
-  });
+      await controller.retryFailed();
+      await waitUntil(() => source.requested.length == 6);
+      final manuallyRetried = await waitStatus(retry.id, 'queued');
+      expect(
+        manuallyRetried.retryCount,
+        1,
+        reason: 'explicit manual retry resets the bounded attempt budget',
+      );
+      await controller.pauseEntry(retry.id);
+      expect((await repository.rowById(retry.id))!.status, 'paused');
+    },
+  );
 
   test('individual cancel invalidates a captured queued snapshot before deleting its index', () async {
     final source = QueueSource('race');
@@ -987,6 +993,49 @@ void main() {
     },
   );
 
+  test('retry failures clears backoff and legacy exhaustion without waking manual pauses or other works', () async {
+    final chosen = QueueSource('chosen');
+    final other = QueueSource('other');
+    await setup([chosen.entry(), other.entry()]);
+    await enqueue(chosen.id, ['failed', 'legacy', 'waiting', 'manual']);
+    await enqueue(other.id, ['other']);
+    final rows = {
+      for (final row in await repository.listForItem(chosen.id, 'book'))
+        row.chapterRemoteId: row.id,
+    };
+    final otherRow = (await repository.listForItem(other.id, 'book')).single;
+    await repository.markFailed(otherRow.id, '503');
+    await repository.markFailed(rows['failed']!, '503');
+    await repository.markPaused(
+      rows['legacy']!,
+      message: '自动重试已达上限，请检查网络后手动继续：503',
+    );
+    for (final id in ['waiting', 'manual']) {
+      await repository.markRunning(rows[id]!);
+      await repository.scheduleRetry(
+        rows[id]!,
+        count: 3,
+        at: DateTime(2099),
+        message: '503',
+      );
+    }
+    await repository.markPaused(rows['manual']!);
+
+    final controller = container.read(downloadsProvider.notifier);
+    await controller.retryFailed(work: (chosen.id, 'book'));
+    await waitIdle();
+    expect(chosen.requested, ['failed', 'legacy', 'waiting']);
+    expect(other.requested, isEmpty);
+    final paused = (await repository.rowById(rows['manual']!))!;
+    expect(paused.status, 'paused');
+    expect(paused.retryCount, 3);
+
+    await controller.retryFailed(type: MediaType.novel);
+    await waitIdle();
+    expect(other.requested, ['other']);
+    expect(chosen.requested, hasLength(3));
+  });
+
   for (final action in ['entry', 'failed', 'paused', 'enqueue']) {
     test(
       '$action ready mutation invalidates retryAt captured before a gated Wi-Fi probe',
@@ -1054,7 +1103,9 @@ void main() {
               );
           }
           gate.complete(true);
-          final expected = action == 'entry' ? 'delayed' : 'fresh';
+          final expected = action == 'entry' || action == 'failed'
+              ? 'delayed'
+              : 'fresh';
           await waitUntil(() => source.requested.contains(expected));
           final completed = (await repository.listForItem(
             source.id,
@@ -1067,9 +1118,12 @@ void main() {
             ));
           }).timeout(const Duration(seconds: 10));
           expect((await repository.rowById(completed.id))!.status, 'done');
-          expect(source.requested, [
-            expected,
-          ], reason: 'manual wake must not retain the old one-hour timer');
+          if (action == 'failed') {
+            await waitUntil(() => source.requested.length == 2);
+            expect(source.requested, ['delayed', 'fresh']);
+          } else {
+            expect(source.requested, [expected]);
+          }
         } finally {
           if (!gate.isCompleted) gate.complete(true);
           await controller.pauseAll();

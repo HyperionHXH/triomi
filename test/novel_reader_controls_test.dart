@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -99,6 +101,7 @@ void main() {
     bool failFirstChapter = false,
     bool singleParagraph = false,
     String? fontFamily,
+    Future<Object?> Function(MethodCall)? onPlatformCall,
   }) async {
     _Content.failFirstChapter = failFirstChapter;
     _Content.requests = 0;
@@ -112,7 +115,10 @@ void main() {
     const paths = MethodChannel('plugins.flutter.io/path_provider');
     const platform = MethodChannel('triomi/platform');
     messenger.setMockMethodCallHandler(paths, (_) async => docs.path);
-    messenger.setMockMethodCallHandler(platform, (_) async => null);
+    messenger.setMockMethodCallHandler(
+      platform,
+      onPlatformCall ?? (_) async => null,
+    );
     final container = ProviderContainer(
       overrides: [
         databaseProvider.overrideWithValue(db),
@@ -577,6 +583,403 @@ void main() {
       await settle(tester);
       expect(NovelReaderSettings.load(preferences).fontSize, 24);
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Windows paged and card wheel turns one page per inertial burst without stealing overlays',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      await open(tester);
+      for (final label in ['左右翻页', '卡片翻页']) {
+        if (label != '左右翻页') {
+          await controls(tester);
+          await mode(tester, label);
+          await controls(tester);
+        }
+        final before = indicator(tester);
+        final pageBefore = int.parse(before.split(' / ').first);
+        final center = tester.getCenter(find.byType(NovelReaderPage));
+        // Send an inertial wheel burst spanning past the 180ms page turn animation.
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            position: center,
+            scrollDelta: const Offset(0, 120),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            position: center,
+            scrollDelta: const Offset(0, 60),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 120));
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            position: center,
+            scrollDelta: const Offset(0, 20),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final afterBurst = int.parse(indicator(tester).split(' / ').first);
+        expect(
+          afterBurst,
+          pageBefore + 1,
+          reason: '$label wheel inertia must not skip multiple pages',
+        );
+
+        // After inertia settles (>240ms), another wheel tick turns one more page.
+        await tester.pump(const Duration(milliseconds: 260));
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            position: center,
+            scrollDelta: const Offset(0, 120),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(int.parse(indicator(tester).split(' / ').first), pageBefore + 2);
+
+        // While chrome overlay is open, wheel does not turn underlying pages.
+        await controls(tester);
+        await tester.pump(const Duration(milliseconds: 260));
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            position: center,
+            scrollDelta: const Offset(0, 120),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(int.parse(indicator(tester).split(' / ').first), pageBefore + 2);
+        await controls(tester);
+      }
+      expect(tester.takeException(), isNull);
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'Windows scroll mode uses PageDown/Space/PageUp per screen and Esc closes overlays before popping',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      await open(tester);
+      await controls(tester);
+      await mode(tester, '上下滚动');
+
+      double scrollProgress() =>
+          tester.widget<Slider>(find.byType(Slider)).value;
+
+      // Chrome is still visible right after closing settings; Esc closes chrome first.
+      expect(find.byTooltip('阅读菜单'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('阅读菜单'), findsNothing);
+      expect(find.byType(NovelReaderPage), findsOneWidget);
+
+      await controls(tester);
+      final start = scrollProgress();
+      await controls(tester);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+      await settle(tester);
+      await controls(tester);
+      final afterPageDown = scrollProgress();
+      expect(afterPageDown, greaterThan(start));
+      await controls(tester);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await settle(tester);
+      await controls(tester);
+      final afterSpace = scrollProgress();
+      expect(afterSpace, greaterThan(afterPageDown));
+      await controls(tester);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageUp);
+      await settle(tester);
+      await controls(tester);
+      final afterPageUp = scrollProgress();
+      expect(afterPageUp, lessThan(afterSpace));
+
+      // Open dialog overlay: Esc closes dialog first, then chrome, then pops reader.
+      await tester.tap(find.byTooltip('阅读菜单'));
+      await tester.pumpAndSettle();
+      expect(find.text('章节目录'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('章节目录'), findsNothing);
+      expect(find.byTooltip('阅读菜单'), findsOneWidget);
+      expect(find.byType(NovelReaderPage), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('阅读菜单'), findsNothing);
+      expect(find.byType(NovelReaderPage), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('Reader landing'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'Windows widescreen centers max-width body in paged, card, and scroll modes while keeping narrow Windows and Android unchanged',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      // 1. Wide Windows (1280x720): centered 760px single column in paged, card, scroll.
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      tester.view.physicalSize = const Size(1280, 720);
+      await open(tester);
+
+      final pagedRect = tester.getRect(
+        find.byKey(const ValueKey('novel-current-page')),
+      );
+      expect(pagedRect.width, closeTo(novelDesktopMaxContentWidth, 0.5));
+      expect(
+        pagedRect.left,
+        closeTo((1280 - novelDesktopMaxContentWidth) / 2, 0.5),
+      );
+      expect(
+        pagedRect.right,
+        closeTo(1280 - (1280 - novelDesktopMaxContentWidth) / 2, 0.5),
+      );
+
+      // Center tap toggles controls even on wide window; right tap turns page.
+      final readerRect = tester.getRect(find.byType(NovelReaderPage));
+      await tester.tapAt(readerRect.center);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('阅读菜单'), findsOneWidget);
+      await mode(tester, '卡片翻页');
+      await controls(tester);
+
+      final cardRect = tester.getRect(
+        find.byKey(const ValueKey('novel-current-page')),
+      );
+      expect(cardRect.width, closeTo(novelDesktopMaxContentWidth, 0.5));
+      expect(
+        cardRect.left,
+        closeTo((1280 - novelDesktopMaxContentWidth) / 2, 0.5),
+      );
+
+      await controls(tester);
+      await mode(tester, '上下滚动');
+      await controls(tester);
+      final scrollParagraph = find
+          .byWidgetPredicate(
+            (widget) =>
+                widget is Text && (widget.data ?? '').contains('Paragraph 0'),
+          )
+          .first;
+      final scrollRect = tester.getRect(scrollParagraph);
+      expect(scrollRect.width, closeTo(novelDesktopMaxContentWidth, 0.5));
+      expect(
+        scrollRect.left,
+        closeTo((1280 - novelDesktopMaxContentWidth) / 2, 0.5),
+      );
+
+      // 2. Narrow Windows (640x720): reverts to regular pageMargin (20px each side).
+      await controls(tester);
+      await mode(tester, '左右翻页');
+      await controls(tester);
+      tester.view.physicalSize = const Size(640, 720);
+      await tester.pumpAndSettle();
+      final narrowRect = tester.getRect(
+        find.byKey(const ValueKey('novel-current-page')),
+      );
+      expect(narrowRect.width, closeTo(600, 0.5));
+      expect(narrowRect.left, closeTo(20, 0.5));
+
+      // 3. Wide Android (1280x720): full width minus pageMargin, no desktop clamp.
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      tester.view.physicalSize = const Size(1280, 720);
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await open(tester);
+      final androidPaged = tester.getRect(
+        find.byKey(const ValueKey('novel-current-page')),
+      );
+      expect(androidPaged.width, closeTo(1240, 0.5));
+      expect(androidPaged.left, closeTo(20, 0.5));
+      await controls(tester);
+      await mode(tester, '上下滚动');
+      await controls(tester);
+      final androidScroll = tester.getRect(
+        find
+            .byWidgetPredicate(
+              (widget) =>
+                  widget is Text && (widget.data ?? '').contains('Paragraph 0'),
+            )
+            .first,
+      );
+      expect(androidScroll.width, closeTo(1240, 0.5));
+      expect(androidScroll.left, closeTo(20, 0.5));
+      expect(tester.takeException(), isNull);
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'Windows wide-to-narrow resize reflow restores committed character anchor in paged and scroll modes',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      await open(tester, singleParagraph: true);
+      for (var i = 0; i < 4; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pumpAndSettle();
+      }
+      Text firstText() => tester.widget<Text>(
+        find
+            .descendant(
+              of: find.byKey(const ValueKey('novel-current-page')),
+              matching: find.byType(Text),
+            )
+            .first,
+      );
+      String firstWord() =>
+          RegExp(r'word\d+').firstMatch(firstText().data!)!.group(0)!;
+      final committed = firstWord();
+      expect(committed, isNot('word0'));
+
+      // Start an uncommitted page turn animation, then resize from wide to narrow.
+      final reader = tester.getRect(find.byType(NovelReaderPage));
+      await tester.tapAt(Offset(reader.right - 20, reader.center.dy));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      tester.view.physicalSize = const Size(620, 720);
+      await tester.pumpAndSettle();
+      expect(firstText().data, contains(committed));
+
+      // Resize back to wide: committed anchor still preserved without refetching.
+      final afterNarrow = firstWord();
+      tester.view.physicalSize = const Size(1280, 720);
+      await tester.pumpAndSettle();
+      expect(firstText().data, contains(afterNarrow));
+      expect(_Content.requests, 1);
+
+      // Scroll mode resize preserves reading neighborhood.
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      await open(tester);
+      await controls(tester);
+      await mode(tester, '上下滚动');
+      tester.widget<Slider>(find.byType(Slider)).onChanged!(30);
+      await settle(tester);
+      expect(
+        tester.widget<Slider>(find.byType(Slider)).value,
+        closeTo(30, 0.5),
+      );
+      tester.view.physicalSize = const Size(620, 720);
+      await settle(tester);
+      expect(
+        tester.widget<Slider>(find.byType(Slider)).value,
+        closeTo(30, 1.0),
+      );
+      expect(tester.takeException(), isNull);
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'Windows novel reader toggles fullscreen with F, unwinds overlays before fullscreen on Esc, restores on back/dispose, and hides screen orientation',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final fullscreenCalls = <bool>[];
+      await open(
+        tester,
+        onPlatformCall: (call) async {
+          if (call.method == 'setWindowFullscreen') {
+            final enabled = (call.arguments as Map)['enabled'] as bool;
+            fullscreenCalls.add(enabled);
+            return enabled;
+          }
+          return null;
+        },
+      );
+
+      // Windows settings hides useless screen orientation.
+      await controls(tester);
+      await tester.tap(find.byTooltip('阅读菜单'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('阅读设置'));
+      await tester.pumpAndSettle();
+      expect(find.text('屏幕方向'), findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+
+      // F toggles fullscreen even while chrome is visible.
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.pump();
+      expect(fullscreenCalls, [true]);
+      expect(find.byTooltip('退出全屏'), findsOneWidget);
+
+      // Open dialog: Esc closes dialog -> closes chrome -> exits fullscreen -> pops.
+      await tester.tap(find.byTooltip('阅读菜单'));
+      await tester.pumpAndSettle();
+      expect(find.text('章节目录'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('章节目录'), findsNothing);
+      expect(find.byTooltip('阅读菜单'), findsOneWidget);
+      expect(fullscreenCalls, [true]);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('阅读菜单'), findsNothing);
+      expect(fullscreenCalls, [true]);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(fullscreenCalls, [true, false]);
+      expect(find.byType(NovelReaderPage), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('Reader landing'), findsOneWidget);
+
+      // Back button restores fullscreen before leaving.
+      tester.state<NavigatorState>(find.byType(Navigator)).pushNamed('/reader');
+      await settle(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.pump();
+      await controls(tester);
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(fullscreenCalls, [true, false, true, false]);
+      expect(find.text('Reader landing'), findsOneWidget);
+
+      // Direct disposal restores fullscreen.
+      tester.state<NavigatorState>(find.byType(Navigator)).pushNamed('/reader');
+      await settle(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.pump();
+      expect(fullscreenCalls, [true, false, true, false, true]);
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      expect(fullscreenCalls, [true, false, true, false, true, false]);
+
+      // Android retains screen orientation in novel settings.
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      await open(tester);
+      await controls(tester);
+      await tester.tap(find.byTooltip('阅读菜单'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('阅读设置'));
+      await tester.pumpAndSettle();
+      expect(find.text('屏幕方向'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      debugDefaultTargetPlatformOverride = null;
     },
   );
 }

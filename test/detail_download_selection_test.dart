@@ -32,6 +32,7 @@ import 'package:triomi/features/novel/data/lns/lns_hub_connection.dart';
 import 'package:triomi/features/novel/data/lns/lns_source.dart';
 import 'package:triomi/features/novel/reader/novel_reader_page.dart';
 import 'package:triomi/features/reader/manga_reader_page.dart';
+import 'package:triomi/features/search/search_page.dart';
 
 import 'fixtures/fake_http_client.dart';
 import 'fixtures/fake_preferences.dart';
@@ -517,6 +518,49 @@ void main() {
     if (failure != null) Error.throwWithStackTrace(failure!, trace!);
     return result;
   }
+
+  testWidgets(
+    'novel title and author launch novel-only cross-source searches',
+    (tester) async {
+      final site = _Site(MediaType.novel);
+      const item = MediaItem(
+        sourceId: 'site',
+        remoteId: 'book',
+        type: MediaType.novel,
+        title: 'Novel title',
+        author: 'Novel author',
+      );
+      final harness = await pumpDetail(
+        tester,
+        site,
+        item,
+        additionalSources: [
+          _MigrationDestination('other-novel', MediaType.novel),
+          _MigrationDestination('other-manga', MediaType.manga),
+        ],
+      );
+      for (final query in ['Novel title', 'Novel author']) {
+        await tester.tap(find.text(query).hitTestable().first);
+        await tester.pumpAndSettle();
+        final search = find.byType(SearchPage);
+        expect(
+          find.descendant(of: search, matching: find.text('other-novel')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: search, matching: find.text('other-manga')),
+          findsNothing,
+        );
+        final field = tester.widget<TextField>(
+          find.descendant(of: search, matching: find.byType(TextField)).first,
+        );
+        expect(field.controller!.text, query);
+        Navigator.of(tester.element(search)).pop();
+        await tester.pumpAndSettle();
+      }
+      await harness.close();
+    },
+  );
 
   for (final type in [MediaType.manga, MediaType.novel]) {
     testWidgets(

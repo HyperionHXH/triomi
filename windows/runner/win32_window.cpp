@@ -1,5 +1,6 @@
 #include "win32_window.h"
 
+#include <algorithm>
 #include <dwmapi.h>
 #include <flutter_windows.h>
 
@@ -120,24 +121,74 @@ Win32Window::~Win32Window() {
   Destroy();
 }
 
+// static
+RECT Win32Window::ComputeInitialWindowRect(const RECT& work_area,
+                                           const Point& origin,
+                                           const Size& size,
+                                           UINT dpi) {
+  const double scale_factor = (dpi > 0 ? dpi : 96U) / 96.0;
+  const LONG scaled_x = Scale(static_cast<int>(origin.x), scale_factor);
+  const LONG scaled_y = Scale(static_cast<int>(origin.y), scale_factor);
+  const LONG scaled_width = Scale(static_cast<int>(size.width), scale_factor);
+  const LONG scaled_height = Scale(static_cast<int>(size.height), scale_factor);
+
+  const LONG work_width = work_area.right - work_area.left;
+  const LONG work_height = work_area.bottom - work_area.top;
+  if (work_width <= 0 || work_height <= 0) {
+    return RECT{work_area.left + scaled_x, work_area.top + scaled_y,
+                work_area.left + scaled_x + scaled_width,
+                work_area.top + scaled_y + scaled_height};
+  }
+
+  const LONG width = (std::max)(1L, (std::min)(scaled_width, work_width));
+  const LONG height = (std::max)(1L, (std::min)(scaled_height, work_height));
+  const LONG max_left = work_area.right - width;
+  const LONG max_top = work_area.bottom - height;
+  const LONG left =
+      std::clamp(work_area.left + scaled_x, work_area.left, max_left);
+  const LONG top =
+      std::clamp(work_area.top + scaled_y, work_area.top, max_top);
+  return RECT{left, top, left + width, top + height};
+}
+
 bool Win32Window::Create(const std::wstring& title,
                          const Point& origin,
-                         const Size& size) {
+                         const Size& size,
+                         HMONITOR target_monitor) {
   Destroy();
 
   const wchar_t* window_class =
       WindowClassRegistrar::GetInstance()->GetWindowClass();
 
-  const POINT target_point = {static_cast<LONG>(origin.x),
-                              static_cast<LONG>(origin.y)};
-  HMONITOR monitor = MonitorFromPoint(target_point, MONITOR_DEFAULTTONEAREST);
+  HMONITOR monitor = target_monitor;
+  if (!monitor) {
+    const POINT target_point = {static_cast<LONG>(origin.x),
+                                static_cast<LONG>(origin.y)};
+    monitor = MonitorFromPoint(target_point, MONITOR_DEFAULTTONEAREST);
+  }
   UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
-  double scale_factor = dpi / 96.0;
+  if (dpi == 0) {
+    dpi = 96;
+  }
+
+  MONITORINFO monitor_info = {};
+  monitor_info.cbSize = sizeof(monitor_info);
+  RECT bounds = {};
+  if (GetMonitorInfo(monitor, &monitor_info)) {
+    bounds = ComputeInitialWindowRect(monitor_info.rcWork, origin, size, dpi);
+  } else {
+    const double scale_factor = dpi / 96.0;
+    const LONG left = Scale(static_cast<int>(origin.x), scale_factor);
+    const LONG top = Scale(static_cast<int>(origin.y), scale_factor);
+    bounds = RECT{left, top,
+                  left + Scale(static_cast<int>(size.width), scale_factor),
+                  top + Scale(static_cast<int>(size.height), scale_factor)};
+  }
 
   HWND window = CreateWindow(
       window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
-      Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
-      Scale(size.width, scale_factor), Scale(size.height, scale_factor),
+      bounds.left, bounds.top,
+      bounds.right - bounds.left, bounds.bottom - bounds.top,
       nullptr, nullptr, GetModuleHandle(nullptr), this);
 
   if (!window) {
