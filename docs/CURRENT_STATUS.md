@@ -1,12 +1,16 @@
 # Triomi 当前状态
 
-## 0.18.11：漫画条漫、续看与下载重试（构建 216）
+## 0.18.11：漫画条漫、续看与下载重试（构建 216，已发布并完成公开核验）
 
 自动识别的条漫按长条显示，Windows 支持滚轮滚动。桌面漫画与小说阅读器支持全屏，小说宽窗口正文居中，启动窗口不越出显示器工作区。小说跨源结果共用一个滚动列表，详情可按书名或作者重搜。
 
 历史记录可直达有缓存目录的分集与章节；无匹配目录时仍打开详情。下载页可批量重试失败、重试耗尽或等待重试的任务，主动暂停的任务不受影响。
 
 Windows 原生播放器与小说实窗验收已通过，核对了小说正文居中及全屏退出。Android API 35 模拟器已实测历史直接续播和小说作者跨源搜索入口。
+
+`0.18.10` 标签因旧的 HTTP 429 重试耗尽断言未通过 CI，未发布安装包。`0.18.11` 校正该回归，48 项下载相关测试通过，Android 与 Windows Release 构建通过；Android 最终验收包完成保数据覆盖安装、哈希核对和历史续播实测。
+
+[标签 CI](https://github.com/HyperionHXH/triomi/actions/runs/47044495712) 四项通过，[发布流水线](https://github.com/HyperionHXH/triomi/actions/runs/47045961797) 三项通过，发布提交为 [`0d55c622d4`](https://github.com/HyperionHXH/triomi/commit/0d55c622d4ac78a1badecc73ef627dd8677b3161)。[0.18.11](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.11) 的五个公开文件均已回下载；大小和 SHA-256 与 GitHub 一致，四个载荷匹配 `SHA256SUMS.txt`。Android APK 通过版本码 216、生产证书、v2 签名和 Mihon ABI 128 项验证；Windows ZIP 的 466 个文件逐项匹配更新清单，MSI 核验字节、未安装。iOS 未更新。
 
 ## 0.18.9：恢复 Android 横屏控制栏（构建 214，已发布并完成公开核验）
 
