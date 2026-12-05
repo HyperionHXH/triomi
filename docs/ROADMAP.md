@@ -2,7 +2,7 @@
 
 ## 当前增量：0.18.12 离线播放入口与漫画滑动
 
-区分动画下载的播放入口与漫画、小说的阅读入口；移除漫画竖向模式的点按翻页。验收见 [CURRENT_STATUS](CURRENT_STATUS.md)。
+区分动画下载的播放入口与漫画、小说的阅读入口；移除漫画竖向模式的点按翻页。[0.18.12 已发布](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.12)，Android 与 Windows 正式包均已回下载核验。验收见 [CURRENT_STATUS](CURRENT_STATUS.md)。
 
 ## 当前增量：0.18.11 条漫、续看与下载重试
 
