@@ -76,10 +76,12 @@ void main() {
       await prepare.close();
     }
 
-    // v14 only adds manga_chapter_states. Removing that table reconstructs
-    // the exact v13 table set, while all old content stays in the real file.
+    // Remove schema additions newer than v13 without disturbing saved content.
     final old = sqlite3.sqlite3.open(file.path);
     try {
+      old.execute('ALTER TABLE downloads DROP COLUMN preferred_height');
+      old.execute('ALTER TABLE downloads DROP COLUMN video_height');
+      old.execute('DROP TABLE manga_update_chapters');
       old.execute('DROP TABLE manga_chapter_states');
       old.execute('ALTER TABLE histories DROP COLUMN manga_part');
       old.execute('PRAGMA user_version = 13');
