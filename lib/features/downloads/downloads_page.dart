@@ -776,9 +776,13 @@ class _DownloadChapterTile extends StatelessWidget {
               ),
               if (entry.status == DownloadStatus.done && entry.type != null)
                 IconButton(
-                  tooltip: '打开章节',
+                  tooltip: entry.type == MediaType.anime ? '播放已下载视频' : '打开章节',
                   onPressed: onOpen,
-                  icon: const Icon(Icons.menu_book_outlined),
+                  icon: Icon(
+                    entry.type == MediaType.anime
+                        ? Icons.play_arrow_rounded
+                        : Icons.menu_book_outlined,
+                  ),
                 ),
               if (entry.type == MediaType.manga &&
                   entry.status != DownloadStatus.done &&
