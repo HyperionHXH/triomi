@@ -8,15 +8,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/db/database_provider.dart';
 import '../../core/models/media_type.dart';
 import '../../core/source/bangumi_route_policy.dart';
-import '../../core/source/copymanga/copymanga_js_source.dart';
 import '../../core/source/ehentai/ehentai_source.dart';
 import '../../core/source/http_client.dart';
-import '../../core/source/js/js_source.dart';
 import '../../core/source/kazumi_repository.dart';
 import '../../core/source/kazumi_source.dart';
-import '../../core/source/mangadex_preferences.dart';
 import '../../core/source/mihon_source.dart';
-import '../../core/source/picacomic/picacomic_js_source.dart';
 import '../../core/source/rule_schema.dart';
 import '../../core/source/source_api.dart';
 import '../../core/source/source_filters.dart';
@@ -30,12 +26,10 @@ import '../../core/widgets/page_scaffold.dart';
 import '../downloads/data/download_repository.dart';
 import '../manga/manga_extension_details_page.dart';
 import '../manga/manga_extensions_page.dart';
-import '../manga/windows_mihon_settings_page.dart';
+import '../manga/manga_source_actions.dart';
 import 'catalog_sheet.dart';
-import 'copymanga_settings_sheet.dart';
 import 'ehentai_settings_sheet.dart';
 import 'kazumi_repositories_sheet.dart';
-import 'picacomic_settings_sheet.dart';
 import 'source_filter_controls.dart';
 
 /// 来源与规则管理。
@@ -479,43 +473,10 @@ class _SourcesPageState extends ConsumerState<SourcesPage> {
                                 _ => null,
                               }
                             : null,
-                        onSettings: entry.source is MihonSource && entry.enabled
-                            ? () async {
-                                final source = entry.source as MihonSource;
-                                try {
-                                  final opened = await openMihonPreferences(
-                                    context,
-                                    source,
-                                  );
-                                  if (!opened && mounted) {
-                                    _toast('当前平台不支持 APK 来源设置');
-                                  }
-                                } catch (error) {
-                                  if (mounted) _toast('来源设置不可用：$error');
-                                }
-                              }
-                            : entry.enabled && entry.source is PicacomicJsSource
-                            ? () => showPicacomicSettingsSheet(
-                                context,
-                                entry.source as PicacomicJsSource,
+                        onSettings: entry.enabled && mangaSourceHasSettings(entry)
+                            ? () => performMangaSourceAction(
+                                context, entry, MangaSourceAction.settings,
                               )
-                            : entry.enabled && entry.source is CopyMangaJsSource
-                            ? () => showCopyMangaSettingsSheet(
-                                context,
-                                entry.source as CopyMangaJsSource,
-                              )
-                            : entry.enabled && entry.source is EhentaiSource
-                            ? () => showEhentaiSettingsSheet(
-                                context,
-                                entry.source as EhentaiSource,
-                              )
-                            : entry.enabled &&
-                                  entry.source is JsSource &&
-                                  supportsMangaDexDataSaver(
-                                    entry.descriptor.id,
-                                    entry.descriptor.version,
-                                  )
-                            ? _showMangaDexSettings
                             : null,
                       ),
                     for (final failure in failures)
@@ -677,42 +638,6 @@ class _SourcesPageState extends ConsumerState<SourcesPage> {
     if (remove == true && mounted) {
       await _confirmDelete(entry.descriptor.id, entry.descriptor.name);
     }
-  }
-
-  Future<void> _showMangaDexSettings() async {
-    final preferences = ref.read(preferencesProvider);
-    var dataSaver = preferences.get<bool>(mangaDexDataSaverKey) ?? false;
-    var saving = false;
-    await showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setSheetState) => SafeArea(
-          child: SwitchListTile(
-            title: const Text('MangaDex 低流量图片'),
-            subtitle: const Text('在线章节优先使用节流图片，无可用版本时使用原图；缓存与下载不变。'),
-            value: dataSaver,
-            onChanged: saving
-                ? null
-                : (value) async {
-                    setSheetState(() => saving = true);
-                    try {
-                      await preferences.set(mangaDexDataSaverKey, value);
-                      if (context.mounted) {
-                        setSheetState(() => dataSaver = value);
-                      }
-                    } catch (error) {
-                      if (mounted) _toast('图片偏好保存失败：$error');
-                    } finally {
-                      if (context.mounted) {
-                        setSheetState(() => saving = false);
-                      }
-                    }
-                  },
-          ),
-        ),
-      ),
-    );
   }
 
   Future<void> _showCatalog() async {

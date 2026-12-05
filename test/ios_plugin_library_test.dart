@@ -16,6 +16,7 @@ import 'package:triomi/core/source/source_filters.dart';
 import 'package:triomi/core/source/source_providers.dart';
 import 'package:triomi/core/source/source_registry.dart';
 import 'package:triomi/core/storage/preferences.dart';
+import 'package:triomi/core/storage/secure_store.dart';
 import 'package:triomi/features/library/data/library_repository.dart';
 import 'package:triomi/features/sources/catalog_sheet.dart';
 import 'package:triomi/features/sources/ios_plugin_library_page.dart';
@@ -107,6 +108,7 @@ ProviderContainer _container(
   FakeHttpClient http, {
   Preferences? preferences,
   List<SourceCatalogEntry> builtin = const [],
+  bool productionRegistry = false,
 }) {
   final db = openTestDatabase();
   addTearDown(db.close);
@@ -114,13 +116,15 @@ ProviderContainer _container(
     overrides: [
       databaseProvider.overrideWithValue(db),
       preferencesProvider.overrideWithValue(preferences ?? memoryPreferences()),
+      secureStoreProvider.overrideWithValue(MemorySecureStore()),
       sourceHttpClientProvider.overrideWithValue(http),
-      sourceRegistryProvider.overrideWith(
-        (ref) => SourceRegistry(
-          repository: ref.watch(sourceRepositoryProvider),
-          http: http,
+      if (!productionRegistry)
+        sourceRegistryProvider.overrideWith(
+          (ref) => SourceRegistry(
+            repository: ref.watch(sourceRepositoryProvider),
+            http: http,
+          ),
         ),
-      ),
       sourcesProvider.overrideWith(_InstalledSources.new),
       sourceCatalogLoaderProvider.overrideWithValue(() async => builtin),
     ],
@@ -135,6 +139,7 @@ Future<void> _install(
   String version = '1.0.0',
   bool enabled = true,
   String? repoUrl,
+  String? ruleText,
 }) => container
     .read(sourceRepositoryProvider)
     .upsert(
@@ -143,7 +148,7 @@ Future<void> _install(
       type: MediaType.manga,
       kind: SourceKind.plugin,
       version: version,
-      ruleText: _rule(id, version),
+      ruleText: ruleText ?? _rule(id, version),
       repoUrl: repoUrl,
       enabled: enabled,
     );
@@ -262,6 +267,72 @@ void main() {
       findsOneWidget,
     );
     expect(find.byKey(const ValueKey('ios-plugin:mangadex')), findsNothing);
+    expect(unusedHttp.requests, isEmpty);
+  });
+
+  testWidgets('plugin details opens Copy and JM settings and remembers each selection', (tester) async {
+    final container = _container(unusedHttp, productionRegistry: true);
+    String script(String id, String version, String origin) => jsonEncode({
+      'id': id, 'name': 'Plugin $id', 'type': 'manga', 'version': version,
+      'baseUrl': origin, 'nsfw': true, 'engine': 'js',
+      'script': 'function search() { return []; }',
+    });
+    await _install(container, 'copymanga', version: '1.1.1',
+      ruleText: script('copymanga', '1.1.1', 'https://www.copy4000.com'));
+    await _install(container, 'jmcomic', version: '1.0.3',
+      ruleText: script('jmcomic', '1.0.3', 'https://18comic.vip'));
+    await _install(container, 'fixture');
+    await _pump(tester, container);
+
+    Future<void> details(String id) async {
+      await tester.tap(find.byKey(ValueKey('ios-plugin:$id')));
+      await tester.pumpAndSettle();
+    }
+    Future<void> openSettings() async {
+      await tester.tap(find.text('来源设置'));
+      await tester.pumpAndSettle();
+    }
+    Future<void> back() async {
+      Navigator.of(tester.element(find.byType(IosPluginDetailsPage))).pop();
+      await tester.pumpAndSettle();
+    }
+
+    await details('copymanga');
+    await openSettings();
+    final api = find.byKey(const ValueKey('copymanga-apiDomain'));
+    await tester.ensureVisible(api);
+    await tester.tap(api);
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('api.copy3000.com').last);
+    await tester.pumpAndSettle();
+    await back();
+    await openSettings();
+    expect(find.descendant(of: api, matching: find.textContaining('api.copy3000.com')).hitTestable(), findsOneWidget);
+    await back();
+    await back();
+
+    await details('jmcomic');
+    await openSettings();
+    await tester.tap(find.text('jmcomic-zzz.org'));
+    await tester.pumpAndSettle();
+    final apiLine = find.byKey(const ValueKey<(String, String?)>(('jm-api-host', null)));
+    await tester.ensureVisible(apiLine);
+    await tester.tap(apiLine);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('www.cdngwc.club').last);
+    await tester.pumpAndSettle();
+    await back();
+    await openSettings();
+    expect(tester.widget<RadioGroup<String>>(find.byType(RadioGroup<String>)).groupValue,
+      'https://jmcomic-zzz.org');
+    expect(find.byKey(const ValueKey<(String, String?)>(('jm-api-host', 'www.cdngwc.club'))),
+        findsOneWidget);
+    await back();
+    await back();
+
+    await details('fixture');
+    expect(find.text('来源设置'), findsNothing);
+    expect(find.text('此来源没有可配置设置'), findsOneWidget);
     expect(unusedHttp.requests, isEmpty);
   });
 

@@ -2,25 +2,40 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../core/models/media_type.dart';
 import '../../core/models/source_exception.dart';
 import '../../core/platform/platform_channel.dart';
 import '../../core/source/copymanga/copymanga_js_source.dart';
 import '../../core/source/ehentai/ehentai_source.dart';
+import '../../core/source/js/js_source.dart';
 import '../../core/source/kazumi_source.dart';
+import '../../core/source/manga_mirror_source.dart';
+import '../../core/source/mangadex_preferences.dart';
 import '../../core/source/mihon_source.dart';
+import '../../core/source/picacomic/picacomic_js_source.dart';
 import '../../core/source/source_registry.dart';
 import '../../core/source/source_website.dart';
 import '../../core/source/windows_source_session.dart';
 import '../sources/copymanga_settings_sheet.dart';
 import '../sources/ehentai_settings_sheet.dart';
-import '../sources/sources_page.dart';
+import '../sources/manga_mirror_settings_sheet.dart';
+import '../sources/mangadex_settings_sheet.dart';
+import '../sources/picacomic_settings_sheet.dart';
 import 'windows_mihon_settings_page.dart';
 
 enum MangaSourceAction { settings, browser, session }
 
 String mangaSourceSettingsLabel(SourceEntry entry) =>
-    entry.source is MihonSource ? '插件来源设置' : '规则与来源设置';
+    entry.source is MihonSource ? '插件来源设置' : '来源设置';
+
+bool mangaSourceHasSettings(SourceEntry entry) => switch (entry.source) {
+  final MihonSource source => source.isConfigurable != false,
+  CopyMangaJsSource() || EhentaiSource() || PicacomicJsSource() ||
+  MangaMirrorSource() => true,
+  JsSource() => supportsMangaDexDataSaver(
+    entry.descriptor.id, entry.descriptor.version,
+  ),
+  _ => false,
+};
 
 bool mangaSourceSupportsSession(SourceEntry entry) =>
     !(entry.source is MihonSource &&
@@ -40,30 +55,28 @@ Future<void> performMangaSourceAction(
 
   try {
     final source = entry.source;
-    if (action == MangaSourceAction.settings && source is CopyMangaJsSource) {
-      await showCopyMangaSettingsSheet(context, source);
-      return;
-    }
-    if (action == MangaSourceAction.settings && source is EhentaiSource) {
-      await showEhentaiSettingsSheet(context, source);
-      return;
-    }
-    if (action == MangaSourceAction.settings && source is! MihonSource) {
-      await Navigator.push(
-        context,
-        MaterialPageRoute<void>(
-          builder: (_) => const SourcesPage(initialType: MediaType.manga),
-        ),
-      );
+    if (action == MangaSourceAction.settings) {
+      switch (source) {
+        case CopyMangaJsSource():
+          await showCopyMangaSettingsSheet(context, source);
+        case EhentaiSource():
+          await showEhentaiSettingsSheet(context, source);
+        case PicacomicJsSource():
+          await showPicacomicSettingsSheet(context, source);
+        case MangaMirrorSource():
+          await showMangaMirrorSettingsSheet(context, source);
+        case MihonSource():
+          final opened = await openMihonPreferences(context, source);
+          if (!opened) message('当前宿主无法打开此来源设置');
+        case JsSource() when mangaSourceHasSettings(entry):
+          await showMangaDexSettingsSheet(context);
+        default:
+          message(entry.enabled ? '此来源没有可配置设置' : '请先启用此来源');
+      }
       return;
     }
     if (!entry.enabled || source is MihonSource && !source.enabled) {
       message('此来源已停用；请先在来源或扩展管理中启用已信任的来源');
-      return;
-    }
-    if (action == MangaSourceAction.settings) {
-      final opened = await openMihonPreferences(context, source as MihonSource);
-      if (!opened) message('当前宿主无法打开此来源设置');
       return;
     }
     if (action == MangaSourceAction.session && source is MihonSource) {
@@ -77,11 +90,12 @@ Future<void> performMangaSourceAction(
     }
     final uri = source is MihonSource
         ? await source.websiteUri()
-        : publicSourceWebsiteUri(source is CopyMangaJsSource
-            ? source.websiteUrl(entry.descriptor.baseUrl ?? '')
-            : source is EhentaiSource
-            ? source.baseUrl
-            : entry.descriptor.baseUrl ?? '');
+        : publicSourceWebsiteUri(switch (source) {
+            CopyMangaJsSource() => source.websiteUrl(entry.descriptor.baseUrl ?? ''),
+            EhentaiSource() => source.baseUrl,
+            MangaMirrorSource() => source.runtimeBaseUrl,
+            _ => entry.descriptor.baseUrl ?? '',
+          });
     if (action == MangaSourceAction.browser) {
       final opened = await platformChannel.launchExternalUrl(uri.toString());
       if (!opened) message('无法打开外部浏览器：当前平台不支持或没有可用浏览器');
@@ -139,12 +153,14 @@ Future<MangaSourceAction?> showMangaSourceActionMenu(
                 onExtensionDetails();
               },
             ),
-          ListTile(
-            leading: const Icon(Icons.settings_outlined),
-            title: Text(mangaSourceSettingsLabel(entry)),
-            onTap: () =>
-                Navigator.pop(sheetContext, MangaSourceAction.settings),
-          ),
+          if (mangaSourceHasSettings(entry))
+            ListTile(
+              leading: const Icon(Icons.settings_outlined),
+              title: Text(mangaSourceSettingsLabel(entry)),
+              enabled: entry.enabled,
+              onTap: () =>
+                  Navigator.pop(sheetContext, MangaSourceAction.settings),
+            ),
           if (entry.source is MihonSource ||
               entry.descriptor.baseUrl != null) ...[
             ListTile(

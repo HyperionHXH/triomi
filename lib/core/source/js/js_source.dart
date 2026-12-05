@@ -55,11 +55,14 @@ class JsSource
   final Set<SourceCapability> _capabilities = <SourceCapability>{};
   final Map<String, _JsDetail> _detailCache = <String, _JsDetail>{};
   int _detailRevision = 0;
+  String? _loadedBaseUrl;
   bool _ready = false;
   bool _disposed = false;
   Future<void>? _initializing;
 
   String get _id => rule.descriptor.id;
+
+  String? get runtimeBaseUrl => rule.descriptor.baseUrl;
 
   @override
   SourceDescriptor get descriptor => rule.descriptor.copyWith(
@@ -80,15 +83,17 @@ class JsSource
   ///
   /// 失败抛 [SourceException]（[SourceErrorType.parse]），由注册表记成
   /// 可见的失败项——坏规则不能静默消失。
-  Future<void> initialize() {
+  Future<void> initialize() async {
     if (_disposed) throw StateError('来源已停用、移除或替换');
-    if (_ready) return Future.value();
-    return _initializing ??= _initialize().whenComplete(
-      () => _initializing = null,
-    );
+    while (!_ready || _loadedBaseUrl != runtimeBaseUrl) {
+      await (_initializing ??= _initialize(runtimeBaseUrl).whenComplete(
+        () => _initializing = null,
+      ));
+    }
   }
 
-  Future<void> _initialize() async {
+  Future<void> _initialize(String? baseUrl) async {
+    _ready = false;
     SourceHostFeatures.requireSupported(_id, rule.requiresHost);
     final script = rule.jsCode;
     if (script == null || script.trim().isEmpty) {
@@ -103,7 +108,7 @@ class JsSource
         script,
         name: _id,
         bridge: _JsHttpBridge(this),
-        baseUrl: rule.descriptor.baseUrl,
+        baseUrl: baseUrl,
       );
     } on JsRuntimeError catch (error) {
       throw SourceException(
@@ -118,6 +123,7 @@ class JsSource
       if (await runtime.hasFunction(entry.key)) _capabilities.add(entry.value);
     }
     if (_disposed) throw StateError('来源已停用、移除或替换');
+    _loadedBaseUrl = baseUrl;
     _ready = true;
   }
 
@@ -140,12 +146,13 @@ class JsSource
   Future<List<MediaItem>> discover(DiscoverFeed feed, {int page = 1}) async {
     // 榜单地址里的 `{page}` / `{offset}` 由宿主渲染并补全为绝对地址，
     // 与声明式规则的语义一致（JS 侧拿到的就是可直接请求的地址）。
-    final template = feed.urlTemplate ?? rule.baseUrl;
+    final baseUrl = runtimeBaseUrl ?? '';
+    final template = feed.urlTemplate ?? baseUrl;
     final rendered = renderTemplate(template, <String, String>{
       'page': '$page',
       'offset': '${(page - 1) * 20}',
     });
-    final url = resolveUrl(rule.baseUrl, rendered) ?? rendered;
+    final url = resolveUrl(baseUrl, rendered) ?? rendered;
     final raw = await _invoke('discover', <Object?>[
       url,
       page,
@@ -245,11 +252,14 @@ class JsSource
 
   /// 调用 JS 函数并把错误翻译成来源错误。
   Future<Object?> _invoke(String function, List<Object?> args) async {
-    if (_disposed) throw StateError('来源已停用、移除或替换');
-    if (!_ready) await initialize();
+    if (!_ready || _loadedBaseUrl != runtimeBaseUrl) await initialize();
+    final baseUrl = _loadedBaseUrl;
     try {
       final value = await runtime.call(function, args);
       if (_disposed) throw StateError('来源已停用、移除或替换');
+      if (baseUrl != runtimeBaseUrl) {
+        throw StateError('来源线路已变化，请重新加载');
+      }
       return value;
     } on JsRuntimeError catch (error) {
       final hostError = error.hostError;
@@ -286,7 +296,7 @@ class JsSource
     final item = snapshot.sourceSnapshot;
     final url = item.url ?? '';
     final options = requestOptions?.call();
-    final optionsKey = jsonEncode(options);
+    final optionsKey = jsonEncode([runtimeBaseUrl, options]);
     final revision = _detailRevision;
     final cached = _detailCache[url];
     if (cached != null && cached.optionsKey == optionsKey) return cached;
@@ -297,7 +307,7 @@ class JsSource
       ?options,
     ]);
     if (revision != _detailRevision ||
-        optionsKey != jsonEncode(requestOptions?.call())) {
+        optionsKey != jsonEncode([runtimeBaseUrl, requestOptions?.call()])) {
       throw StateError('来源设置或登录状态已变化，请重新加载');
     }
     final map = raw is Map<Object?, Object?> ? raw : const <Object?, Object?>{};
@@ -341,8 +351,8 @@ class JsSource
       remoteId: remoteId,
       type: MediaType.tryParse(map['type']?.toString()) ?? descriptor.type,
       title: title,
-      url: resolveUrl(rule.baseUrl, map['url']?.toString()),
-      coverUrl: resolveUrl(rule.baseUrl, map['coverUrl']?.toString()),
+      url: resolveUrl(runtimeBaseUrl ?? '', map['url']?.toString()),
+      coverUrl: resolveUrl(runtimeBaseUrl ?? '', map['coverUrl']?.toString()),
       author: map['author']?.toString(),
       description: map['description']?.toString(),
       tags: _tags(map['tags']),
@@ -360,9 +370,9 @@ class JsSource
       remoteId: remoteId == null || remoteId.isEmpty ? base.remoteId : remoteId,
       type: MediaType.tryParse(raw['type']?.toString()) ?? base.type,
       title: title == null || title.isEmpty ? base.sourceTitle : title,
-      url: resolveUrl(rule.baseUrl, raw['url']?.toString()) ?? base.url,
+      url: resolveUrl(runtimeBaseUrl ?? '', raw['url']?.toString()) ?? base.url,
       coverUrl:
-          resolveUrl(rule.baseUrl, raw['coverUrl']?.toString()) ??
+          resolveUrl(runtimeBaseUrl ?? '', raw['coverUrl']?.toString()) ??
           base.coverUrl,
       author: raw['author']?.toString() ?? base.sourceAuthor,
       description: raw['description']?.toString() ?? base.sourceDescription,

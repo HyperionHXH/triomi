@@ -25,6 +25,7 @@ import 'jmcomic/jmcomic_js_source.dart';
 import 'js/js_runtime.dart';
 import 'js/js_source.dart';
 import 'js/runtime/js_runtime_factory.dart';
+import 'manga_mirror_source.dart';
 import 'mangadex_preferences.dart';
 import 'mihon_installer.dart';
 import 'mihon_source.dart';
@@ -194,7 +195,11 @@ final sourceRegistryProvider = Provider<SourceRegistry>((ref) {
         ? PicacomicJsSource(rule: rule, runtime: runtime, http: http,
             preferences: PicacomicPreferences(preferences), secureStore: secureStore)
         : rule.descriptor.id == 'jmcomic'
-        ? JmcomicJsSource(rule: rule, runtime: runtime, http: http)
+        ? JmcomicJsSource(rule: rule, runtime: runtime, http: http,
+            preferences: preferences)
+        : supportsWnacgMirrors(rule)
+        ? MangaMirrorSource(rule: rule, runtime: runtime, http: http,
+            preferences: preferences, mirrors: wnacgMirrors)
         : supportsEhentaiNative(rule)
         ? EhentaiSource(rule: rule, runtime: runtime, http: http,
             preferences: preferences, secureStore: secureStore,

@@ -9,8 +9,10 @@ import 'package:triomi/core/source/jmcomic/jmcomic_client.dart';
 import 'package:triomi/core/source/jmcomic/jmcomic_crypto.dart';
 import 'package:triomi/core/source/jmcomic/jmcomic_js_source.dart';
 import 'package:triomi/core/source/rule_schema.dart';
+import 'package:triomi/core/storage/preferences.dart';
 
 import 'fixtures/fake_http_client.dart';
+import 'fixtures/fake_preferences.dart';
 import 'fixtures/portable_rule_test_support.dart';
 import 'jmcomic_client_test.dart' show encryptJmFixture;
 
@@ -53,13 +55,17 @@ void main() {
           encryptJmFixture(await handler(request), '$timestamp$jmTokenSecret'),
         );
       });
-  Future<JmcomicJsSource> prepare(FakeHttpClient http) async {
+  Future<JmcomicJsSource> prepare(
+    FakeHttpClient http, {
+    Preferences? preferences,
+  }) async {
     final source = JmcomicJsSource(
       rule: SourceRule.parseJson(
         await readSourceRuleAsset('assets/rules/jmcomic-js.json'),
       ),
       runtime: createSourceRuleRuntime(),
       http: http,
+      preferences: preferences ?? memoryPreferences(),
     );
     addTearDown(source.dispose);
     return source;
@@ -326,6 +332,46 @@ void main() {
       http.requests,
       hasLength(2),
     ); // Discovery + album, with JsSource detail cache reuse.
+  });
+
+  sourceRuleTest('JM switches the active web mirror without changing saved manga or chapter IDs', () async {
+    const selected = 'https://jmcomic-zzz.org';
+    final preferences = memoryPreferences();
+    final http = api((request) async => switch (Uri.parse(request.url).path) {
+      '/album' => album(),
+      '/comic_read' => {
+        'images': [
+          {'image': 'https://cdn.example.invalid/media/photos/500000/00001.jpg'},
+        ],
+      },
+      _ => throw StateError('unexpected JM API path'),
+    });
+    final source = await prepare(http, preferences: preferences);
+    expect((await source.detail(manga)).url, '$base/album/101/');
+    await source.setMirror(selected);
+    final detail = await source.detail(manga);
+    expect(detail.remoteId, manga.remoteId);
+    expect(detail.url, '$selected/album/101/');
+    expect(detail.coverUrl, 'https://cdn-msp.jmcomic-zzz.org/media/albums/101_3x4.jpg');
+    final chapters = await source.chapters(manga);
+    expect(chapters.single.remoteId, '101');
+    expect(chapters.single.url, '$selected/photo/101/');
+    expect((await source.content(chapter)).imageHeaders['Referer'], '$selected/');
+    expect(source.websiteUrl(manga.url!), '$selected/album/101/');
+    expect(source.websiteUrl('https://18comic.vip.example/album/101/'),
+        'https://18comic.vip.example/album/101/');
+    await expectLater(source.setMirror('https://127.0.0.1'), throwsArgumentError);
+    const apiHost = 'www.cdngwc.club';
+    await source.setApiHost(apiHost);
+    await source.detail(manga);
+    expect(Uri.parse(http.lastRequest.url).host, apiHost);
+    await expectLater(source.setApiHost('example.test'), throwsArgumentError);
+    final reopened = await prepare(http, preferences: preferences);
+    expect((await reopened.detail(manga)).url, '$selected/album/101/');
+    expect(Uri.parse(http.lastRequest.url).host, apiHost);
+    await reopened.setApiHost(null);
+    await reopened.detail(manga);
+    expect(Uri.parse(http.lastRequest.url).host, jmFallbackHosts.first);
   });
 
   sourceRuleTest('JM albums without series keep a stable single chapter including site trailing slash', () async {

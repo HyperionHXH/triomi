@@ -724,11 +724,11 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
               onPressed: searchable ? () => unawaited(_openSearch()) : null,
               icon: const Icon(Icons.search),
             ),
-          if (entry != null)
+          if (entry != null && mangaSourceHasSettings(entry))
             IconButton(
               tooltip: mangaSourceSettingsLabel(entry),
               icon: const Icon(Icons.settings_outlined),
-              onPressed: _sessionBusy
+              onPressed: _sessionBusy || !entry.enabled
                   ? null
                   : () => unawaited(_action('settings', entry)),
             ),

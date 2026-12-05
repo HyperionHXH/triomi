@@ -1127,6 +1127,11 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
 
   bool get _isPaged => _mode != ReadingMode.webtoon;
 
+  bool get _usesTapNavigation => switch (_mode) {
+    ReadingMode.ltr || ReadingMode.rtl => true,
+    ReadingMode.vertical || ReadingMode.webtoon => false,
+  };
+
   ReadingMode get _mode {
     if (_options.flag('autoWebtoon') &&
         _item.tags.any(
@@ -1335,6 +1340,11 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
   void _handleTap(TapUpDetails details) {
     final size = MediaQuery.sizeOf(context);
     var x = details.globalPosition.dx / size.width;
+    final edge = _options.flag('smallerTapZones') ? .25 : .3;
+    if (!_usesTapNavigation) {
+      if (x >= edge && x <= 1 - edge) _toggleChrome();
+      return;
+    }
     var y = details.globalPosition.dy / size.height;
     final invert = _options.choice('tapInvert', [
       'none',
@@ -1344,7 +1354,6 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
     ]);
     if (invert == 'horizontal' || invert == 'both') x = 1 - x;
     if (invert == 'vertical' || invert == 'both') y = 1 - y;
-    final edge = _options.flag('smallerTapZones') ? .25 : .3;
     final layout = _options.choice('tapLayout', [
       'existing',
       'l',
@@ -1605,7 +1614,11 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
                   child: IgnorePointer(
                     child: Center(
                       child: Text(
-                        '${_options.flag('showReadingMode') ? _mode.label : ''}${_options.flag('showTapZones') ? '\n点按导航：${MangaReaderOptions.choices['tapLayout']!.$2[_options.choice('tapLayout', ['existing', 'l', 'kindle', 'edge', 'disabled'])]}\n中间呼出菜单；双击放大/还原' : ''}',
+                        '${_options.flag('showReadingMode') ? _mode.label : ''}${_options.flag('showTapZones')
+                            ? _usesTapNavigation
+                                  ? '\n点按导航：${MangaReaderOptions.choices['tapLayout']!.$2[_options.choice('tapLayout', ['existing', 'l', 'kindle', 'edge', 'disabled'])]}\n中间呼出菜单；双击放大/还原'
+                                  : '\n上下滑动；中间呼出菜单'
+                            : ''}',
                         textAlign: TextAlign.center,
                         style: const TextStyle(
                           color: Colors.white,

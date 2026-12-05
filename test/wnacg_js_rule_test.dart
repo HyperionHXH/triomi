@@ -5,10 +5,11 @@ import 'package:triomi/core/models/chapter.dart';
 import 'package:triomi/core/models/media_item.dart';
 import 'package:triomi/core/models/source_exception.dart';
 import 'package:triomi/core/source/http_client.dart';
-import 'package:triomi/core/source/js/js_source.dart';
+import 'package:triomi/core/source/manga_mirror_source.dart';
 import 'package:triomi/core/source/rule_schema.dart';
 
 import 'fixtures/fake_http_client.dart';
+import 'fixtures/fake_preferences.dart';
 import 'fixtures/portable_rule_test_support.dart';
 
 void main() {
@@ -32,13 +33,15 @@ void main() {
     title: 'Fixture',
     url: '$base/photos-index-aid-101.html',
   );
-  Future<JsSource> prepare(FakeHttpClient http) async {
-    final source = JsSource(
+  Future<MangaMirrorSource> prepare(FakeHttpClient http) async {
+    final source = MangaMirrorSource(
       rule: SourceRule.parseJson(
         await readSourceRuleAsset('assets/rules/wnacg-js.json'),
       ),
       runtime: createSourceRuleRuntime(),
       http: http,
+      preferences: memoryPreferences(),
+      mirrors: wnacgMirrors,
     );
     addTearDown(source.dispose);
     return source;
@@ -58,6 +61,25 @@ void main() {
       items.single.url,
       'https://www.wnacg.buzz/photos-index-aid-101.html',
     );
+  });
+
+  sourceRuleTest('WNACG reroutes requests and cached details when the official mirror changes', () async {
+    const selected = 'https://www.wn07.shop';
+    final http = FakeHttpClient((request) async => html(
+      request.url.contains('/photos-index-aid-') ? info : card,
+    ));
+    final source = await prepare(http);
+    final first = await source.detail(manga);
+    expect(first.url, '$base/photos-index-aid-101.html');
+    await source.setMirror(selected);
+    final updated = await source.detail(manga);
+    expect(updated.remoteId, first.remoteId);
+    expect(updated.url, '$selected/photos-index-aid-101.html');
+    expect(http.lastRequest.url, '$selected/photos-index-aid-101.html');
+    expect(http.lastRequest.headers['Referer'], '$selected/');
+    expect((await source.search('Fixture')).single.url, updated.url);
+    await source.setMirror(base);
+    expect((await source.detail(manga)).url, first.url);
   });
 
   sourceRuleTest('WNACG production JS parses desktop cards, ranking pagination and Unicode search', () async {

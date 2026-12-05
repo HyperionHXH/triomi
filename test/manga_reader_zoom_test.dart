@@ -77,6 +77,7 @@ void main() {
     bool spread = false,
     bool zoom = true,
     bool splitWide = false,
+    bool longPressActions = true,
   }) async {
     final directory = Directory.systemTemp.createTempSync('triomi_zoom_');
     var bytes = base64Decode(
@@ -120,6 +121,7 @@ void main() {
       'doublePage': spread,
       'zoom': zoom,
       'splitWide': splitWide,
+      'longPressActions': longPressActions,
     });
     final container = ProviderContainer(
       overrides: [
@@ -436,6 +438,54 @@ void main() {
     await configure(null);
     expect(scrim, findsNothing);
   });
+
+  for (final mode in ['vertical', 'webtoon']) {
+    testWidgets(
+      '$mode only moves pages with vertical swipes, not side taps or holds',
+      (tester) async {
+        await open(tester, mode: mode, longPressActions: false);
+        final reader = find.byType(MangaZoomView).first;
+        final rect = tester.getRect(reader);
+        final left = Offset(rect.left + rect.width * .12, rect.center.dy);
+        final right = Offset(rect.right - rect.width * .12, rect.center.dy);
+        double position() => tester
+            .state<ScrollableState>(
+              find
+                  .descendant(of: reader, matching: find.byType(Scrollable))
+                  .first,
+            )
+            .position
+            .pixels;
+
+        for (final edge in [right, left]) {
+          await tester.tapAt(edge);
+          await tester.pump(const Duration(milliseconds: 350));
+          await tester.pump(const Duration(milliseconds: 450));
+          expect(position(), closeTo(0, .5));
+        }
+        final hold = await tester.startGesture(right);
+        await tester.pump(const Duration(seconds: 2));
+        expect(position(), closeTo(0, .5));
+        await hold.up();
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump(const Duration(milliseconds: 450));
+        expect(position(), closeTo(0, .5));
+
+        await tester.tapAt(rect.center);
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump(const Duration(milliseconds: 450));
+        expect(find.byTooltip('阅读设置').hitTestable(), findsNothing);
+
+        await tester.drag(reader, const Offset(0, -450));
+        await tester.pump(const Duration(milliseconds: 600));
+        final advanced = position();
+        expect(advanced, greaterThan(100));
+        await tester.drag(reader, const Offset(0, 450));
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(position(), lessThan(advanced));
+      },
+    );
+  }
 
   testWidgets('Windows 条漫滚轮与双击/触摸缩放共存且互不回退', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;

@@ -434,7 +434,21 @@ void main() {
           ],
         );
         await _expand(tester);
-        await _tapVisible(tester, find.byTooltip('打开章节').last);
+        final tooltip = type == MediaType.anime ? '播放已下载视频' : '打开章节';
+        final open = find.byWidgetPredicate(
+          (widget) => widget is IconButton && widget.tooltip == tooltip,
+        ).last;
+        expect(
+          tester.widget<IconButton>(open).icon,
+          isA<Icon>().having(
+            (icon) => icon.icon,
+            'icon',
+            type == MediaType.anime
+                ? Icons.play_arrow_rounded
+                : Icons.menu_book_outlined,
+          ),
+        );
+        await _tapVisible(tester, open);
         await tester.pumpAndSettle();
         final List<Chapter> chapters;
         final int index;

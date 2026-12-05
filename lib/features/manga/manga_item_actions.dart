@@ -8,6 +8,7 @@ import '../../core/models/media_type.dart';
 import '../../core/platform/platform_channel.dart';
 import '../../core/router/app_router.dart';
 import '../../core/source/copymanga/copymanga_js_source.dart';
+import '../../core/source/manga_mirror_source.dart';
 import '../../core/source/mihon_source.dart';
 import '../../core/source/source_providers.dart';
 import '../library/data/library_providers.dart';
@@ -148,14 +149,16 @@ Future<void> showMangaItemActions(
             throw StateError('此插件来源未启用、未受信任或宿主不可用，无法解析作品网站');
           }
           website = (await source.websiteUri(item: item)).toString();
-        } else if (item.sourceId == 'copymanga') {
+        } else if (const {'copymanga', 'jmcomic', 'wnacg'}.contains(item.sourceId)) {
           final snapshot = await ref.read(sourcesProvider.future);
           final source = snapshot.entries
               .where((entry) => entry.descriptor.id == item.sourceId)
               .firstOrNull?.source;
-          website = source is CopyMangaJsSource
-              ? source.websiteUrl(item.url!)
-              : item.url!;
+          website = switch (source) {
+            CopyMangaJsSource() => source.websiteUrl(item.url!),
+            MangaMirrorSource() => source.websiteUrl(item.url!),
+            _ => item.url!,
+          };
         } else {
           website = item.url!;
         }

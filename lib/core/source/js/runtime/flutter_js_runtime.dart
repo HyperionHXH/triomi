@@ -44,6 +44,8 @@ class FlutterJsRuntime implements JsRuntime {
     required JsHostBridge bridge,
     String? baseUrl,
   }) async {
+    if (_disposed) throw const JsRuntimeError('JS 运行时已释放');
+    _releaseEngine();
     final JavascriptRuntime runtime;
     try {
       runtime = getJavascriptRuntime(xhr: false);
@@ -193,6 +195,10 @@ class FlutterJsRuntime implements JsRuntime {
   @override
   void dispose() {
     _disposed = true;
+    _releaseEngine();
+  }
+
+  void _releaseEngine() {
     _jobPump?.cancel();
     _jobPump = null;
     for (final pending in _calls.values) {
@@ -200,6 +206,7 @@ class FlutterJsRuntime implements JsRuntime {
         pending.completion.completeError(const JsRuntimeError('JS 运行时已释放'));
       }
     }
+    _calls.clear();
     _js?.dispose();
     _js = null;
   }
@@ -228,6 +235,7 @@ class FlutterJsRuntime implements JsRuntime {
     final payload = envelope['payload'];
     if (id == null || payload is! Map<Object?, Object?>) return;
     final invocationId = Zone.current[_invocationKey];
+    final runtime = _js;
     final invocation = _calls[invocationId];
     final ownerZone =
         invocation?.zone ??
@@ -238,7 +246,7 @@ class FlutterJsRuntime implements JsRuntime {
     ownerZone.run(
       () => Future<void>.microtask(() async {
         final encoded = await _dispatch(payload);
-        if (_disposed ||
+        if (_disposed || !identical(runtime, _js) ||
             (invocation != null &&
                 !identical(
                   _calls[invocationId]?.completion,

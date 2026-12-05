@@ -562,7 +562,7 @@ class _IosPluginLibraryPageState extends ConsumerState<IosPluginLibraryPage>
       if (action == 'remove') unawaited(_remove(id, name));
     },
     itemBuilder: (_) => [
-      const PopupMenuItem(value: 'details', child: Text('详情与来源设置')),
+      const PopupMenuItem(value: 'details', child: Text('插件详情')),
       if (enabled != null)
         PopupMenuItem(
           value: 'toggle',
@@ -1051,6 +1051,7 @@ class IosPluginDetailsPage extends ConsumerWidget {
             }
             final descriptor = entry.descriptor;
             final website = descriptor.baseUrl != null;
+            final hasSettings = mangaSourceHasSettings(entry);
             return ListView(
               children: [
                 ListTile(
@@ -1099,24 +1100,24 @@ class IosPluginDetailsPage extends ConsumerWidget {
                           '${descriptor.name} · ${descriptor.lang}',
                           style: Theme.of(context).textTheme.titleMedium,
                         ),
-                        Text(
-                          entry.enabled
-                              ? '使用规则提供的来源设置与站点会话'
-                              : '来源已停用，请先在插件库中启用',
-                        ),
+                        if (!entry.enabled)
+                          const Text('来源已停用，请先在插件库中启用')
+                        else if (!hasSettings)
+                          const Text('此来源没有可配置设置'),
                         Wrap(
                           spacing: 8,
                           runSpacing: 4,
                           children: [
-                            TextButton.icon(
-                              icon: const Icon(Icons.settings_outlined),
-                              label: const Text('来源设置'),
-                              onPressed: () => performMangaSourceAction(
-                                context,
-                                entry,
-                                MangaSourceAction.settings,
+                            if (hasSettings)
+                              TextButton.icon(
+                                icon: const Icon(Icons.settings_outlined),
+                                label: const Text('来源设置'),
+                                onPressed: entry.enabled
+                                    ? () => performMangaSourceAction(
+                                        context, entry, MangaSourceAction.settings,
+                                      )
+                                    : null,
                               ),
-                            ),
                             if (website)
                               TextButton.icon(
                                 icon: const Icon(Icons.open_in_browser),

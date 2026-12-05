@@ -19,8 +19,9 @@ const jmFallbackHosts = [
 /// An anonymous read-only gateway. Neither site cookies nor credentials cross
 /// into this App API, and server discovery cannot trigger executable code.
 class JmcomicClient implements SourceHttpClient {
-  JmcomicClient(this.http);
+  JmcomicClient(this.http, {this.apiHost});
   final SourceHttpClient http;
+  final String? Function()? apiHost;
   Future<List<String>>? _servers;
   int _serverIndex = 0;
   bool _closed = false;
@@ -123,14 +124,18 @@ class JmcomicClient implements SourceHttpClient {
         SourceRequestCancellation.current ??
         SourceRequestCancellation();
     _pending.add(owner);
+    final selected = apiHost?.call();
+    final manual = jmFallbackHosts.contains(selected) ? selected : null;
     try {
       if (owner.cancelled) throw _error('JM 请求已取消', SourceErrorType.network);
-      final servers = await (_servers ??= _loadServers(owner));
+      final servers = manual == null
+          ? await (_servers ??= _loadServers(owner))
+          : null;
       await _pace(owner);
       final timestamp = '${DateTime.now().millisecondsSinceEpoch ~/ 1000}';
       final url = uri
           .replace(
-            host: servers[_serverIndex % servers.length],
+            host: manual ?? servers![_serverIndex % servers.length],
             queryParameters: {...uri.queryParameters, 'lang': 'CN'},
           )
           .toString();
@@ -179,12 +184,12 @@ class JmcomicClient implements SourceHttpClient {
         body: jsonEncode({'code': 200, 'data': decoded}),
       );
     } on SourceException {
-      _serverIndex++;
+      if (manual == null && !owner.cancelled) _serverIndex++;
       rethrow;
     } on FormatException {
       throw _error('JM API 解密或数据格式无效');
     } catch (_) {
-      _serverIndex++;
+      if (manual == null && !owner.cancelled) _serverIndex++;
       throw _error('JM API 网络请求失败', SourceErrorType.network);
     } finally {
       if (owner.cancelled) _servers = null;
