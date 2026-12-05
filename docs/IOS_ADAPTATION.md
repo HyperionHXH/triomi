@@ -1,6 +1,6 @@
 # Triomi iOS 端适配改动说明与自签安装指南
 
-开发者请使用 [GitHub Actions + USB iPhone 交接](IOS_DEVELOPMENT_HANDOFF.md)。下文的本地 Mac 路线为历史记录。
+开发者请使用 [GitHub Actions 构建与 USB 真机验收](#github-actions-构建与-usb-真机验收)。下文的本地 Mac 验收记录属于历史。
 
 ## iOS200（0.15.6）：全局漫画阅读设置与自动画中画
 
@@ -226,11 +226,20 @@ Copy1.1.0采用实际Android1.4.85 App API协议，匿名完整分组章节/正�
 
 主线174新增公共网络加速与`ech_http`原生资产：公开资料/规则镜像及官方评论ECH沿用主线策略，不改道账号、私有请求或原始视频；显式代理优先。iOS和Android播放器音量使用设备媒体音量读回，iOS通过公开`MPVolumeView`/`AVAudioSession.outputVolume`实现，不恢复桌面应用增益；Windows仍保留独立应用增益。模拟器无实际输出路由时如实报告不可调节，不能据此宣称硬件音量键已验收。
 
-## GitHub Actions 获取 IPA
+## GitHub Actions 构建与 USB 真机验收
+
+Windows 只需 Git、Python 3.12+、Apple Mobile Device Service；下载产物可使用已登录的 GitHub CLI 或 Actions 网页。在数据盘创建 Python 虚拟环境并安装 `pymobiledevice3==11.50.3`。Flutter、Xcode 和 CocoaPods 由 GitHub 的 macOS runner 提供，不需要本地虚拟机。手机通过 USB 连接，解锁并信任电脑，再用 `python -m pymobiledevice3 usbmux list` 确认设备。
+
+1. 从 `feat/ios` 开发。在 [build-ios-local.yml](../.github/workflows/build-ios-local.yml) 找到候选提交的构建，或手动运行并保留 `publish=false`。下载成功运行的 `triomi-ios-usb-acceptance` 到独立目录。`triomi-ios-local-build` 是另一个产物，用于核验正式未签名 IPA，不能用于 USB 验收脚本。
+2. 在与候选运行相同的提交上，用虚拟环境的 Python 运行 `python tools/run_ios_usb_acceptance.py <解压目录> --source <完整提交SHA> --output <新的空目录> --udid <验收机UDID>`。现有脚本在原 iOS 15.8.3 验收机上验证过；标准未修改 iPhone 需要兼容的开发签名和设备配置，不能直接安装云端的 ad-hoc 验收 IPA。
+3. 检查 `acceptance-result.json` 为 `passed: true`、设备报告无失败或诊断，并查看实际截图。脚本默认只清理独立验收 App `io.github.hyperionhxh.triomi.acceptance`，不安装或删除正式 Triomi。夹具结果不代表第三方站点和真实账号通过；[模拟器工作流](../.github/workflows/build-ios.yml) 用于原生桥与视觉巡检，不代替真机验收。
+4. 获准发布且同一提交通过真机验收后，在 `feat/ios` 手动运行 `build-ios-local.yml`，勾选 `publish`，将完整提交 SHA 填入 `accepted_sha`。正式 IPA 独立重新构建，不发布验收 IPA，不改变其他平台的 Latest。下载发布的 IPA、更新清单、校验和及元数据，核对版本、应用身份、提交和 SHA-256。
+
+## GitHub Actions 模拟器巡检与 IPA
 
 工作流：[build-ios.yml](../.github/workflows/build-ios.yml)。无需 Apple 证书、Team ID、描述文件或签名 Secret。
 
-1. 本次改动推送到 `feat/ios` 会自动触发；也可在 GitHub「Actions → build-ios → Run workflow」选择该分支手动运行。`on.push.branches` 明确包含 `feat/ios`、`master`、`main`，另保留 PR 和 `v*` Tag 触发。
+1. `feat/ios` 上需要云端模拟器验证时，手动运行 `build-ios.yml` 并选择该分支。此工作流保留 `master`、`main`、PR 和 `v*` Tag 触发；`feat/ios` 的日常候选构建使用上一节的 `build-ios-local.yml`。
 2. Runner 使用 `macos-latest`，从现有 build/release 工作流解析 Flutter 精确版本，运行 `flutter pub get`、缓存 CocoaPods、`pod install`。
 3. 执行 `flutter build ios --release --no-codesign`。`tools/package_ios.py` 检查 device arm64 Mach-O、版本、嵌入框架和未签名边界，将 `Runner.app` 复制进临时 `Payload/`，通过 `zip -r -y` 保留执行权限和框架链接。
 4. 运行 iPhone 模拟器 XCTest，以及 JS、持久化、原生网络与真实视频 integration_test。`tools/run_ios_video_smoke.py` 启动仅监听 loopback 的夹具服务，让生产 PlayerPage 实际解码 30 秒视频并验证播放/暂停/跳转及三源弹幕会话开关；测试视频不进入 IPA。Dart测试经官方`FLTIntegrationTestRunner`的XCTest通道返回结果，不依赖VM Service自动发现；模拟器ad-hoc签名仅为真实Keychain访问，真机IPA仍未签名。模拟器通过不替代真机PiP、锁屏音频、音量键、照片权限及第三方账号验收。

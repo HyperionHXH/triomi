@@ -1,6 +1,6 @@
 # Triomi 当前状态
 
-iOS 开发与发布的现行步骤见 [GitHub Actions + USB iPhone 交接](IOS_DEVELOPMENT_HANDOFF.md)。下文保留各版本的原始验收方式和结果。
+iOS 开发与发布见 [GitHub Actions 构建与 USB 真机验收](IOS_ADAPTATION.md#github-actions-构建与-usb-真机验收)。[候选构建 47105258252](https://github.com/HyperionHXH/triomi/actions/runs/47105258252) 在原 Windows 工位通过 iOS 15.8.3 USB 真机验收：456 项通过、零失败、零诊断、18 张实屏截图；验收 App 已卸载，未发布或覆盖正式 App。下文保留各版本的原始验收记录。
 
 ## iOS 主线同步：0.18.11 / 构建 216
 
