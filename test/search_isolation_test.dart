@@ -342,9 +342,11 @@ void main({Future<void> Function(String name)? capture}) {
   testWidgets('anime modes isolate metadata and all enabled playback sources', (
     tester,
   ) async {
-    tester.view.physicalSize = const Size(800, 1200);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
+    if (capture == null) {
+      tester.view.physicalSize = const Size(800, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+    }
     final calls = <String>[];
     final close = await render(tester, MediaType.anime, [
       for (final id in ['bangumi-anime', 'chosen-site', 'other-site'])

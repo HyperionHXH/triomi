@@ -76,7 +76,9 @@ void main() {
       final fixture = Uri.parse(const String.fromEnvironment('TRIOMI_VIDEO_URL'));
       expect(fixture.host, '127.0.0.1');
       final media = {
-        for (final name in hls ? ['sample.m3u8', 'sample-1.ts', 'sample-2.ts', 'sample-3.ts'] : ['sample.mp4'])
+        for (final name in hls
+            ? ['offline.m3u8', 'offline-0.ts', 'offline-1.ts', 'offline-2.ts']
+            : ['sample.mp4'])
           '/$name': await _fixtureBytes(fixture.resolve(name)),
       };
       final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -98,7 +100,7 @@ void main() {
         await response.close();
       });
       final base = Uri.parse('http://127.0.0.1:${origin.port}');
-      final source = _Source(base.resolve(hls ? 'sample.m3u8' : 'sample.mp4').toString());
+      final source = _Source(base.resolve(hls ? 'offline.m3u8' : 'sample.mp4').toString());
       final http = TourHttpClient(base);
       final root = await Directory.systemTemp.createTemp('triomi-offline-video-');
       final database = AppDatabase.forTesting(NativeDatabase.memory());
@@ -156,20 +158,35 @@ void main() {
           final suffix = done.path!.substring(root.path.length + 1);
           await repo.markPath(id, '/var/mobile/Containers/Data/Application/'
               '01234567-89ab-cdef-0123-456789abcdef/Documents/$suffix');
+          expect(
+            await repo.localVideoPath(
+              _item.sourceId, chapter.remoteId,
+              workId: _item.remoteId, chapterSourceId: chapter.sourceId,
+            ),
+            await File(done.path!).resolveSymbolicLinks(),
+          );
         }
         expect(source.requests, 1);
         source.available = false;
         await origin.close(force: true);
         media.clear();
-        await library.recordHistory(sourceId: _item.sourceId, remoteId: _item.remoteId, chapter: chapter, position: 4);
+        final resumeSeconds = hls ? 12.0 : 4.0;
+        await library.recordHistory(sourceId: _item.sourceId, remoteId: _item.remoteId, chapter: chapter, position: resumeSeconds);
         await tester.pumpWidget(UncontrolledProviderScope(container: scope,
           child: MaterialApp.router(routerConfig: router)));
         await playDownload();
         await until(() => tester.widgetList<Slider>(find.byType(Slider)).any((s) =>
-          s.max >= (hls ? 11000 : 29000) && s.value >= 4700) ||
+          s.max >= 29000 && s.value >= resumeSeconds * 1000 + 700) ||
           find.text('这一集暂时无法播放').evaluate().isNotEmpty,
           'AVPlayer must decode saved $format and resume with its origin unavailable');
-        expect(find.text('这一集暂时无法播放'), findsNothing);
+        final playbackError = find.text('这一集暂时无法播放');
+        expect(
+          playbackError,
+          findsNothing,
+          reason: playbackError.evaluate().isEmpty ? null :
+              tester.widgetList<Text>(find.byType(Text))
+                  .map((text) => text.data).whereType<String>().join(' | '),
+        );
         expect(find.byType(UiKitView), findsOneWidget);
         expect(source.requests, 1, reason: 'The player must not resolve another online address');
         await captureIosDeviceEvidence('offline-video-$format-playing');

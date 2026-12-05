@@ -39,7 +39,10 @@ Future<void> captureIosDeviceEvidence(String name) async {
   await File('${documents.path}/device-capture.json')
       .writeAsString(jsonEncode({'runId': runId, 'name': name}), flush: true);
   final ack = File('${documents.path}/device-capture-ack.txt');
-  final deadline = DateTime.now().add(const Duration(seconds: 30));
+  // The host polls over USB and runs capture and acknowledgement commands
+  // separately. Give those operations time to finish, but still fail if no
+  // matching acknowledgement arrives.
+  final deadline = DateTime.now().add(const Duration(minutes: 2));
   while (DateTime.now().isBefore(deadline)) {
     if (await ack.exists() && await ack.readAsString() == key) return;
     await Future<void>.delayed(const Duration(milliseconds: 100));

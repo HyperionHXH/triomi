@@ -57,8 +57,9 @@ void main() {
               ],
             }),
           );
-        } else if (RegExp(r'^/video/sample(?:\.mp4|\.m3u8|-\d+\.ts)$')
-            .hasMatch(request.uri.path)) {
+        } else if (RegExp(
+          r'^/video/(?:sample(?:\.mp4|\.m3u8|-\d+\.ts)|offline(?:\.m3u8|-[0-2]\.ts))$',
+        ).hasMatch(request.uri.path)) {
           final file = File('${root.path}/${request.uri.path.split('/').last}');
           final length = await file.length();
           var start = 0;
