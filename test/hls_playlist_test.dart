@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:triomi/core/models/media_type.dart';
 import 'package:triomi/core/models/source_exception.dart';
-import 'package:triomi/features/downloads/data/hls_playlist.dart';
+import 'package:triomi/core/source/hls_playlist.dart';
 
 void main() {
   final base = Uri.parse('https://cdn.example.com/hls/index.m3u8?token=abc');
@@ -44,7 +44,35 @@ high/index.m3u8
         playlist.bestVariant.toString(),
         'https://cdn.example.com/hls/high/index.m3u8',
       );
+      expect(playlist.variants.map((variant) => variant.height), [360, 720]);
+      expect(
+        playlist.selectVariant(720)?.uri.path,
+        endsWith('/high/index.m3u8'),
+      );
+      expect(playlist.selectVariant(540)?.height, 360);
+      expect(playlist.selectVariant(1080)?.height, 720);
+      expect(playlist.selectVariant(240)?.height, 360);
     });
+
+    test(
+      'only full variants count; quoted attributes cannot fake dimensions',
+      () {
+        final playlist = HlsPlaylist.parse('''
+#EXTM3U
+#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1920x1080,URI="iframe.m3u8"
+#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=9000000,BANDWIDTH=800000,NAME="Demo,RESOLUTION=8000x4000",RESOLUTION=640x360
+low.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=950000
+unknown.m3u8
+''', base);
+        expect(playlist.variants.map((v) => (v.height, v.bandwidth)), [
+          (360, 800000),
+          (null, 950000),
+        ]);
+        expect(playlist.selectVariant(1080)?.uri.path, endsWith('/low.m3u8'));
+        expect(playlist.bestVariant?.path, endsWith('/unknown.m3u8'));
+      },
+    );
 
     test('主列表没声明带宽时取第一个', () {
       final playlist = HlsPlaylist.parse('''

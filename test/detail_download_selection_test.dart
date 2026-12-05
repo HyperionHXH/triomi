@@ -173,7 +173,14 @@ class _Sources extends SourceRegistryController {
 
 class _Queue extends DownloadController {
   final submissions =
-      <({MediaItem item, List<Chapter> chapters, Set<String>? ids})>[];
+      <
+        ({
+          MediaItem item,
+          List<Chapter> chapters,
+          Set<String>? ids,
+          int? preferredHeight,
+        })
+      >[];
   final paused = <int>[];
   final resumed = <int>[];
   Completer<void>? submissionGate;
@@ -194,8 +201,14 @@ class _Queue extends DownloadController {
     required MediaItem item,
     required List<Chapter> chapters,
     Set<String>? selectedChapterIds,
+    int? preferredHeight,
   }) async {
-    submissions.add((item: item, chapters: chapters, ids: selectedChapterIds));
+    submissions.add((
+      item: item,
+      chapters: chapters,
+      ids: selectedChapterIds,
+      preferredHeight: preferredHeight,
+    ));
     await submissionGate?.future;
     return selectedChapterIds?.length ?? chapters.length;
   }
@@ -209,11 +222,13 @@ class _DelayedCommitQueue extends DownloadController {
     required MediaItem item,
     required List<Chapter> chapters,
     Set<String>? selectedChapterIds,
+    int? preferredHeight,
   }) async {
     final added = await super.enqueue(
       item: item,
       chapters: chapters,
       selectedChapterIds: selectedChapterIds,
+      preferredHeight: preferredHeight,
     );
     final pending = gate;
     if (pending != null) {
@@ -347,6 +362,7 @@ void main() {
     Chapter? resumeChapter,
     List<ContentSource> additionalSources = const [],
     TextScaler? textScaler,
+    Preferences? preferences,
   }) async {
     final db = openTestDatabase();
     if (resumeChapter != null) {
@@ -363,7 +379,9 @@ void main() {
     final container = ProviderContainer(
       overrides: [
         databaseProvider.overrideWithValue(db),
-        preferencesProvider.overrideWithValue(memoryPreferences()),
+        preferencesProvider.overrideWithValue(
+          preferences ?? memoryPreferences(),
+        ),
         secureStoreProvider.overrideWithValue(MemorySecureStore()),
         sourceHttpClientProvider.overrideWithValue(
           FakeHttpClient(
@@ -461,12 +479,41 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Future<void> chooseBoth(WidgetTester tester) async {
+    for (final index in [0, 1]) {
+      final tile = find.byKey(ValueKey('download-chapter:$index'));
+      await tester.ensureVisible(tile);
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(
+      find.descendant(
+        of: find.byType(ChapterDownloadPicker),
+        matching: find.byType(FilledButton),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
   Future<void> openBatch(WidgetTester tester) async {
     final button = find.byKey(const ValueKey('detail-chapter-download'));
     await tester.ensureVisible(button);
     await tester.tap(button);
     await tester.pumpAndSettle();
     expect(find.byType(ChapterDownloadPicker), findsNothing);
+  }
+
+  int? chosenQuality(WidgetTester tester) => tester
+      .widget<DropdownButtonFormField<int>>(
+        find.byKey(const ValueKey('detail-download-quality')),
+      )
+      .initialValue;
+
+  Future<void> chooseQuality(WidgetTester tester, String label) async {
+    await tester.tap(find.byKey(const ValueKey('detail-download-quality')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(label).last);
+    await tester.pumpAndSettle();
   }
 
   Future<void> revealCatalog(WidgetTester tester, Finder target) async {
@@ -1145,6 +1192,82 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'anime batch download picks one quality and remembers it only after confirm',
+    (tester) async {
+      final preferences = memoryPreferences();
+      final source = _Site(MediaType.anime);
+      final first = await pumpDetail(
+        tester,
+        source,
+        source.item,
+        preferences: preferences,
+      );
+      // Default 1080p; cancelling keeps neither the choice nor a preference.
+      await openDownloads(tester);
+      await chooseSecond(tester);
+      expect(chosenQuality(tester), 1080);
+      await chooseQuality(tester, '720p');
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(first.queue.submissions, isEmpty);
+
+      await openDownloads(tester);
+      await chooseBoth(tester);
+      expect(chosenQuality(tester), 1080);
+      await chooseQuality(tester, '720p');
+      await tester.tap(find.byKey(const ValueKey('detail-download-start')));
+      await tester.pumpAndSettle();
+      expect(first.queue.submissions.single.ids, {'one', 'two'});
+      expect(first.queue.submissions.single.preferredHeight, 720);
+      await first.close();
+
+      // Another work starts from the confirmed quality.
+      const secondItem = MediaItem(
+        sourceId: 'site',
+        remoteId: 'second',
+        type: MediaType.anime,
+        title: 'Second',
+      );
+      final second = await pumpDetail(
+        tester,
+        source,
+        secondItem,
+        preferences: preferences,
+      );
+      await openDownloads(tester);
+      await chooseBoth(tester);
+      expect(chosenQuality(tester), 720);
+      await chooseQuality(tester, '自动（来源默认）');
+      await tester.tap(find.byKey(const ValueKey('detail-download-start')));
+      await tester.pumpAndSettle();
+      expect(second.queue.submissions.single.preferredHeight, isNull);
+      expect(second.queue.submissions.single.ids, {'one', 'two'});
+      await second.close();
+
+      // Auto stays remembered for the next work.
+      const thirdItem = MediaItem(
+        sourceId: 'site',
+        remoteId: 'third',
+        type: MediaType.anime,
+        title: 'Third',
+      );
+      final third = await pumpDetail(
+        tester,
+        source,
+        thirdItem,
+        preferences: preferences,
+      );
+      await openDownloads(tester);
+      await chooseSecond(tester);
+      expect(chosenQuality(tester), 0);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(third.queue.submissions, isEmpty);
+      await third.close();
+    },
+  );
 
   testWidgets(
     'novel chapter cache never enters official whole-book permission flow',

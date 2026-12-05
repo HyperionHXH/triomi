@@ -205,7 +205,7 @@ private class NativeVideoPlatformView(
                             .setTitle(call.argument<String>("title") ?: "Triomi").build())
                         .build(), position)
                     player.prepare()
-                    player.playWhenReady = true
+                    player.playWhenReady = call.argument<Boolean>("play") != false
                     result.success(null)
                 }
                 "play" -> { player.play(); updateBackgroundService(); result.success(null) }
@@ -281,6 +281,8 @@ private class NativeVideoPlatformView(
         "duration" to player.duration.coerceAtLeast(0),
         "bufferedPosition" to player.bufferedPosition.coerceAtLeast(0),
         "playing" to player.isPlaying,
+        "playWhenReady" to player.playWhenReady,
+        "videoHeight" to player.videoSize.height,
     ) + mediaVolume.state.asMap()
     private fun emitState() = emit("state", stateMap())
     private fun emit(method: String, args: Any?) {

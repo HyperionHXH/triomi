@@ -4338,6 +4338,28 @@ class $DownloadsTable extends Downloads
         requiredDuringInsert: false,
         defaultValue: const Constant<double>(0),
       );
+  static const VerificationMeta _preferredHeightMeta = const VerificationMeta(
+    'preferredHeight',
+  );
+  @override
+  late final GeneratedColumn<int> preferredHeight = GeneratedColumn<int>(
+    'preferred_height',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _videoHeightMeta = const VerificationMeta(
+    'videoHeight',
+  );
+  @override
+  late final GeneratedColumn<int> videoHeight = GeneratedColumn<int>(
+    'video_height',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _pathMeta = const VerificationMeta('path');
   @override
   late final GeneratedColumn<String> path = GeneratedColumn<String>(
@@ -4397,6 +4419,8 @@ class $DownloadsTable extends Downloads
     completedPages,
     totalPages,
     speedBytesPerSecond,
+    preferredHeight,
+    videoHeight,
     path,
     errorMessage,
     createdAt,
@@ -4529,6 +4553,24 @@ class $DownloadsTable extends Downloads
         ),
       );
     }
+    if (data.containsKey('preferred_height')) {
+      context.handle(
+        _preferredHeightMeta,
+        preferredHeight.isAcceptableOrUnknown(
+          data['preferred_height']!,
+          _preferredHeightMeta,
+        ),
+      );
+    }
+    if (data.containsKey('video_height')) {
+      context.handle(
+        _videoHeightMeta,
+        videoHeight.isAcceptableOrUnknown(
+          data['video_height']!,
+          _videoHeightMeta,
+        ),
+      );
+    }
     if (data.containsKey('path')) {
       context.handle(
         _pathMeta,
@@ -4627,6 +4669,14 @@ class $DownloadsTable extends Downloads
         DriftSqlType.double,
         data['${effectivePrefix}speed_bytes_per_second'],
       )!,
+      preferredHeight: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}preferred_height'],
+      ),
+      videoHeight: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}video_height'],
+      ),
       path: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}path'],
@@ -4672,6 +4722,12 @@ class DownloadRow extends DataClass implements Insertable<DownloadRow> {
   final int completedPages;
   final int? totalPages;
   final double speedBytesPerSecond;
+
+  /// 目标分辨率高度（p）；null 表示来源默认线路。
+  final int? preferredHeight;
+
+  /// 实际下载分辨率高度（p）；null 表示未知，绝不回填偏好值。
+  final int? videoHeight;
   final String? path;
   final String? errorMessage;
   final DateTime createdAt;
@@ -4692,6 +4748,8 @@ class DownloadRow extends DataClass implements Insertable<DownloadRow> {
     required this.completedPages,
     this.totalPages,
     required this.speedBytesPerSecond,
+    this.preferredHeight,
+    this.videoHeight,
     this.path,
     this.errorMessage,
     required this.createdAt,
@@ -4721,6 +4779,12 @@ class DownloadRow extends DataClass implements Insertable<DownloadRow> {
       map['total_pages'] = Variable<int>(totalPages);
     }
     map['speed_bytes_per_second'] = Variable<double>(speedBytesPerSecond);
+    if (!nullToAbsent || preferredHeight != null) {
+      map['preferred_height'] = Variable<int>(preferredHeight);
+    }
+    if (!nullToAbsent || videoHeight != null) {
+      map['video_height'] = Variable<int>(videoHeight);
+    }
     if (!nullToAbsent || path != null) {
       map['path'] = Variable<String>(path);
     }
@@ -4757,6 +4821,12 @@ class DownloadRow extends DataClass implements Insertable<DownloadRow> {
           ? const Value.absent()
           : Value(totalPages),
       speedBytesPerSecond: Value(speedBytesPerSecond),
+      preferredHeight: preferredHeight == null && nullToAbsent
+          ? const Value.absent()
+          : Value(preferredHeight),
+      videoHeight: videoHeight == null && nullToAbsent
+          ? const Value.absent()
+          : Value(videoHeight),
       path: path == null && nullToAbsent ? const Value.absent() : Value(path),
       errorMessage: errorMessage == null && nullToAbsent
           ? const Value.absent()
@@ -4791,6 +4861,8 @@ class DownloadRow extends DataClass implements Insertable<DownloadRow> {
       speedBytesPerSecond: serializer.fromJson<double>(
         json['speedBytesPerSecond'],
       ),
+      preferredHeight: serializer.fromJson<int?>(json['preferredHeight']),
+      videoHeight: serializer.fromJson<int?>(json['videoHeight']),
       path: serializer.fromJson<String?>(json['path']),
       errorMessage: serializer.fromJson<String?>(json['errorMessage']),
       createdAt: serializer.fromJson<DateTime>(json['createdAt']),
@@ -4816,6 +4888,8 @@ class DownloadRow extends DataClass implements Insertable<DownloadRow> {
       'completedPages': serializer.toJson<int>(completedPages),
       'totalPages': serializer.toJson<int?>(totalPages),
       'speedBytesPerSecond': serializer.toJson<double>(speedBytesPerSecond),
+      'preferredHeight': serializer.toJson<int?>(preferredHeight),
+      'videoHeight': serializer.toJson<int?>(videoHeight),
       'path': serializer.toJson<String?>(path),
       'errorMessage': serializer.toJson<String?>(errorMessage),
       'createdAt': serializer.toJson<DateTime>(createdAt),
@@ -4839,6 +4913,8 @@ class DownloadRow extends DataClass implements Insertable<DownloadRow> {
     int? completedPages,
     Value<int?> totalPages = const Value.absent(),
     double? speedBytesPerSecond,
+    Value<int?> preferredHeight = const Value.absent(),
+    Value<int?> videoHeight = const Value.absent(),
     Value<String?> path = const Value.absent(),
     Value<String?> errorMessage = const Value.absent(),
     DateTime? createdAt,
@@ -4859,6 +4935,10 @@ class DownloadRow extends DataClass implements Insertable<DownloadRow> {
     completedPages: completedPages ?? this.completedPages,
     totalPages: totalPages.present ? totalPages.value : this.totalPages,
     speedBytesPerSecond: speedBytesPerSecond ?? this.speedBytesPerSecond,
+    preferredHeight: preferredHeight.present
+        ? preferredHeight.value
+        : this.preferredHeight,
+    videoHeight: videoHeight.present ? videoHeight.value : this.videoHeight,
     path: path.present ? path.value : this.path,
     errorMessage: errorMessage.present ? errorMessage.value : this.errorMessage,
     createdAt: createdAt ?? this.createdAt,
@@ -4899,6 +4979,12 @@ class DownloadRow extends DataClass implements Insertable<DownloadRow> {
       speedBytesPerSecond: data.speedBytesPerSecond.present
           ? data.speedBytesPerSecond.value
           : this.speedBytesPerSecond,
+      preferredHeight: data.preferredHeight.present
+          ? data.preferredHeight.value
+          : this.preferredHeight,
+      videoHeight: data.videoHeight.present
+          ? data.videoHeight.value
+          : this.videoHeight,
       path: data.path.present ? data.path.value : this.path,
       errorMessage: data.errorMessage.present
           ? data.errorMessage.value
@@ -4928,6 +5014,8 @@ class DownloadRow extends DataClass implements Insertable<DownloadRow> {
           ..write('completedPages: $completedPages, ')
           ..write('totalPages: $totalPages, ')
           ..write('speedBytesPerSecond: $speedBytesPerSecond, ')
+          ..write('preferredHeight: $preferredHeight, ')
+          ..write('videoHeight: $videoHeight, ')
           ..write('path: $path, ')
           ..write('errorMessage: $errorMessage, ')
           ..write('createdAt: $createdAt, ')
@@ -4937,7 +5025,7 @@ class DownloadRow extends DataClass implements Insertable<DownloadRow> {
   }
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll([
     id,
     sourceId,
     remoteId,
@@ -4953,11 +5041,13 @@ class DownloadRow extends DataClass implements Insertable<DownloadRow> {
     completedPages,
     totalPages,
     speedBytesPerSecond,
+    preferredHeight,
+    videoHeight,
     path,
     errorMessage,
     createdAt,
     finishedAt,
-  );
+  ]);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -4977,6 +5067,8 @@ class DownloadRow extends DataClass implements Insertable<DownloadRow> {
           other.completedPages == this.completedPages &&
           other.totalPages == this.totalPages &&
           other.speedBytesPerSecond == this.speedBytesPerSecond &&
+          other.preferredHeight == this.preferredHeight &&
+          other.videoHeight == this.videoHeight &&
           other.path == this.path &&
           other.errorMessage == this.errorMessage &&
           other.createdAt == this.createdAt &&
@@ -4999,6 +5091,8 @@ class DownloadsCompanion extends UpdateCompanion<DownloadRow> {
   final Value<int> completedPages;
   final Value<int?> totalPages;
   final Value<double> speedBytesPerSecond;
+  final Value<int?> preferredHeight;
+  final Value<int?> videoHeight;
   final Value<String?> path;
   final Value<String?> errorMessage;
   final Value<DateTime> createdAt;
@@ -5019,6 +5113,8 @@ class DownloadsCompanion extends UpdateCompanion<DownloadRow> {
     this.completedPages = const Value.absent(),
     this.totalPages = const Value.absent(),
     this.speedBytesPerSecond = const Value.absent(),
+    this.preferredHeight = const Value.absent(),
+    this.videoHeight = const Value.absent(),
     this.path = const Value.absent(),
     this.errorMessage = const Value.absent(),
     this.createdAt = const Value.absent(),
@@ -5040,6 +5136,8 @@ class DownloadsCompanion extends UpdateCompanion<DownloadRow> {
     this.completedPages = const Value.absent(),
     this.totalPages = const Value.absent(),
     this.speedBytesPerSecond = const Value.absent(),
+    this.preferredHeight = const Value.absent(),
+    this.videoHeight = const Value.absent(),
     this.path = const Value.absent(),
     this.errorMessage = const Value.absent(),
     required DateTime createdAt,
@@ -5066,6 +5164,8 @@ class DownloadsCompanion extends UpdateCompanion<DownloadRow> {
     Expression<int>? completedPages,
     Expression<int>? totalPages,
     Expression<double>? speedBytesPerSecond,
+    Expression<int>? preferredHeight,
+    Expression<int>? videoHeight,
     Expression<String>? path,
     Expression<String>? errorMessage,
     Expression<DateTime>? createdAt,
@@ -5088,6 +5188,8 @@ class DownloadsCompanion extends UpdateCompanion<DownloadRow> {
       if (totalPages != null) 'total_pages': totalPages,
       if (speedBytesPerSecond != null)
         'speed_bytes_per_second': speedBytesPerSecond,
+      if (preferredHeight != null) 'preferred_height': preferredHeight,
+      if (videoHeight != null) 'video_height': videoHeight,
       if (path != null) 'path': path,
       if (errorMessage != null) 'error_message': errorMessage,
       if (createdAt != null) 'created_at': createdAt,
@@ -5111,6 +5213,8 @@ class DownloadsCompanion extends UpdateCompanion<DownloadRow> {
     Value<int>? completedPages,
     Value<int?>? totalPages,
     Value<double>? speedBytesPerSecond,
+    Value<int?>? preferredHeight,
+    Value<int?>? videoHeight,
     Value<String?>? path,
     Value<String?>? errorMessage,
     Value<DateTime>? createdAt,
@@ -5132,6 +5236,8 @@ class DownloadsCompanion extends UpdateCompanion<DownloadRow> {
       completedPages: completedPages ?? this.completedPages,
       totalPages: totalPages ?? this.totalPages,
       speedBytesPerSecond: speedBytesPerSecond ?? this.speedBytesPerSecond,
+      preferredHeight: preferredHeight ?? this.preferredHeight,
+      videoHeight: videoHeight ?? this.videoHeight,
       path: path ?? this.path,
       errorMessage: errorMessage ?? this.errorMessage,
       createdAt: createdAt ?? this.createdAt,
@@ -5189,6 +5295,12 @@ class DownloadsCompanion extends UpdateCompanion<DownloadRow> {
         speedBytesPerSecond.value,
       );
     }
+    if (preferredHeight.present) {
+      map['preferred_height'] = Variable<int>(preferredHeight.value);
+    }
+    if (videoHeight.present) {
+      map['video_height'] = Variable<int>(videoHeight.value);
+    }
     if (path.present) {
       map['path'] = Variable<String>(path.value);
     }
@@ -5222,6 +5334,8 @@ class DownloadsCompanion extends UpdateCompanion<DownloadRow> {
           ..write('completedPages: $completedPages, ')
           ..write('totalPages: $totalPages, ')
           ..write('speedBytesPerSecond: $speedBytesPerSecond, ')
+          ..write('preferredHeight: $preferredHeight, ')
+          ..write('videoHeight: $videoHeight, ')
           ..write('path: $path, ')
           ..write('errorMessage: $errorMessage, ')
           ..write('createdAt: $createdAt, ')
@@ -11768,6 +11882,8 @@ typedef $$DownloadsTableCreateCompanionBuilder = DownloadsCompanion Function({
   Value<int> completedPages,
   Value<int?> totalPages,
   Value<double> speedBytesPerSecond,
+  Value<int?> preferredHeight,
+  Value<int?> videoHeight,
   Value<String?> path,
   Value<String?> errorMessage,
   required DateTime createdAt,
@@ -11789,6 +11905,8 @@ typedef $$DownloadsTableUpdateCompanionBuilder = DownloadsCompanion Function({
   Value<int> completedPages,
   Value<int?> totalPages,
   Value<double> speedBytesPerSecond,
+  Value<int?> preferredHeight,
+  Value<int?> videoHeight,
   Value<String?> path,
   Value<String?> errorMessage,
   Value<DateTime> createdAt,
@@ -11876,6 +11994,16 @@ class $$DownloadsTableFilterComposer
 
   ColumnFilters<double> get speedBytesPerSecond => $composableBuilder(
     column: $table.speedBytesPerSecond,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get preferredHeight => $composableBuilder(
+    column: $table.preferredHeight,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get videoHeight => $composableBuilder(
+    column: $table.videoHeight,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -11984,6 +12112,16 @@ class $$DownloadsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<int> get preferredHeight => $composableBuilder(
+    column: $table.preferredHeight,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get videoHeight => $composableBuilder(
+    column: $table.videoHeight,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get path => $composableBuilder(
     column: $table.path,
     builder: (column) => ColumnOrderings(column),
@@ -12077,6 +12215,16 @@ class $$DownloadsTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<int> get preferredHeight => $composableBuilder(
+    column: $table.preferredHeight,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get videoHeight => $composableBuilder(
+    column: $table.videoHeight,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<String> get path =>
       $composableBuilder(column: $table.path, builder: (column) => column);
 
@@ -12140,6 +12288,8 @@ class $$DownloadsTableTableManager
                 Value<int> completedPages = const Value.absent(),
                 Value<int?> totalPages = const Value.absent(),
                 Value<double> speedBytesPerSecond = const Value.absent(),
+                Value<int?> preferredHeight = const Value.absent(),
+                Value<int?> videoHeight = const Value.absent(),
                 Value<String?> path = const Value.absent(),
                 Value<String?> errorMessage = const Value.absent(),
                 Value<DateTime> createdAt = const Value.absent(),
@@ -12160,6 +12310,8 @@ class $$DownloadsTableTableManager
                 completedPages: completedPages,
                 totalPages: totalPages,
                 speedBytesPerSecond: speedBytesPerSecond,
+                preferredHeight: preferredHeight,
+                videoHeight: videoHeight,
                 path: path,
                 errorMessage: errorMessage,
                 createdAt: createdAt,
@@ -12182,6 +12334,8 @@ class $$DownloadsTableTableManager
                 Value<int> completedPages = const Value.absent(),
                 Value<int?> totalPages = const Value.absent(),
                 Value<double> speedBytesPerSecond = const Value.absent(),
+                Value<int?> preferredHeight = const Value.absent(),
+                Value<int?> videoHeight = const Value.absent(),
                 Value<String?> path = const Value.absent(),
                 Value<String?> errorMessage = const Value.absent(),
                 required DateTime createdAt,
@@ -12202,6 +12356,8 @@ class $$DownloadsTableTableManager
                 completedPages: completedPages,
                 totalPages: totalPages,
                 speedBytesPerSecond: speedBytesPerSecond,
+                preferredHeight: preferredHeight,
+                videoHeight: videoHeight,
                 path: path,
                 errorMessage: errorMessage,
                 createdAt: createdAt,

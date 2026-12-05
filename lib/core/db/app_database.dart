@@ -44,7 +44,7 @@ class AppDatabase extends _$AppDatabase {
   /// **改表约定**：改表 → 版本号 +1 → `onUpgrade` 增量迁移。
   /// `test/database_migration_test.dart` 用历史库验证数据保留与新功能可用。
   @override
-  int get schemaVersion => 16;
+  int get schemaVersion => 17;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -132,6 +132,13 @@ class AppDatabase extends _$AppDatabase {
       }
       if (from < 16) {
         await m.createTable(mangaUpdateChapters);
+      }
+      if (from < 17) {
+        await transaction(() async {
+          await m.addColumn(downloads, downloads.preferredHeight);
+          await m.addColumn(downloads, downloads.videoHeight);
+          await customStatement('PRAGMA user_version = 17');
+        });
       }
     },
   );

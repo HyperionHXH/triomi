@@ -440,7 +440,24 @@ String _bytes(num bytes) {
   return '${bytes.round()} B';
 }
 
-class _DownloadGroupCard extends StatelessWidget {
+String _chapterStatus(DownloadEntry entry) {
+  final row = entry.row;
+  final parts = <String>[entry.status.label];
+  if ((entry.status == DownloadStatus.running ||
+          entry.status == DownloadStatus.paused) &&
+      row.progress > 0) {
+    parts.add('${(row.progress * 100).round()}%');
+  }
+  if (entry.type == MediaType.manga) {
+    parts.add('${row.completedPages}/${row.totalPages ?? '?'} 页');
+  }
+  if (entry.status == DownloadStatus.running && row.speedBytesPerSecond > 0) {
+    parts.add('${_bytes(row.speedBytesPerSecond)}/s');
+  }
+  return parts.join(' · ');
+}
+
+class _DownloadGroupCard extends StatefulWidget {
   const _DownloadGroupCard({
     required this.group,
     required this.onRemove,
@@ -458,7 +475,18 @@ class _DownloadGroupCard extends StatelessWidget {
   final VoidCallback onOpen;
 
   @override
+  State<_DownloadGroupCard> createState() => _DownloadGroupCardState();
+}
+
+class _DownloadGroupCardState extends State<_DownloadGroupCard> {
+  bool _expanded = false;
+
+  void _toggle() => setState(() => _expanded = !_expanded);
+
+  @override
   Widget build(BuildContext context) {
+    final group = widget.group;
+    final colorScheme = Theme.of(context).colorScheme;
     final running = group.entries.where(
       (entry) => entry.status == DownloadStatus.running,
     );
@@ -493,159 +521,185 @@ class _DownloadGroupCard extends StatelessWidget {
                         : entry.row.progress.clamp(0.0, 1.0)),
               ) /
               group.entries.length;
+    final status = StringBuffer(
+      '${group.doneCount}/${group.entries.length} 已完成',
+    );
+    if (failed > 0) status.write(' · $failed 失败');
+    // Collapsed shows the aggregate transfer speed; expanded leaves the
+    // per-chapter rows as the single source of speed and progress.
+    if (!_expanded && running.isNotEmpty && speed > 0) {
+      status.write(' · ${_bytes(speed)}/s');
+    }
     Future<void> act(String action, List<DownloadEntry> entries) async {
       for (final entry in entries) {
-        await onEntryAction(entry, action);
+        await widget.onEntryAction(entry, action);
       }
     }
 
     return Card(
       margin: EdgeInsets.zero,
       elevation: 0,
-      color: Theme.of(context).colorScheme.surfaceContainerLow,
+      color: colorScheme.surfaceContainerLow,
       shape: RoundedRectangleBorder(
         borderRadius: AppRadius.cardRadius,
-        side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
+        side: BorderSide(color: colorScheme.outlineVariant),
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              AppSpacing.md,
-              AppSpacing.xs,
-              AppSpacing.xs,
-              0,
-            ),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final heading = Row(
-                  children: [
-                    Tooltip(
-                      message:
-                          '${group.type?.label ?? '下载'} · 来源：${group.sourceId}',
-                      child: Padding(
-                        padding: const EdgeInsets.only(right: AppSpacing.sm),
-                        child: Icon(
-                          switch (group.type) {
-                            MediaType.manga => Icons.menu_book_outlined,
-                            MediaType.anime => Icons.movie_outlined,
-                            MediaType.novel => Icons.article_outlined,
-                            null => Icons.download_outlined,
-                          },
-                          size: 20,
-                          color: Theme.of(context).colorScheme.primary,
+          InkWell(
+            key: const ValueKey('download-group-header'),
+            onTap: _toggle,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.md,
+                AppSpacing.xs,
+                AppSpacing.xs,
+                AppSpacing.xs,
+              ),
+              child: Row(
+                children: [
+                  Tooltip(
+                    message:
+                        '${group.type?.label ?? '下载'} · 来源：${group.sourceId}',
+                    child: Icon(
+                      switch (group.type) {
+                        MediaType.manga => Icons.menu_book_outlined,
+                        MediaType.anime => Icons.movie_outlined,
+                        MediaType.novel => Icons.article_outlined,
+                        null => Icons.download_outlined,
+                      },
+                      size: 20,
+                      color: colorScheme.primary,
+                    ),
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          group.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleMedium,
                         ),
-                      ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '$status',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(color: colorScheme.onSurfaceVariant),
+                        ),
+                      ],
                     ),
-                    Expanded(
-                      child: Text(
-                        group.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                    ),
-                  ],
-                );
-                final actions = <Widget>[
+                  ),
                   if (active.isNotEmpty)
-                    IconButton(
+                    _DownloadIconButton(
                       tooltip: '暂停此作品',
+                      icon: Icons.pause_rounded,
                       onPressed: () => unawaited(act('pause', active)),
-                      icon: const Icon(Icons.pause_rounded),
                     ),
                   if (paused.isNotEmpty)
-                    IconButton(
+                    _DownloadIconButton(
                       tooltip: '继续此作品',
+                      icon: Icons.play_arrow_rounded,
                       onPressed: () => unawaited(act('resume', paused)),
-                      icon: const Icon(Icons.play_arrow_rounded),
                     ),
                   if (failed > 0)
-                    IconButton(
+                    _DownloadIconButton(
                       tooltip: '重试此作品',
-                      onPressed: onRetry,
-                      icon: const Icon(Icons.refresh_rounded),
+                      icon: Icons.refresh_rounded,
+                      onPressed: widget.onRetry,
                     ),
                   PopupMenuButton<String>(
                     tooltip: '作品下载操作',
+                    iconSize: 20,
+                    padding: EdgeInsets.zero,
+                    style: IconButton.styleFrom(
+                      minimumSize: const Size(36, 36),
+                      padding: EdgeInsets.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
                     onSelected: (action) {
-                      if (action == 'open') onOpen();
-                      if (action == 'remove') onRemove();
+                      if (action == 'open') widget.onOpen();
+                      if (action == 'remove') widget.onRemove();
                     },
                     itemBuilder: (_) => const [
                       PopupMenuItem(value: 'open', child: Text('打开作品详情')),
                       PopupMenuItem(value: 'remove', child: Text('删除作品下载…')),
                     ],
                   ),
-                ];
-                final stacked =
-                    constraints.maxWidth < 240 ||
-                    (constraints.maxWidth < 420 &&
-                        (actions.length > 2 ||
-                            MediaQuery.textScalerOf(context).scale(14) > 18));
-                // Keep the action subtree mounted while transfer snapshots
-                // change its width; an already-open menu must still respond.
-                return Wrap(
-                  alignment: WrapAlignment.end,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    SizedBox(
-                      width: stacked
-                          ? constraints.maxWidth
-                          : (constraints.maxWidth - actions.length * 48).clamp(
-                              0.0,
-                              constraints.maxWidth,
-                            ),
-                      child: Padding(
-                        padding: EdgeInsets.only(
-                          top: stacked ? AppSpacing.sm : 0,
-                        ),
-                        child: heading,
-                      ),
+                  AnimatedRotation(
+                    turns: _expanded ? 0.5 : 0,
+                    duration: const Duration(milliseconds: 200),
+                    curve: Curves.easeInOutCubic,
+                    child: Icon(
+                      Icons.expand_more,
+                      color: colorScheme.onSurfaceVariant,
                     ),
-                    ...actions,
-                  ],
-                );
-              },
-            ),
-          ),
-          ExpansionTile(
-            key: PageStorageKey((group.sourceId, group.remoteId)),
-            initiallyExpanded: false,
-            expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
-            shape: const Border(),
-            collapsedShape: const Border(),
-            title: Text(
-              '${group.doneCount}/${group.entries.length} 已完成'
-              '${failed > 0 ? ' · $failed 失败/重试' : ''}'
-              '${running.isNotEmpty && speed > 0 ? ' · ${_bytes(speed)}/s' : ''}',
-            ),
-            childrenPadding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.md,
-            ),
-            children: [
-              _DownloadSize(
-                paths: group.entries
-                    .map((e) => e.row.path)
-                    .whereType<String>()
-                    .toSet(),
-                revision: Object.hashAll(
-                  group.entries.map((e) => e.row.status),
-                ),
+                  ),
+                ],
               ),
-              for (final entry in group.entries)
-                _DownloadChapterTile(
-                  key: ValueKey(entry.row.id),
-                  entry: entry,
-                  onAction: (action) => unawaited(onEntryAction(entry, action)),
-                  onOpen: () => onOpenChapter(entry),
-                ),
-            ],
+            ),
           ),
-          if (group.doneCount < group.entries.length)
-            LinearProgressIndicator(value: progress),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeInOutCubic,
+            alignment: Alignment.topCenter,
+            child: _expanded
+                ? Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      AppSpacing.md,
+                      0,
+                      AppSpacing.md,
+                      AppSpacing.xs,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(
+                            bottom: AppSpacing.xxs,
+                          ),
+                          child: _DownloadSize(
+                            paths: group.entries
+                                .map((entry) => entry.row.path)
+                                .whereType<String>()
+                                .toSet(),
+                            revision: Object.hashAll(
+                              group.entries.map((entry) => entry.row.status),
+                            ),
+                          ),
+                        ),
+                        for (
+                          var index = 0;
+                          index < group.entries.length;
+                          index++
+                        ) ...[
+                          if (index > 0) const Divider(height: 1),
+                          _DownloadChapterTile(
+                            key: ValueKey(group.entries[index].row.id),
+                            entry: group.entries[index],
+                            onAction: (action) => unawaited(
+                              widget.onEntryAction(
+                                group.entries[index],
+                                action,
+                              ),
+                            ),
+                            onOpen: () =>
+                                widget.onOpenChapter(group.entries[index]),
+                          ),
+                        ],
+                      ],
+                    ),
+                  )
+                : const SizedBox(width: double.infinity),
+          ),
+          if (!_expanded && group.doneCount < group.entries.length)
+            LinearProgressIndicator(value: progress, minHeight: 3),
         ],
       ),
     );
@@ -666,123 +720,118 @@ class _DownloadChapterTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final row = entry.row;
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
     final running = entry.status == DownloadStatus.running;
     final error = row.errorMessage?.trim();
+    final hasError = error != null && error.isNotEmpty;
+    final quality = row.videoHeight;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            entry.chapterTitle,
-            style: Theme.of(context).textTheme.titleSmall,
-          ),
-          Text(
-            '${entry.status.label} · ${(row.progress * 100).round()}%'
-            '${entry.type == MediaType.manga ? ' · ${row.completedPages}/${row.totalPages ?? '?'} 页' : ''}'
-            '${running && row.speedBytesPerSecond > 0 ? ' · ${_bytes(row.speedBytesPerSecond)}/s' : ''}',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-          if (running)
-            LinearProgressIndicator(value: row.progress.clamp(0.0, 1.0)),
-          if (row.retryAt != null &&
-              (entry.status == DownloadStatus.queued ||
-                  entry.status == DownloadStatus.failed))
-            _RetryWaiting(at: row.retryAt!, count: row.retryCount),
-          Wrap(
-            spacing: AppSpacing.xs,
+          Row(
             children: [
-              IconButton(
-                tooltip: error != null && error.isNotEmpty
-                    ? '查看下载错误与详情'
-                    : '查看下载详情',
-                icon: Icon(
-                  error != null && error.isNotEmpty
-                      ? Icons.error_outline
-                      : Icons.info_outline,
-                  color: error != null && error.isNotEmpty
-                      ? Theme.of(context).colorScheme.error
-                      : null,
-                ),
-                onPressed: () => showDialog<void>(
-                  context: context,
-                  builder: (context) => AlertDialog(
-                    title: Text(entry.chapterTitle),
-                    content: SingleChildScrollView(
-                      child: SelectableText(
-                        [
-                          if (entry.volumeTitle?.isNotEmpty == true)
-                            entry.volumeTitle!,
-                          '${entry.status.label} · ${(row.progress * 100).round()}%',
-                          '${_bytes(row.receivedBytes)} / '
-                              '${row.totalBytes == null ? '未知大小' : _bytes(row.totalBytes!)}',
-                          if (entry.type == MediaType.manga)
-                            '已保存 ${row.completedPages} / ${row.totalPages ?? '?'} 页',
-                          if (row.retryCount > 0) '已重试 ${row.retryCount} 次',
-                          if (error != null && error.isNotEmpty) error,
-                        ].join('\n\n'),
+              Icon(
+                switch (entry.status) {
+                  DownloadStatus.done => Icons.check_circle_outline,
+                  DownloadStatus.running => Icons.downloading,
+                  DownloadStatus.failed => Icons.error_outline,
+                  DownloadStatus.paused => Icons.pause_circle_outline,
+                  DownloadStatus.queued => Icons.schedule,
+                },
+                size: 18,
+                color: hasError
+                    ? colorScheme.error
+                    : colorScheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: AppSpacing.xs),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            entry.chapterTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.titleSmall,
+                          ),
+                        ),
+                        if (quality != null && quality > 0) ...[
+                          const SizedBox(width: AppSpacing.xs),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colorScheme.surfaceContainerHighest,
+                              borderRadius: BorderRadius.circular(
+                                AppRadius.control,
+                              ),
+                            ),
+                            child: Text(
+                              '${quality}p',
+                              style: textTheme.labelSmall?.copyWith(
+                                color: colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _chapterStatus(entry),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.bodySmall?.copyWith(
+                        color: hasError
+                            ? colorScheme.error
+                            : colorScheme.onSurfaceVariant,
                       ),
                     ),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(context),
-                        child: const Text('关闭'),
-                      ),
-                    ],
-                  ),
+                  ],
                 ),
               ),
+              _DownloadIconButton(
+                tooltip: hasError ? '查看下载错误与详情' : '查看下载详情',
+                icon: hasError ? Icons.error_outline : Icons.info_outline,
+                color: hasError ? colorScheme.error : null,
+                onPressed: () => _showDetails(context, hasError: hasError),
+              ),
               if (running || entry.status == DownloadStatus.queued)
-                IconButton(
-                  onPressed: () => onAction('pause'),
+                _DownloadIconButton(
                   tooltip: '暂停',
-                  icon: const Icon(Icons.pause_rounded),
+                  icon: Icons.pause_rounded,
+                  onPressed: () => onAction('pause'),
                 ),
               if (entry.status == DownloadStatus.paused || entry.canRetry)
-                IconButton(
+                _DownloadIconButton(
+                  tooltip: entry.canRetry ? '立即重试' : '继续',
+                  icon: entry.canRetry
+                      ? Icons.refresh_rounded
+                      : Icons.play_arrow_rounded,
                   onPressed: row.sourceId == 'local-comic'
                       ? null
                       : () => onAction('resume'),
-                  icon: Icon(
-                    entry.canRetry
-                        ? Icons.refresh_rounded
-                        : Icons.play_arrow_rounded,
-                  ),
-                  tooltip: entry.canRetry ? '立即重试' : '继续',
                 ),
-              IconButton(
+              _DownloadIconButton(
                 tooltip: entry.status == DownloadStatus.done ? '移除下载' : '取消任务',
-                icon: const Icon(Icons.delete_outline),
-                onPressed: () async {
-                  final confirmed = await showDialog<bool>(
-                    context: context,
-                    builder: (context) => AlertDialog(
-                      title: const Text('移除章节下载？'),
-                      content: Text('将移除「${entry.chapterTitle}」的任务与离线文件，无法撤销。'),
-                      actions: [
-                        TextButton(
-                          onPressed: () => Navigator.pop(context, false),
-                          child: const Text('保留'),
-                        ),
-                        FilledButton(
-                          onPressed: () => Navigator.pop(context, true),
-                          child: const Text('确认移除'),
-                        ),
-                      ],
-                    ),
-                  );
-                  if (confirmed == true) onAction('cancel');
-                },
+                icon: Icons.delete_outline,
+                onPressed: () => _confirmRemove(context),
               ),
               if (entry.status == DownloadStatus.done && entry.type != null)
-                IconButton(
+                _DownloadIconButton(
                   tooltip: entry.type == MediaType.anime ? '播放已下载视频' : '打开章节',
+                  icon: entry.type == MediaType.anime
+                      ? Icons.play_arrow_rounded
+                      : Icons.menu_book_outlined,
                   onPressed: onOpen,
-                  icon: Icon(
-                    entry.type == MediaType.anime
-                        ? Icons.play_arrow_rounded
-                        : Icons.menu_book_outlined,
-                  ),
                 ),
               if (entry.type == MediaType.manga &&
                   entry.status != DownloadStatus.done &&
@@ -790,10 +839,101 @@ class _DownloadChapterTile extends StatelessWidget {
                 _PartialChapterAction(entry: entry, onOpen: onOpen),
             ],
           ),
+          if (running) ...[
+            const SizedBox(height: AppSpacing.xxs),
+            LinearProgressIndicator(
+              value: row.progress.clamp(0.0, 1.0),
+              minHeight: 3,
+            ),
+          ],
+          if (row.retryAt != null &&
+              (entry.status == DownloadStatus.queued ||
+                  entry.status == DownloadStatus.failed)) ...[
+            const SizedBox(height: AppSpacing.xxs),
+            _RetryWaiting(at: row.retryAt!, count: row.retryCount),
+          ],
         ],
       ),
     );
   }
+
+  Future<void> _confirmRemove(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('移除章节下载？'),
+        content: Text('将移除「${entry.chapterTitle}」的任务与离线文件，无法撤销。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('保留'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('确认移除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) onAction('cancel');
+  }
+
+  void _showDetails(BuildContext context, {required bool hasError}) {
+    final row = entry.row;
+    final error = row.errorMessage?.trim();
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(entry.chapterTitle),
+        content: SingleChildScrollView(
+          child: SelectableText(
+            [
+              if (entry.volumeTitle?.isNotEmpty == true) entry.volumeTitle!,
+              '${entry.status.label} · ${(row.progress * 100).round()}%',
+              '${_bytes(row.receivedBytes)} / '
+                  '${row.totalBytes == null ? '未知大小' : _bytes(row.totalBytes!)}',
+              if (row.videoHeight != null && row.videoHeight! > 0)
+                '实际画质 ${row.videoHeight}p',
+              if (entry.type == MediaType.manga)
+                '已保存 ${row.completedPages} / ${row.totalPages ?? '?'} 页',
+              if (row.retryCount > 0) '已重试 ${row.retryCount} 次',
+              if (hasError && error != null) error,
+            ].join('\n\n'),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DownloadIconButton extends StatelessWidget {
+  const _DownloadIconButton({
+    required this.tooltip,
+    required this.icon,
+    required this.onPressed,
+    this.color,
+  });
+
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback? onPressed;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    tooltip: tooltip,
+    onPressed: onPressed,
+    icon: Icon(icon, size: 20, color: color),
+    visualDensity: VisualDensity.compact,
+    padding: EdgeInsets.zero,
+    constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+  );
 }
 
 class _RetryWaiting extends StatefulWidget {
@@ -863,10 +1003,10 @@ class _PartialChapterActionState extends State<_PartialChapterAction> {
   Widget build(BuildContext context) => FutureBuilder<bool>(
     future: _available,
     builder: (context, snapshot) => snapshot.data == true
-        ? IconButton(
+        ? _DownloadIconButton(
             onPressed: widget.onOpen,
             tooltip: '阅读已下载页面',
-            icon: const Icon(Icons.menu_book_outlined),
+            icon: Icons.menu_book_outlined,
           )
         : const SizedBox.shrink(),
   );

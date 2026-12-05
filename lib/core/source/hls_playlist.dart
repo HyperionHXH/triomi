@@ -1,10 +1,26 @@
-import '../../../core/models/media_type.dart';
-import '../../../core/models/source_exception.dart';
+import '../models/media_type.dart';
+import '../models/source_exception.dart';
+
+Uri resolveHlsUri(Uri base, String location, String sourceId) {
+  final uri = base.resolve(location.trim());
+  if (!const {'http', 'https'}.contains(uri.scheme) ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty ||
+      (base.scheme == 'https' && uri.scheme != 'https')) {
+    throw SourceException(
+      sourceId: sourceId,
+      type: SourceErrorType.parse,
+      message: 'HLS 地址无效或发生 HTTPS 降级',
+    );
+  }
+  return uri;
+}
 
 class HlsVariant {
-  const HlsVariant({required this.uri, required this.bandwidth});
+  const HlsVariant({required this.uri, required this.bandwidth, this.height});
   final Uri uri;
   final int bandwidth;
+  final int? height;
 }
 
 /// One independently cached resource; byte ranges become complete local files.
@@ -38,9 +54,33 @@ class HlsPlaylist {
   final List<String> localLines;
   bool get isMaster => variants.isNotEmpty;
   bool get isFragmentedMp4 => initSegment != null;
-  Uri? get bestVariant => variants.isEmpty
-      ? null
-      : variants.reduce((a, b) => b.bandwidth > a.bandwidth ? b : a).uri;
+  Uri? get bestVariant => selectVariant()?.uri;
+
+  /// Prefer the exact height, then the closest lower height (or lowest above).
+  /// Unlabelled masters retain their original highest-bandwidth behavior.
+  HlsVariant? selectVariant([int? preferredHeight]) {
+    HlsVariant? best;
+    for (final candidate in variants) {
+      final current = best;
+      if (current == null || _prefer(candidate, current, preferredHeight)) {
+        best = candidate;
+      }
+    }
+    return best;
+  }
+
+  static bool _prefer(HlsVariant a, HlsVariant b, int? target) {
+    final h = a.height;
+    final other = b.height;
+    if (target != null && h != other) {
+      if (h == null) return false;
+      if (other == null) return true;
+      if ((h <= target) != (other <= target)) return h <= target;
+      return h <= target ? h > other : h < other;
+    }
+    return a.bandwidth > b.bandwidth;
+  }
+
   static bool looksLikeHls(String body) =>
       body.trimLeft().startsWith('#EXTM3U');
   String offline(Map<String, String> files) => localLines
@@ -70,19 +110,11 @@ class HlsPlaylist {
         complete = false,
         external = false;
     var bandwidth = 0;
+    int? height;
     int? rangeLength, rangeOffset;
     Uri? previousRangeUri;
     var previousRangeEnd = 0;
-    Uri resolve(String value) {
-      final uri = base.resolve(value.trim());
-      if (!['http', 'https'].contains(uri.scheme) ||
-          uri.host.isEmpty ||
-          uri.userInfo.isNotEmpty ||
-          (base.scheme == 'https' && uri.scheme != 'https')) {
-        fail('HLS 地址无效或发生 HTTPS 降级');
-      }
-      return uri;
-    }
+    Uri resolve(String value) => resolveHlsUri(base, value, sourceId);
 
     HlsResource range(Uri uri, String value, {bool map = false}) {
       final parts = value.split('@');
@@ -117,7 +149,9 @@ class HlsPlaylist {
       if (!line.startsWith('#')) {
         final uri = resolve(line);
         if (nextVariant) {
-          variants.add(HlsVariant(uri: uri, bandwidth: bandwidth));
+          variants.add(
+            HlsVariant(uri: uri, bandwidth: bandwidth, height: height),
+          );
           nextVariant = false;
         } else {
           segments.add(uri);
@@ -136,8 +170,25 @@ class HlsPlaylist {
           local.add(add(resource));
         }
       } else if (line.startsWith('#EXT-X-STREAM-INF:')) {
+        if (nextVariant) fail('HLS 画质档位缺少地址');
         nextVariant = true;
         bandwidth = int.tryParse(_attribute(line, 'BANDWIDTH') ?? '') ?? 0;
+        final resolution = _attribute(line, 'RESOLUTION');
+        final dimensions = _resolution.firstMatch(resolution ?? '');
+        final width = dimensions == null ? null : int.tryParse(dimensions[1]!);
+        final parsedHeight = dimensions == null
+            ? null
+            : int.tryParse(dimensions[2]!);
+        height =
+            width != null &&
+                width > 0 &&
+                parsedHeight != null &&
+                parsedHeight > 0 &&
+                parsedHeight <= 16384
+            ? parsedHeight
+            : null;
+      } else if (line.startsWith('#EXT-X-I-FRAME-STREAM-INF:')) {
+        // Trick-play indexes are not full audiovisual renditions.
       } else if (line.startsWith('#EXT-X-MEDIA:')) {
         external |= _attribute(line, 'URI') != null;
       } else if (line.startsWith('#EXT-X-MAP:')) {
@@ -186,15 +237,19 @@ class HlsPlaylist {
     );
   }
 
+  static final _resolution = RegExp(r'^(\d+)[xX](\d+)$');
+
+  static final _attributes = RegExp(
+    r'(?:^|,)\s*([A-Z0-9-]+)\s*=\s*(?:"([^"]*)"|([^,]*))',
+    caseSensitive: false,
+  );
+
   static String? _attribute(String line, String name) {
-    final match = RegExp(
-      '\\b${RegExp.escape(name)}=("[^"]*"|[^,]*)',
-      caseSensitive: false,
-    ).firstMatch(line);
-    final value = match?[1];
-    if (value == null) return null;
-    return value.startsWith('"') && value.endsWith('"')
-        ? value.substring(1, value.length - 1)
-        : value.trim();
+    final start = line.indexOf(':') + 1;
+    if (start == 0) return null;
+    for (final match in _attributes.allMatches(line.substring(start))) {
+      if (match[1]!.toUpperCase() == name) return match[2] ?? match[3]!.trim();
+    }
+    return null;
   }
 }

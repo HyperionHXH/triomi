@@ -81,6 +81,8 @@ DownloadEntry _entry(
   DateTime? retryAt,
   int position = 0,
   double speed = 0,
+  double progress = 0.5,
+  int? videoHeight,
 }) => DownloadEntry(
   row: DownloadRow(
     id: id,
@@ -89,7 +91,7 @@ DownloadEntry _entry(
     chapterSourceId: 'chapter-source',
     chapterRemoteId: 'actual/$id',
     status: status.value,
-    progress: status == DownloadStatus.done ? 1 : 0.5,
+    progress: status == DownloadStatus.done ? 1 : progress,
     path: path,
     errorMessage: error,
     createdAt: DateTime(2026),
@@ -101,6 +103,7 @@ DownloadEntry _entry(
     completedPages: 1,
     totalPages: 2,
     speedBytesPerSecond: speed,
+    videoHeight: videoHeight,
   ),
   chapterTitle: 'Chapter $id',
   volumeTitle: 'Volume',
@@ -174,7 +177,7 @@ Future<void> _mount(
 }
 
 Future<void> _expand(WidgetTester tester) async {
-  await tester.tap(find.byType(ExpansionTile).first);
+  await tester.tap(find.byKey(const ValueKey('download-group-header')).first);
   // Start the expansion animation before advancing it.
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 300));
@@ -232,7 +235,7 @@ void main() {
       );
       await _expand(tester);
       expect(find.text('Chapter 1'), findsOneWidget);
-      expect(find.textContaining('3.0 KiB/s'), findsNWidgets(2));
+      expect(find.textContaining('3.0 KiB/s'), findsOneWidget);
       expect(find.text('HTTP 503'), findsNothing);
       await _tapVisible(tester, find.byTooltip('查看下载错误与详情').first);
       expect(find.textContaining('通知权限未授予，请允许后台下载'), findsOneWidget);
@@ -274,15 +277,57 @@ void main() {
       ]);
       await tester.pump();
       await _expand(tester);
-      expect(find.textContaining('1.0 KiB/s'), findsNWidgets(2));
+      expect(find.textContaining('1.0 KiB/s'), findsOneWidget);
       stream.add([
         _group(MediaType.anime, [
           _entry(1, DownloadStatus.running, type: MediaType.anime, speed: 5120),
         ]),
       ]);
       await tester.pump();
-      expect(find.textContaining('5.0 KiB/s'), findsNWidgets(2));
+      expect(find.textContaining('5.0 KiB/s'), findsOneWidget);
       expect(find.textContaining('1.0 KiB/s'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'expanded work hides aggregate progress and labels actual quality once',
+    (tester) async {
+      await _mount(
+        tester,
+        queue: _Queue(),
+        groups: [
+          _group(MediaType.anime, [
+            _entry(
+              1,
+              DownloadStatus.running,
+              type: MediaType.anime,
+              speed: 1024,
+              progress: 0.25,
+              videoHeight: 720,
+            ),
+            _entry(2, DownloadStatus.done, type: MediaType.anime),
+          ]),
+        ],
+      );
+      // Collapsed: one aggregate bar and one aggregate speed, no chapter rows.
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(find.textContaining('1.0 KiB/s'), findsOneWidget);
+      expect(find.text('720p'), findsNothing);
+      await _expand(tester);
+      // Expanded: the running chapter is the only progress and speed source.
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(find.textContaining('1.0 KiB/s'), findsOneWidget);
+      expect(find.textContaining('1/2 已完成'), findsOneWidget);
+      expect(find.text('Chapter 2'), findsOneWidget);
+      expect(find.text('720p'), findsOneWidget);
+      // Unknown/legacy heights stay unlabeled instead of inventing a quality.
+      expect(find.text('1080p'), findsNothing);
+      expect(find.textContaining('未知画质'), findsNothing);
+      await _tapVisible(tester, find.byTooltip('查看下载详情').first);
+      expect(find.textContaining('实际画质 720p'), findsOneWidget);
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 
@@ -435,9 +480,11 @@ void main() {
         );
         await _expand(tester);
         final tooltip = type == MediaType.anime ? '播放已下载视频' : '打开章节';
-        final open = find.byWidgetPredicate(
-          (widget) => widget is IconButton && widget.tooltip == tooltip,
-        ).last;
+        final open = find
+            .byWidgetPredicate(
+              (widget) => widget is IconButton && widget.tooltip == tooltip,
+            )
+            .last;
         expect(
           tester.widget<IconButton>(open).icon,
           isA<Icon>().having(

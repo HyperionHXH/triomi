@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:media_kit/media_kit.dart';
+
+import '../../../core/storage/storage_paths.dart';
 
 /// One owner for native open/stop, per-media readiness and terminal failures.
 /// Decoder diagnostic logs are not failure states. No readiness Future is
@@ -21,6 +24,7 @@ class DesktopPlaybackSession {
   String? _message;
   Completer<void>? _ready;
   Completer<void>? _cancelled;
+  String? _localHlsPath;
 
   NativePlayer get _native => player.platform as NativePlayer;
 
@@ -43,6 +47,12 @@ class DesktopPlaybackSession {
     _loaded = true;
     _unloaded = false;
     _message = null;
+    final path = _localHlsPath;
+    if (path != null) {
+      // media_kit adds a Win32 device prefix to the playlist entry. FFmpeg's
+      // HLS URL resolver can then resolve relative segments against `\\`.
+      await _native.setProperty('stream-open-filename', path);
+    }
   }
 
   Future<void> _onUnload() async {
@@ -56,6 +66,7 @@ class DesktopPlaybackSession {
     _message = null;
     _loaded = false;
     _unloaded = false;
+    _localHlsPath = null;
     if (!(_cancelled?.isCompleted ?? true)) _cancelled!.complete();
   }
 
@@ -63,6 +74,7 @@ class DesktopPlaybackSession {
     Media media, {
     Duration timeout = const Duration(seconds: 30),
     String? mimeType,
+    bool play = true,
   }) {
     reset();
     final generation = _generation;
@@ -82,8 +94,13 @@ class DesktopPlaybackSession {
       if (_disposed || generation != _generation) return;
       final ready = _ready = Completer<void>();
       ready.future.ignore(); // Attach before asynchronous native open can fail.
+      if (Platform.isWindows &&
+          mimeType == 'application/vnd.apple.mpegurl' &&
+          !media.uri.contains('://')) {
+        _localHlsPath = storagePathIdentity(media.uri).replaceAll('\\', '/');
+      }
       _active = true;
-      await player.open(media);
+      await player.open(media, play: play);
       if (_disposed || generation != _generation) return;
       await _check();
       await Future.any([ready.future, cancelled.future]).timeout(

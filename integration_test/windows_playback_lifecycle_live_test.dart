@@ -12,6 +12,7 @@ import 'package:media_kit/media_kit.dart';
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:triomi/core/models/chapter.dart';
+import 'package:triomi/core/storage/storage_paths.dart';
 import 'package:triomi/features/player/data/desktop_playback_session.dart';
 import 'package:triomi/features/player/windows_video_resolver.dart';
 
@@ -141,6 +142,29 @@ void main() {
         try {
           await monitor.open(
             Media('http://127.0.0.1:${server.port}/manifest'),
+            mimeType: 'application/vnd.apple.mpegurl',
+          );
+          await waitFor(
+            () => player.state.position > const Duration(milliseconds: 1500),
+          );
+          expect(
+            player.state.duration,
+            greaterThan(const Duration(seconds: 3)),
+          );
+          final deep = Directory(
+            '${root.path}/${List.filled(3, 'archive-${'a' * 63}').join('/')}',
+          );
+          await Directory(storageFilePath(deep.path)).create(recursive: true);
+          await File(storageFilePath('${deep.path}/part.aac'))
+              .writeAsBytes(segment);
+          final offline = File(storageFilePath('${deep.path}/video.m3u8'));
+          await offline.writeAsString(
+            '#EXTM3U\n#EXT-X-TARGETDURATION:2\n'
+            '${List.filled(4, '#EXTINF:1.0,\npart.aac\n').join()}'
+            '#EXT-X-ENDLIST\n',
+          );
+          await monitor.open(
+            Media(Uri.file(storagePathIdentity(offline.path)).toString()),
             mimeType: 'application/vnd.apple.mpegurl',
           );
           await waitFor(

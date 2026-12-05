@@ -211,6 +211,10 @@ void main() {
     expect(download['completed_pages'], 0);
     expect(download['total_pages'], isNull);
     expect(download['speed_bytes_per_second'], 0);
+    expect(download['preferred_height'], isNull);
+    expect(download['video_height'], isNull);
+    expect(download['status'], 'done');
+    expect(download['finished_at'], 1727000555);
     raw.close();
   });
 

@@ -35,6 +35,17 @@ void main() {
     await docs.delete(recursive: true);
   });
 
+  Uint8List zipOf(Map<String, Object?> payload) => Uint8List.fromList(
+    ZipEncoder().encode(
+      Archive()..addFile(
+        ArchiveFile.bytes(
+          BackupService.dataFileName,
+          Uint8List.fromList(utf8.encode(jsonEncode(payload))),
+        ),
+      ),
+    ),
+  );
+
   test('completed manga media restores to new local paths; partial/broken indexes never become done', () async {
     final source = openTestDatabase(), target = openTestDatabase();
     addTearDown(source.close);
@@ -230,6 +241,80 @@ void main() {
     expect(await file.readAsBytes(), [9, 8, 7]);
     expect((await db.select(db.downloads).get()).single.path, file.path);
   });
+
+  test('download quality round-trips through backup and rejects out-of-range heights', () async {
+    final source = openTestDatabase(), target = openTestDatabase();
+    final legacy = openTestDatabase(), forged = openTestDatabase();
+    addTearDown(source.close);
+    addTearDown(target.close);
+    addTearDown(legacy.close);
+    addTearDown(forged.close);
+    final root = await Directory('${docs.path}/quality').create();
+    final media = await Directory('${root.path}/chapter').create();
+    await File('${media.path}/page.png').writeAsBytes([1, 2, 3]);
+    await DownloadManifest.write(
+      directory: media.path,
+      files: ['page.png'],
+      title: 'Page',
+    );
+    final repository = DownloadRepository(source);
+    final id = await repository.enqueue(
+      sourceId: 's',
+      remoteId: 'b',
+      chapter: const Chapter(sourceId: 's', remoteId: 'c', title: 'Ep'),
+      preferredHeight: 1080,
+    );
+    await repository.markDone(id, path: media.path, videoHeight: 720);
+    BackupService service(AppDatabase db, Directory files) => BackupService(
+      database: db,
+      preferences: memoryPreferences(),
+      http: FakeHttpClient(
+        (_) async => const SourceResponse(statusCode: 200, body: ''),
+      ),
+      downloadFiles: DownloadBackupFiles(files),
+    );
+    final backup = await service(
+      source,
+      root,
+    ).exportToFile(includeCovers: false, includeDownloadedMedia: true);
+    final payload = BackupService.validatedPayload(
+      await File(backup.path).readAsBytes(),
+    );
+    final row = (payload['downloadRows'] as List).single as Map;
+    expect(row['preferredHeight'], 1080);
+    expect(row['videoHeight'], 720);
+    final restoredRoot = Directory('${docs.path}/quality-restored');
+    await service(target, restoredRoot).importFromFile(backup.path);
+    final restored = (await target.select(target.downloads).get()).single;
+    expect(restored.status, 'done');
+    expect(restored.preferredHeight, 1080);
+    expect(restored.videoHeight, 720);
+
+    // Older backups carry no quality fields: restore unknown, never a guess.
+    row
+      ..remove('preferredHeight')
+      ..remove('videoHeight')
+      ..remove('mediaFiles');
+    await service(
+      legacy,
+      Directory('${docs.path}/quality-legacy'),
+    ).importFromBytes(zipOf(payload));
+    final old = (await legacy.select(legacy.downloads).get()).single;
+    expect(old.preferredHeight, isNull);
+    expect(old.videoHeight, isNull);
+
+    for (final (preferred, video) in [(0, 720), (1080, 20000)]) {
+      row['preferredHeight'] = preferred;
+      row['videoHeight'] = video;
+      await expectLater(
+        service(forged, Directory('${docs.path}/quality-forged'))
+            .importFromBytes(zipOf(payload)),
+        throwsA(isA<FormatException>()),
+      );
+      expect(await forged.select(forged.downloads).get(), isEmpty);
+    }
+  });
+
   test('HLS preserves local dependencies and checksums; corrupt segments stay paused', () async {
     final db = openTestDatabase(), target = openTestDatabase();
     addTearDown(db.close);

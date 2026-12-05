@@ -18,6 +18,7 @@ import '../../core/source/kazumi_source.dart';
 import '../../core/source/source_api.dart';
 import '../../core/source/source_providers.dart';
 import '../../core/source/source_registry.dart';
+import '../../core/storage/preferences.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/app_card.dart';
@@ -53,6 +54,28 @@ import 'chapter_download_picker.dart';
 part 'detail_presentations.dart';
 part 'detail_catalog.dart';
 part 'detail_chapter_actions.dart';
+
+/// 动画下载画质偏好：0 表示交给来源选择，其他值为目标高度。
+const _downloadQualityPreferenceKey = 'downloads.animeQuality';
+const _downloadQualityAuto = 0;
+const _downloadQualityDefault = 1080;
+const _downloadQualityOptions = <int, String>{
+  _downloadQualityAuto: '自动（来源默认）',
+  2160: '2160p',
+  1440: '1440p',
+  1080: '1080p',
+  720: '720p',
+  480: '480p',
+  360: '360p',
+  240: '240p',
+};
+
+int _rememberedDownloadQuality(Preferences preferences) {
+  final stored = preferences.get<int>(_downloadQualityPreferenceKey);
+  return stored != null && _downloadQualityOptions.containsKey(stored)
+      ? stored
+      : _downloadQualityDefault;
+}
 
 /// 详情页：作品信息 + 章节目录。
 ///
@@ -698,6 +721,9 @@ class _DetailPageState extends ConsumerState<DetailPage> {
               .length
         : 0;
 
+    var quality = item.type == MediaType.anime
+        ? _rememberedDownloadQuality(ref.read(preferencesProvider))
+        : _downloadQualityDefault;
     final confirmed = item.type != MediaType.anime && selectedChapterIds != null
         ? true
         : await showDialog<bool>(
@@ -708,14 +734,51 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                     ? '按卷缓存正文'
                     : '下载所选${item.type == MediaType.anime ? '剧集' : '章节'}',
               ),
-              content: Text(
-                '${item.type == MediaType.novel ? '将按 $volumeCount 卷缓存 ${downloadable.length} 章。' : '将下载 ${downloadable.length} $unit。'}\n'
-                '${switch (item.type) {
-                  MediaType.novel => '正文与来源要求的字体会保存在本机，仍需正常阅读权限。',
-                  MediaType.anime => '剧集视频会存到应用目录（只下明文线路）。',
-                  MediaType.manga => '漫画图片会存到应用目录。',
-                }}\n'
-                '跳过锁定章节，进度可在「下载管理」查看。',
+              content: StatefulBuilder(
+                builder: (context, setDialogState) => Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (item.type == MediaType.anime)
+                      Text('将下载 ${downloadable.length} 集。')
+                    else
+                      Text(
+                        '${item.type == MediaType.novel ? '将按 $volumeCount 卷缓存 ${downloadable.length} 章。' : '将下载 ${downloadable.length} $unit。'}\n'
+                        '${switch (item.type) {
+                          MediaType.novel => '正文与来源要求的字体会保存在本机，仍需正常阅读权限。',
+                          MediaType.manga => '漫画图片会存到应用目录。',
+                          MediaType.anime => '',
+                        }}\n'
+                        '跳过锁定章节，进度可在「下载管理」查看。',
+                      ),
+                    if (item.type == MediaType.anime) ...[
+                      const SizedBox(height: AppSpacing.md),
+                      DropdownButtonFormField<int>(
+                        key: const ValueKey('detail-download-quality'),
+                        initialValue: quality,
+                        isExpanded: true,
+                        decoration: const InputDecoration(labelText: '目标画质'),
+                        items: [
+                          for (final option in _downloadQualityOptions.entries)
+                            DropdownMenuItem(
+                              value: option.key,
+                              child: Text(option.value),
+                            ),
+                        ],
+                        onChanged: (value) {
+                          if (value != null) {
+                            setDialogState(() => quality = value);
+                          }
+                        },
+                      ),
+                      const SizedBox(height: AppSpacing.xxs),
+                      Text(
+                        '无同档时使用可用画质。',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ],
+                ),
               ),
               actions: <Widget>[
                 TextButton(
@@ -731,6 +794,15 @@ class _DetailPageState extends ConsumerState<DetailPage> {
             ),
           );
     if (confirmed != true || !mounted) return;
+    if (item.type == MediaType.anime) {
+      await ref
+          .read(preferencesProvider)
+          .set(_downloadQualityPreferenceKey, quality);
+    }
+    final preferredHeight =
+        item.type == MediaType.anime && quality != _downloadQualityAuto
+        ? quality
+        : null;
     // Keep active and completed queue entries untouched on repeated requests.
     final resumable = <int>[];
     if (item.type != MediaType.anime) {
@@ -781,6 +853,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
       item: item,
       chapters: data.chapters,
       selectedChapterIds: downloadable,
+      preferredHeight: preferredHeight,
     );
     // Enqueue is committed after the guards above. Finish with this captured
     // controller even if the page leaves or refreshes while it awaits storage:
@@ -1197,10 +1270,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
               if (item.type != MediaType.anime || _animeSection == 'info') ...[
                 for (final section in <Widget>[
                   if (item.type == MediaType.anime)
-                    _AnimeHero(
-                      item: item,
-                      onPlay: _continueAnime,
-                    )
+                    _AnimeHero(item: item, onPlay: _continueAnime)
                   else if (item.type == MediaType.manga)
                     _MangaHeader(
                       data: data,
@@ -1307,12 +1377,18 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                     ),
                   if (item.type == MediaType.anime)
                     ListTile(
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 24,
+                      ),
                       leading: const Icon(Icons.video_library_outlined),
-                      title: Text(_playback?.sourceName.isNotEmpty == true
-                          ? _playback!.sourceName : '播放来源'),
+                      title: Text(
+                        _playback?.sourceName.isNotEmpty == true
+                            ? _playback!.sourceName
+                            : '播放来源',
+                      ),
                       subtitle: _playback?.item?.title == item.title
-                          ? null : Text(_playback?.item?.title ?? ''),
+                          ? null
+                          : Text(_playback?.item?.title ?? ''),
                       trailing: TextButton(
                         onPressed: _chooseSource,
                         child: Text(_playback == null ? '选择来源' : '更换来源'),

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:drift/drift.dart';
 
 import '../../../core/db/app_database.dart';
+import '../../../core/db/download_quality.dart';
 import '../../../core/models/chapter.dart';
 import '../../../core/models/media_item.dart';
 import '../../../core/models/media_type.dart';
@@ -106,6 +107,7 @@ class DownloadRepository {
     required String sourceId,
     required String remoteId,
     required Chapter chapter,
+    int? preferredHeight,
   }) async {
     final existing = await findRow(
       sourceId: sourceId,
@@ -131,6 +133,7 @@ class DownloadRepository {
             status: DownloadStatus.queued.value,
             createdAt: DateTime.now(),
             queuePosition: Value(await _nextPosition()),
+            preferredHeight: Value(preferredHeight),
           ),
         );
   }
@@ -298,19 +301,40 @@ class DownloadRepository {
     ),
   );
 
-  Future<void> markDone(int id, {String? path, bool onlyRunning = false}) =>
-      (onlyRunning ? _updateRunning : _update)(
-        id,
-        DownloadsCompanion(
-          status: const Value('done'),
-          progress: const Value(1),
-          path: Value(path),
-          finishedAt: Value(DateTime.now()),
-          errorMessage: const Value(null),
-          retryAt: const Value(null),
-          speedBytesPerSecond: const Value(0),
-        ),
-      );
+  Future<void> markDone(
+    int id, {
+    String? path,
+    bool onlyRunning = false,
+    int? videoHeight,
+  }) => (onlyRunning ? _updateRunning : _update)(
+    id,
+    DownloadsCompanion(
+      status: const Value('done'),
+      progress: const Value(1),
+      path: Value(path),
+      videoHeight:
+          videoHeight == null || !isValidDownloadVideoHeight(videoHeight)
+          ? const Value.absent()
+          : Value(videoHeight),
+      finishedAt: Value(DateTime.now()),
+      errorMessage: const Value(null),
+      retryAt: const Value(null),
+      speedBytesPerSecond: const Value(0),
+    ),
+  );
+
+  /// Backfill an actual height measured from published local bytes, but never
+  /// rewrite an already completed record or a known resolution.
+  Future<void> recordLocalVideoHeight(int id, int height) {
+    if (!isValidDownloadVideoHeight(height)) return Future<void>.value();
+    return (_db.update(_db.downloads)..where(
+          (table) =>
+              table.id.equals(id) &
+              table.status.equals(DownloadStatus.done.value) &
+              table.videoHeight.isNull(),
+        ))
+        .write(DownloadsCompanion(videoHeight: Value(height)));
+  }
 
   Future<void> markFailed(int id, String message) => _update(
     id,

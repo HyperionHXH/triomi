@@ -7,6 +7,7 @@ import 'package:drift/drift.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../db/app_database.dart';
+import '../db/download_quality.dart';
 import '../db/legacy_category_scopes.dart';
 import '../models/manga_metadata_override.dart';
 import '../models/media_type.dart';
@@ -590,6 +591,8 @@ class BackupService {
             'totalBytes': row.totalBytes,
             'completedPages': row.completedPages,
             'totalPages': row.totalPages,
+            'preferredHeight': row.preferredHeight,
+            'videoHeight': row.videoHeight,
             'createdAt': row.createdAt.toIso8601String(),
             'mediaFiles': ?media[row.id],
           },
@@ -1825,6 +1828,8 @@ class BackupService {
                 remote = row['remoteId'] as String,
                 chapterSource = row['chapterSourceId'] as String,
                 chapter = row['chapterRemoteId'] as String;
+            final preferredHeight = _videoHeightOf(row['preferredHeight']);
+            final videoHeight = _videoHeightOf(row['videoHeight']);
             final existing =
                 await (database.select(database.downloads)..where(
                       (t) =>
@@ -1872,6 +1877,12 @@ class BackupService {
                   status: const Value('done'),
                   progress: const Value(1),
                   path: Value(restoredPath),
+                  preferredHeight: existing.preferredHeight == null
+                      ? Value(preferredHeight)
+                      : const Value.absent(),
+                  videoHeight: existing.videoHeight == null
+                      ? Value(videoHeight)
+                      : const Value.absent(),
                   errorMessage: const Value(null),
                   receivedBytes: Value(
                     (row['receivedBytes'] as num?)?.toInt() ?? 0,
@@ -1918,6 +1929,12 @@ class BackupService {
                           : (row['completedPages'] as num?)?.toInt() ?? 0,
                     ),
                     totalPages: Value((row['totalPages'] as num?)?.toInt()),
+                    preferredHeight: Value(preferredHeight),
+                    // A pathless placeholder has no local bytes; claiming an
+                    // actual resolution there would misreport an unknown.
+                    videoHeight: Value(
+                      restoredPath == null ? null : videoHeight,
+                    ),
                     createdAt: _dateOf(row['createdAt']) ?? _oldestTimestamp,
                     errorMessage: Value(
                       restoredPath == null
@@ -2192,6 +2209,14 @@ class BackupService {
       throw const FormatException('漫画区域锚点无效');
     }
     return value;
+  }
+
+  static int? _videoHeightOf(Object? raw) {
+    if (raw == null) return null;
+    if (raw is! int || !isValidDownloadVideoHeight(raw)) {
+      throw const FormatException('下载画质高度无效');
+    }
+    return raw;
   }
 
   static DateTime? _dateOf(Object? raw) =>

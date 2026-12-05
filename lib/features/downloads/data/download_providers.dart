@@ -239,6 +239,7 @@ class DownloadController extends AsyncNotifier<List<DownloadGroup>> {
     required MediaItem item,
     required List<Chapter> chapters,
     Set<String>? selectedChapterIds,
+    int? preferredHeight,
   }) async {
     final library = ref.read(libraryRepositoryProvider);
     await library.cacheItem(item);
@@ -247,7 +248,12 @@ class DownloadController extends AsyncNotifier<List<DownloadGroup>> {
       itemRemoteId: item.remoteId,
       chapters: chapters,
     );
-    return _enqueueChapters(item, chapters, selectedChapterIds);
+    return _enqueueChapters(
+      item,
+      chapters,
+      selectedChapterIds,
+      preferredHeight: preferredHeight,
+    );
   }
 
   /// Use the current local directory without rewriting it during an update.
@@ -261,8 +267,9 @@ class DownloadController extends AsyncNotifier<List<DownloadGroup>> {
   Future<int> _enqueueChapters(
     MediaItem item,
     List<Chapter> chapters,
-    Set<String>? selectedChapterIds,
-  ) async {
+    Set<String>? selectedChapterIds, {
+    int? preferredHeight,
+  }) async {
     var added = 0;
     for (final chapter in chapters) {
       if (chapter.locked ||
@@ -278,6 +285,7 @@ class DownloadController extends AsyncNotifier<List<DownloadGroup>> {
         sourceId: item.sourceId,
         remoteId: item.remoteId,
         chapter: chapter,
+        preferredHeight: preferredHeight,
       );
       if (id > 0) added += 1;
     }

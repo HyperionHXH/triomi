@@ -10,12 +10,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../../core/db/app_database.dart' show DownloadRow;
 import '../../core/models/chapter.dart';
 import '../../core/models/media_item.dart';
 import '../../core/models/media_type.dart';
 import '../../core/models/source_exception.dart';
 import '../../core/models/video_resolve_cancellation.dart';
 import '../../core/platform/platform_channel.dart';
+import '../../core/source/hls_manifest_client.dart';
+import '../../core/source/hls_playlist.dart';
+import '../../core/source/http_client.dart';
 import '../../core/source/source_api.dart';
 import '../../core/source/source_providers.dart';
 import '../../core/source/source_registry.dart';
@@ -131,6 +135,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
 
   List<PlaySource> _lines = const <PlaySource>[];
   int _lineIndex = 0;
+  SourceRequestCancellation? _qualityProbe;
+  PlaySource? _qualityMaster;
+  Map<int, HlsVariant> _qualities = const {};
+  DownloadRow? _localVideoRow;
+  int _qualityHeight = 0;
 
   bool _chromeVisible = true;
   bool _danmakuOn = true;
@@ -348,6 +357,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
 
   void _onPosition(Duration position) {
     if (_awaitingPlaybackStart || _scrubbing) return;
+    if (_localVideoRow != null) _recordLocalHeight(_player.state.videoParams.h);
     _position = position;
     if (_chapterCompleted &&
         _playing &&
@@ -361,6 +371,26 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       rate: _holdingSpeed ? _settings.holdSpeed : _speed,
     );
     if (mounted) setState(() {});
+  }
+
+  void _recordLocalHeight(int? height) {
+    final row = _localVideoRow;
+    if (row == null || height == null || height <= 0 || height > 16384) return;
+    _localVideoRow = null;
+    unawaited(
+      ref
+          .read(downloadRepositoryProvider)
+          .recordLocalVideoHeight(row.id, height)
+          .catchError((Object error, StackTrace stack) {
+            FlutterError.reportError(
+              FlutterErrorDetails(
+                exception: error,
+                stack: stack,
+                library: 'offline video metadata',
+              ),
+            );
+          }),
+    );
   }
 
   void _onMediaVolume(_MediaVolumeState state) {
@@ -377,6 +407,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     _duration = state.duration;
     _bufferedPosition = state.bufferedPosition;
     _playing = state.playing;
+    _recordLocalHeight(state.videoHeight);
     _syncDanmakuDensity();
     // Notification/Bluetooth replay seeks the native player without using the
     // in-app seek controls. Resume normal progress once replay actually starts.
@@ -445,6 +476,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     final seq = ++_loadSeq;
     ++_resolveSeq;
     _desktopResolve?.cancel('已切换剧集或重新加载');
+    _clearQualities();
+    _localVideoRow = null;
     _desktopErrors?.reset();
     final chapter = _chapter;
     _awaitingPlaybackStart = true;
@@ -485,12 +518,29 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           .localVideoPath(_item.sourceId, chapter.remoteId);
       if (!mounted || seq != _loadSeq) return;
       if (localPath != null) {
+        final row = await ref
+            .read(downloadRepositoryProvider)
+            .findRow(
+              sourceId: _item.sourceId,
+              remoteId: _item.remoteId,
+              chapterRemoteId: chapter.remoteId,
+            );
+        if (!mounted || seq != _loadSeq) return;
+        if (row != null &&
+            row.status == 'done' &&
+            row.videoHeight == null &&
+            row.path == localPath) {
+          _localVideoRow = row;
+        }
         _lines = const <PlaySource>[];
         await _openLine(
           Uri.file(storagePathIdentity(localPath)).toString(),
           startPosition: startPosition,
         );
         if (mounted && seq == _loadSeq) {
+          if (!_useNativeAndroidVideo) {
+            _recordLocalHeight(_player.state.videoParams.h);
+          }
           setState(() {
             _loading = false;
             _chromeVisible = true;
@@ -727,8 +777,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     String url, {
     PlaySource? line,
     Duration startPosition = Duration.zero,
+    bool play = true,
+    bool qualitySwitch = false,
   }) async {
     _clearTransientInput();
+    if (!qualitySwitch) _clearQualities();
     _windowsSystemMedia?.replace();
     _windowsMediaStopped = false;
     _prepareTimer?.cancel();
@@ -804,6 +857,20 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             mediaUri.host.isEmpty)) {
       throw StateError('播放来源没有返回有效的视频地址，请更换来源或剧集');
     }
+    final hls = isHlsUri(mediaUri) || isHlsMime(mimeType);
+    if (hls) mimeType = 'application/vnd.apple.mpegurl';
+    if (!qualitySwitch &&
+        (mediaUri.scheme == 'http' || mediaUri.scheme == 'https') &&
+        mediaUri.userInfo.isEmpty &&
+        hls) {
+      final master = PlaySource(
+        name: line?.name ?? '',
+        url: url,
+        headers: headers,
+        mimeType: 'application/vnd.apple.mpegurl',
+      );
+      unawaited(_probeQualities(master, mediaUri, seq));
+    }
     _position = startPosition;
     _chapterCompleted = false;
     _resumeStart = startPosition;
@@ -823,6 +890,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         headers: headers,
         mimeType: mimeType,
         startPosition: startPosition,
+        play: play,
         title: '${_item.title} · ${_chapter.title}',
       );
     } else {
@@ -832,11 +900,69 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       await _desktopErrors!.open(
         Media(url, httpHeaders: headers, start: startPosition),
         mimeType: mimeType,
+        play: play,
       );
       if (!mounted || seq != _resolveSeq) return;
       _awaitingPlaybackStart = false;
     }
     await _applyControls();
+  }
+
+  void _clearQualities() {
+    _qualityProbe?.cancel();
+    _qualityProbe = null;
+    _qualityMaster = null;
+    _qualities = const {};
+    _qualityHeight = 0;
+  }
+
+  Future<void> _probeQualities(PlaySource master, Uri uri, int seq) async {
+    final owner = _qualityProbe = SourceRequestCancellation();
+    try {
+      final playlist =
+          await fetchHlsManifest(
+            http: ref.read(sourceHttpClientProvider),
+            sourceId: _item.sourceId,
+            uri: uri,
+            cancellation: owner,
+            headersFor: (target) async =>
+                mediaHeadersForOrigin(master.headers, uri, target),
+          ).timeout(
+            const Duration(seconds: 5),
+            onTimeout: () {
+              owner.cancel();
+              throw TimeoutException('读取画质超时');
+            },
+          );
+      if (!mounted ||
+          seq != _resolveSeq ||
+          owner.cancelled ||
+          playlist.externalRenditions ||
+          playlist.encrypted) {
+        return;
+      }
+      final variants = <int, HlsVariant>{};
+      for (final v in playlist.variants) {
+        final height = v.height;
+        if (height != null &&
+            (variants[height]?.bandwidth ?? -1) < v.bandwidth) {
+          variants[height] = v;
+        }
+      }
+      if (variants.length < 2) return;
+      setState(() {
+        _qualityMaster = master;
+        _qualities = variants;
+      });
+    } on SourceException {
+      // Stream playback remains independent of optional manifest discovery.
+    } on FormatException {
+      // The decoder may accept playlists that are outside our offline parser.
+    } on TimeoutException {
+      // Never block playback while discovering optional quality choices.
+    } finally {
+      if (identical(_qualityProbe, owner)) _qualityProbe = null;
+    }
   }
 
   void _configureDanmaku({bool force = false}) {
@@ -1662,6 +1788,15 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                             lineName: _lines.length > 1
                                 ? _lines[_lineIndex].name
                                 : null,
+                            qualityName:
+                                _qualities.isEmpty ||
+                                    _loading ||
+                                    _awaitingPlaybackStart ||
+                                    _error != null
+                                ? null
+                                : _qualityHeight == 0
+                                ? '自动'
+                                : '${_qualityHeight}p',
                             onSettingsChanged: _changeMenuSettings,
                             onAction: _runMenuAction,
                             onVisibilityChanged: _menuVisibilityChanged,
@@ -2007,6 +2142,58 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     }
   }
 
+  Future<void> _pickQuality() async {
+    final master = _qualityMaster;
+    if (master == null) return;
+    final generation = _loadSeq;
+    final heights = _qualities.keys.toList()..sort((a, b) => b.compareTo(a));
+    final selected = await _pickPlayerOption('画质', _qualityHeight, [
+      0,
+      ...heights,
+    ], (height) => height == 0 ? '自动' : '${height}p');
+    if (!mounted ||
+        generation != _loadSeq ||
+        selected == null ||
+        selected == _qualityHeight ||
+        _error != null) {
+      return;
+    }
+    final origin = Uri.parse(master.url);
+    final target = selected == 0 ? origin : _qualities[selected]!.uri;
+    final position = _position;
+    final play = _useNativeAndroidVideo
+        ? _nativeVideoController.playWhenReady
+        : _player.state.playing;
+    final seq = ++_loadSeq;
+    setState(() {
+      _qualityHeight = selected;
+      _loading = true;
+    });
+    try {
+      await _openLine(
+        target.toString(),
+        line: PlaySource(
+          name: master.name,
+          url: target.toString(),
+          mimeType: master.mimeType,
+          headers: mediaHeadersForOrigin(master.headers, origin, target),
+        ),
+        startPosition: position,
+        play: play,
+        qualitySwitch: true,
+      );
+    } catch (error) {
+      if (mounted && seq == _loadSeq) {
+        setState(() => _error = SourceException.sanitizeMessage('$error'));
+      }
+    } finally {
+      if (mounted && seq == _loadSeq) {
+        setState(() => _loading = false);
+        _updateWindowsSystemMedia();
+      }
+    }
+  }
+
   bool get _usesSidePanel => !_inPip && _sidePanelLayout;
 
   Future<void> _showEpisodes() async {
@@ -2203,6 +2390,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           await _enterPip();
         case PlayerMenuAction.line:
           await _pickLine();
+        case PlayerMenuAction.quality:
+          await _pickQuality();
         case PlayerMenuAction.retry:
           await _load();
         case PlayerMenuAction.danmakuSettings:
@@ -2304,6 +2493,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     if (_holdingSpeed) unawaited(_holdSpeed(false));
     ++_brightnessRevision;
     _desktopResolve?.cancel('播放器已关闭');
+    _qualityProbe?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     FocusManager.instance.removeEarlyKeyEventHandler(_onWindowsKey);
     unawaited(_setWindowsKeepAwake(false));
@@ -2581,6 +2771,7 @@ class _NativeVideoState {
     required this.duration,
     required this.bufferedPosition,
     required this.playing,
+    required this.videoHeight,
     this.mediaVolume,
   });
 
@@ -2588,6 +2779,7 @@ class _NativeVideoState {
   final Duration duration;
   final Duration bufferedPosition;
   final bool playing;
+  final int videoHeight;
   final _MediaVolumeState? mediaVolume;
 }
 
@@ -2614,6 +2806,8 @@ class _NativeAndroidVideoController {
   String? _pendingMimeType;
   Map<String, String> _pendingHeaders = const {};
   Duration _pendingStartPosition = Duration.zero;
+  bool _pendingPlay = true;
+  bool get playWhenReady => _pendingPlay;
   bool _disposed = false;
 
   void attach(int id) {
@@ -2628,12 +2822,15 @@ class _NativeAndroidVideoController {
           ? Map<Object?, Object?>.from(call.arguments as Map)
           : const <Object?, Object?>{};
       switch (call.method) {
-        case 'state':
-          onState(_stateFrom(args));
-          _pendingStartPosition = _stateFrom(args).position;
-        case 'prepared':
-          onPrepared(_stateFrom(args));
-          _pendingStartPosition = _stateFrom(args).position;
+        case 'state' || 'prepared':
+          final state = _stateFrom(args);
+          _pendingStartPosition = state.position;
+          _pendingPlay = args['playWhenReady'] as bool? ?? state.playing;
+          if (call.method == 'prepared') {
+            onPrepared(state);
+          } else {
+            onState(state);
+          }
         case 'completed':
           onState(_stateFrom(args));
           onCompleted();
@@ -2658,6 +2855,7 @@ class _NativeAndroidVideoController {
           headers: _pendingHeaders,
           mimeType: _pendingMimeType,
           startPosition: _pendingStartPosition,
+          play: _pendingPlay,
           title: _pendingTitle,
         ).catchError((Object error) => onError('打开视频失败：$error')),
       );
@@ -2689,6 +2887,7 @@ class _NativeAndroidVideoController {
       duration: Duration(milliseconds: number('duration')),
       bufferedPosition: Duration(milliseconds: number('bufferedPosition')),
       playing: args['playing'] == true,
+      videoHeight: number('videoHeight'),
       mediaVolume: args.containsKey('mediaVolume')
           ? _MediaVolumeState.fromMap(args)
           : null,
@@ -2700,6 +2899,7 @@ class _NativeAndroidVideoController {
     Map<String, String> headers = const {},
     String? mimeType,
     Duration startPosition = Duration.zero,
+    bool play = true,
     String title = 'Triomi',
   }) async {
     if (_disposed) return;
@@ -2707,6 +2907,7 @@ class _NativeAndroidVideoController {
     _pendingHeaders = headers;
     _pendingMimeType = mimeType;
     _pendingStartPosition = startPosition;
+    _pendingPlay = play;
     _pendingTitle = title;
     final channel = _channel;
     if (channel == null) return;
@@ -2715,12 +2916,20 @@ class _NativeAndroidVideoController {
       'headers': headers,
       'mimeType': ?mimeType,
       'startMilliseconds': startPosition.inMilliseconds,
+      'play': play,
       'title': title,
     });
   }
 
-  Future<void> play() async => _invoke('play');
-  Future<void> pause() async => _invoke('pause');
+  Future<void> play() {
+    _pendingPlay = true;
+    return _invoke('play');
+  }
+
+  Future<void> pause() {
+    _pendingPlay = false;
+    return _invoke('pause');
+  }
 
   Future<void> seek(Duration position) => _invoke('seek', <String, Object?>{
     'milliseconds': position.inMilliseconds,
