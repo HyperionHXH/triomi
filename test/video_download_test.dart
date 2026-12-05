@@ -562,6 +562,36 @@ seg-1.ts
       expect(await repository.localVideoPath('fake-anime', 'ep1'), file.path);
     });
 
+    test('old iOS container paths resolve only the requested work and episode source', () async {
+      final db = openTestDatabase();
+      addTearDown(db.close);
+      final root = Directory('${tempDir.path}/Documents')..createSync();
+      final repo = DownloadRepository(db, iosDocuments: () async => root);
+      const old = '/private/var/mobile/Containers/Data/Application/'
+          '01234567-89ab-cdef-0123-456789abcdef/Documents';
+      const directory = 'downloads/anime/work/episode';
+      final video = File('${root.path}/$directory/video.mp4');
+      await video.parent.create(recursive: true);
+      await video.writeAsBytes([1, 2, 3]);
+      final wrong = File('${root.path}/other.mp4')..writeAsBytesSync([4]);
+      for (final (work, chapterSource, path) in [
+        ('another', 'episode-source', wrong.path),
+        ('work', 'another-source', wrong.path),
+        ('work', 'episode-source', '$old/$directory/video.mp4'),
+      ]) {
+        await db.into(db.downloads).insert(DownloadsCompanion.insert(
+          sourceId: 'site', remoteId: work, chapterSourceId: chapterSource,
+          chapterRemoteId: '1', status: 'done', path: Value(path),
+          createdAt: DateTime(2026),
+        ));
+      }
+      Future<String?> lookup() => repo.localVideoPath('site', '1',
+        workId: 'work', chapterSourceId: 'episode-source');
+      expect(await lookup(), File(await video.resolveSymbolicLinks()).path);
+      await video.delete();
+      expect(await lookup(), isNull);
+    });
+
     test('removeFiles 能删文件也能删目录', () async {
       final file = File('${tempDir.path}${Platform.pathSeparator}video.mp4')
         ..writeAsBytesSync(<int>[1]);

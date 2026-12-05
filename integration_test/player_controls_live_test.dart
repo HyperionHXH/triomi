@@ -29,8 +29,10 @@ class _LocalVideo extends DownloadRepository {
   @override
   Future<String?> localVideoPath(
     String sourceId,
-    String chapterRemoteId,
-  ) async => File('tools/fixture_media/sample.mp4').absolute.path;
+    String chapterRemoteId, {
+    String? workId,
+    String? chapterSourceId,
+  }) async => File('tools/fixture_media/sample.mp4').absolute.path;
 }
 
 void main() {

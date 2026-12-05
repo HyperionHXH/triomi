@@ -429,6 +429,8 @@ void main() {
           groups: [
             _group(type, [
               _entry(1, DownloadStatus.done, type: type),
+              if (type == MediaType.anime)
+                _entry(3, DownloadStatus.paused, type: type),
               _entry(2, DownloadStatus.done, type: type),
             ]),
           ],
@@ -459,6 +461,8 @@ void main() {
             index = (routed as MangaReaderArgs).initialIndex;
           case MediaType.anime:
             expect(routed, isA<PlayerArgs>());
+            expect((routed as PlayerArgs).offlineOnly, isTrue);
+            expect((routed as PlayerArgs).chapters.map((c) => c.remoteId), ['actual/1', 'actual/2']);
             chapters = (routed as PlayerArgs).chapters;
             index = (routed as PlayerArgs).initialIndex;
           case MediaType.novel:

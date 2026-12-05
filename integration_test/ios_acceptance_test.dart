@@ -15,6 +15,7 @@ import 'ios_ech_http_test.dart' as native_http;
 import 'ios_js_runtime_test.dart' as javascript;
 import 'ios_mainline_sync_test.dart' as mainline_sync;
 import 'ios_manga_zoom_night_live_test.dart' as manga_zoom;
+import 'ios_offline_video_test.dart' as offline_video;
 import 'ios_reader_ports_test.dart' as reader_ports;
 import 'ios_reader_state_test.dart' as reader_state;
 import 'ios_source_recovery_test.dart' as source_recovery;
@@ -42,6 +43,7 @@ void main() {
   webdav_ui.main();
   storage.main();
   video.main();
+  offline_video.main();
   search_parity.main(capture: captureIosDeviceEvidence);
   illustration_retry.main(capture: captureIosDeviceEvidence);
   tag_routes.main(capture: captureIosDeviceEvidence);

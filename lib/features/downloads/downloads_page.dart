@@ -327,20 +327,22 @@ class _DownloadsPageState extends ConsumerState<DownloadsPage> {
       group.remoteId,
     );
     final chapters = [
+      // Opening an offline episode must not advance into an online-only row.
       for (final download in group.entries)
-        cachedChapters
-                .where(
-                  (chapter) =>
-                      chapter.sourceId == download.row.chapterSourceId &&
-                      chapter.remoteId == download.row.chapterRemoteId,
-                )
-                .firstOrNull ??
-            Chapter(
-              sourceId: download.row.chapterSourceId,
-              remoteId: download.row.chapterRemoteId,
-              title: download.chapterTitle,
-              volumeTitle: download.volumeTitle,
-            ),
+        if (type != MediaType.anime || download.status == DownloadStatus.done)
+          cachedChapters
+                  .where(
+                    (chapter) =>
+                        chapter.sourceId == download.row.chapterSourceId &&
+                        chapter.remoteId == download.row.chapterRemoteId,
+                  )
+                  .firstOrNull ??
+              Chapter(
+                sourceId: download.row.chapterSourceId,
+                remoteId: download.row.chapterRemoteId,
+                title: download.chapterTitle,
+                volumeTitle: download.volumeTitle,
+              ),
     ];
     final index = chapters.indexWhere(
       (chapter) =>
@@ -368,6 +370,7 @@ class _DownloadsPageState extends ConsumerState<DownloadsPage> {
               item: item,
               chapters: chapters,
               initialIndex: index,
+              offlineOnly: true,
             ),
           ),
         );

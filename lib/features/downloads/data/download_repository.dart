@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:drift/drift.dart';
+import 'package:path/path.dart' as p;
 
 import '../../../core/db/app_database.dart';
 import '../../../core/models/chapter.dart';
@@ -93,9 +94,10 @@ class DownloadGroup {
 /// 已存在的旧目录保持原位。漫画 manifest.json 只发布已核验的有序页面，
 /// 部分清单也可供阅读，但不把下载任务提前标记完成。
 class DownloadRepository {
-  DownloadRepository(this._db);
+  DownloadRepository(this._db, {this.iosDocuments});
 
   final AppDatabase _db;
+  final Future<Directory> Function()? iosDocuments;
 
   Future<MediaItem?> itemOf(String sourceId, String remoteId) =>
       LibraryRepository(_db).itemByKey(sourceId, remoteId);
@@ -647,20 +649,52 @@ class DownloadRepository {
   /// Video is never exposed before its complete payload has been published.
   Future<String?> localVideoPath(
     String sourceId,
-    String chapterRemoteId,
-  ) async {
+    String chapterRemoteId, {
+    String? workId,
+    String? chapterSourceId,
+  }) async {
     final rows =
         await (_db.select(_db.downloads)..where(
               (table) =>
                   table.sourceId.equals(sourceId) &
                   table.chapterRemoteId.equals(chapterRemoteId) &
+                  (workId == null ? const Constant(true) : table.remoteId.equals(workId)) &
+                  (chapterSourceId == null ? const Constant(true) : table.chapterSourceId.equals(chapterSourceId)) &
                   table.status.equals('done'),
             ))
             .get();
     for (final row in rows) {
-      if (row.path != null && await File(storageFilePath(row.path!)).exists()) {
-        return row.path;
+      final saved = row.path;
+      if (saved == null || saved.isEmpty) continue;
+      final recovered = await _readableVideoPath(saved);
+      if (recovered != null) return recovered;
+    }
+    return null;
+  }
+
+  static final _iosDownload = RegExp(
+    r'^/(?:private/)?var/mobile/Containers/Data/Application/[0-9a-fA-F-]{36}/Documents/(downloads/anime/.+)$',
+  );
+
+  Future<String?> _readableVideoPath(String saved) async {
+    Future<bool> isFile(String path) async =>
+        await FileSystemEntity.type(storageFilePath(path), followLinks: false) ==
+            FileSystemEntityType.file && await File(storageFilePath(path)).length() > 0;
+    try {
+      if (await isFile(saved)) return saved;
+      final documents = iosDocuments;
+      final suffix = _iosDownload.firstMatch(saved)?.group(1);
+      if (documents == null || suffix == null || p.posix.normalize(suffix) != suffix ||
+          suffix.contains('\\')) {
+        return null;
       }
+      final root = await (await documents()).resolveSymbolicLinks();
+      final candidate = p.joinAll([root, ...suffix.split('/')]);
+      if (await isFile(candidate) && p.equals(await File(candidate).resolveSymbolicLinks(), candidate)) {
+        return candidate;
+      }
+    } on FileSystemException {
+      return null;
     }
     return null;
   }

@@ -1,0 +1,209 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:triomi/core/db/app_database.dart';
+import 'package:triomi/core/db/database_provider.dart';
+import 'package:triomi/core/models/chapter.dart';
+import 'package:triomi/core/models/media_item.dart';
+import 'package:triomi/core/models/media_type.dart';
+import 'package:triomi/core/models/source_descriptor.dart';
+import 'package:triomi/core/router/app_router.dart';
+import 'package:triomi/core/source/source_api.dart';
+import 'package:triomi/core/source/source_providers.dart';
+import 'package:triomi/core/source/source_registry.dart';
+import 'package:triomi/core/storage/preferences.dart';
+import 'package:triomi/core/storage/secure_store.dart';
+import 'package:triomi/features/downloads/data/download_providers.dart';
+import 'package:triomi/features/downloads/data/download_repository.dart';
+import 'package:triomi/features/downloads/data/download_service.dart';
+import 'package:triomi/features/downloads/downloads_page.dart';
+import 'package:triomi/features/library/data/anime_identity_repository.dart';
+import 'package:triomi/features/library/data/library_repository.dart';
+import 'package:triomi/features/player/data/danmaku_settings.dart';
+import 'package:triomi/features/player/data/player_settings.dart';
+import 'package:triomi/features/player/player_page.dart';
+
+import '../test/fixtures/fake_preferences.dart';
+import 'fixtures/ios_test_binding.dart';
+import 'fixtures/ios_tour_fixtures.dart' show TourHttpClient;
+
+const _item = MediaItem(
+  sourceId: 'offline-video-fixture', remoteId: 'work',
+  title: '离线视频验收', type: MediaType.anime,
+);
+
+class _Source extends ContentSource implements ContentProvider {
+  _Source(this.url);
+  final String url;
+  var requests = 0;
+  var available = true;
+
+  @override
+  SourceDescriptor get descriptor => const SourceDescriptor(
+    id: 'offline-video-fixture', name: 'Offline video fixture',
+    type: MediaType.anime, kind: SourceKind.plugin,
+    capabilities: {SourceCapability.content},
+  );
+
+  @override
+  Future<ChapterContent> content(Chapter chapter) async {
+    requests++;
+    if (!available) throw StateError('下载源已关闭');
+    return ChapterContent(playSources: [PlaySource(name: 'fixture', url: url)]);
+  }
+}
+
+class _Registry extends SourceRegistryController {
+  _Registry(this.source);
+  final _Source source;
+  @override
+  Future<SourceRegistrySnapshot> build() async => SourceRegistrySnapshot(
+    entries: [SourceEntry(descriptor: source.descriptor, source: source, enabled: true)],
+    failures: const [],
+  );
+}
+
+void main() {
+  initializeIosIntegrationBinding();
+  for (final hls in [false, true]) {
+    final format = hls ? 'hls' : 'mp4';
+    testWidgets('iOS downloads page plays saved $format with the origin shut down', (tester) async {
+      final fixture = Uri.parse(const String.fromEnvironment('TRIOMI_VIDEO_URL'));
+      expect(fixture.host, '127.0.0.1');
+      final media = {
+        for (final name in hls ? ['sample.m3u8', 'sample-1.ts', 'sample-2.ts', 'sample-3.ts'] : ['sample.mp4'])
+          '/$name': await _fixtureBytes(fixture.resolve(name)),
+      };
+      final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => origin.close(force: true));
+      origin.listen((request) async {
+        final bytes = media[request.uri.path];
+        final response = request.response;
+        if (bytes == null) {
+          response.statusCode = HttpStatus.notFound;
+        } else {
+          response.contentLength = bytes.length;
+          response.headers.contentType = switch (request.uri.path.split('.').last) {
+            'm3u8' => ContentType('application', 'vnd.apple.mpegurl'),
+            'ts' => ContentType('video', 'mp2t'),
+            _ => ContentType('video', 'mp4'),
+          };
+          response.add(bytes);
+        }
+        await response.close();
+      });
+      final base = Uri.parse('http://127.0.0.1:${origin.port}');
+      final source = _Source(base.resolve(hls ? 'sample.m3u8' : 'sample.mp4').toString());
+      final http = TourHttpClient(base);
+      final root = await Directory.systemTemp.createTemp('triomi-offline-video-');
+      final database = AppDatabase.forTesting(NativeDatabase.memory());
+      final prefs = memoryPreferences();
+      await prefs.set(DownloadService.storageRootKey, root.path);
+      await const PlayerSettings(autoNext: false).save(prefs);
+      await const DanmakuSettings(enabled: false).save(prefs);
+      final scope = ProviderContainer(overrides: [
+        databaseProvider.overrideWithValue(database),
+        preferencesProvider.overrideWithValue(prefs),
+        secureStoreProvider.overrideWithValue(MemorySecureStore()),
+        sourceHttpClientProvider.overrideWithValue(http),
+        sourcesProvider.overrideWith(() => _Registry(source)),
+        animeSubjectProvider.overrideWith((ref, item) => const Stream<MediaItem>.empty()),
+        downloadRepositoryProvider.overrideWithValue(
+          DownloadRepository(database, iosDocuments: () async => root),
+        ),
+      ]);
+      final router = GoRouter(routes: [
+        GoRoute(path: '/', builder: (_, _) => const DownloadsPage(type: MediaType.anime)),
+        GoRoute(path: AppRoutes.player, builder: (_, state) => PlayerPage(args: state.extra! as PlayerArgs)),
+      ]);
+      final repo = scope.read(downloadRepositoryProvider);
+      final library = LibraryRepository(database);
+      const chapter = Chapter(sourceId: 'offline-video-fixture',
+        remoteId: 'ep1', title: '离线播放', number: 1);
+      Future<void> until(bool Function() ready, String reason) async {
+        final deadline = DateTime.now().add(const Duration(seconds: 35));
+        while (!ready() && DateTime.now().isBefore(deadline)) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expect(ready(), isTrue, reason: reason);
+      }
+      Future<void> playDownload() async {
+        final play = find.byTooltip('播放已下载视频').hitTestable();
+        if (play.evaluate().isEmpty) {
+          final completed = find.text('1/1 已完成');
+          await until(() => completed.evaluate().isNotEmpty, 'Downloaded row must remain visible');
+          await tester.tap(completed);
+          await tester.pump(const Duration(milliseconds: 400));
+        }
+        await tester.ensureVisible(play);
+        await tester.tap(play);
+        await tester.pump();
+      }
+      try {
+        await library.cacheItem(_item);
+        await library.saveChapters(itemSourceId: _item.sourceId, itemRemoteId: _item.remoteId, chapters: [chapter]);
+        final id = await repo.enqueue(sourceId: _item.sourceId, remoteId: _item.remoteId, chapter: chapter);
+        await scope.read(downloadServiceProvider).run(row: (await repo.rowById(id))!, provider: source);
+        final done = (await repo.rowById(id))!;
+        expect(done.status, 'done');
+        expect(await File(done.path!).length(), greaterThan(0));
+        if (hls) {
+          final suffix = done.path!.substring(root.path.length + 1);
+          await repo.markPath(id, '/var/mobile/Containers/Data/Application/'
+              '01234567-89ab-cdef-0123-456789abcdef/Documents/$suffix');
+        }
+        expect(source.requests, 1);
+        source.available = false;
+        await origin.close(force: true);
+        media.clear();
+        await library.recordHistory(sourceId: _item.sourceId, remoteId: _item.remoteId, chapter: chapter, position: 4);
+        await tester.pumpWidget(UncontrolledProviderScope(container: scope,
+          child: MaterialApp.router(routerConfig: router)));
+        await playDownload();
+        await until(() => tester.widgetList<Slider>(find.byType(Slider)).any((s) =>
+          s.max >= (hls ? 11000 : 29000) && s.value >= 4700) ||
+          find.text('这一集暂时无法播放').evaluate().isNotEmpty,
+          'AVPlayer must decode saved $format and resume with its origin unavailable');
+        expect(find.text('这一集暂时无法播放'), findsNothing);
+        expect(find.byType(UiKitView), findsOneWidget);
+        expect(source.requests, 1, reason: 'The player must not resolve another online address');
+        await captureIosDeviceEvidence('offline-video-$format-playing');
+        router.pop();
+        await tester.pump(const Duration(milliseconds: 400));
+        if (!hls) {
+          await File(done.path!).delete();
+          await playDownload();
+          await until(() => find.textContaining('请重新下载').evaluate().isNotEmpty,
+            'A missing completed video must report missing storage, not use the Internet');
+          expect(source.requests, 1);
+        }
+      } finally {
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(milliseconds: 500));
+        router.dispose();
+        scope.dispose();
+        http.close();
+        await database.close();
+        await root.delete(recursive: true);
+      }
+    }, skip: !Platform.isIOS, timeout: const Timeout(Duration(minutes: 2)));
+  }
+}
+
+Future<List<int>> _fixtureBytes(Uri url) async {
+  final client = HttpClient();
+  try {
+    final request = await client.getUrl(url);
+    request.followRedirects = false;
+    final response = await request.close();
+    expect(response.statusCode, HttpStatus.ok);
+    return await response.expand((bytes) => bytes).toList();
+  } finally {
+    client.close(force: true);
+  }
+}

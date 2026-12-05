@@ -36,6 +36,7 @@ import 'data/danmaku_settings.dart';
 import 'data/desktop_playback_session.dart';
 import 'data/hybrid_danmaku_client.dart';
 import 'data/hybrid_danmaku_models.dart';
+import 'data/offline_hls_server.dart';
 import 'data/playback_buffer_policy.dart';
 import 'data/player_settings.dart';
 import 'data/windows_system_media.dart';
@@ -52,11 +53,13 @@ class PlayerArgs {
     required this.item,
     required this.chapters,
     required this.initialIndex,
+    this.offlineOnly = false,
   });
 
   final MediaItem item;
   final List<Chapter> chapters;
   final int initialIndex;
+  final bool offlineOnly;
 }
 
 /// 番剧播放器：Android/iOS 原生内核、桌面 media_kit + 共用控件与弹幕层。
@@ -111,6 +114,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   DesktopPlaybackSession? _desktopErrors;
   Future<void>? _desktopErrorReady;
   Timer? _prepareTimer;
+  OfflineHlsServer? _offlineHls;
   StreamSubscription<bool>? _completedSub;
   late PlayerSettings _settings;
   bool _advancing = false;
@@ -374,7 +378,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       _chapterIndex >= 0 &&
       _chapterIndex < _chapters.length &&
       !_chapters[_chapterIndex].locked &&
-      _chapters[_chapterIndex].sourceId == _item.sourceId;
+      (widget.args.offlineOnly || _chapters[_chapterIndex].sourceId == _item.sourceId);
 
   void _onPosition(Duration position) {
     if (_awaitingPlaybackStart || _scrubbing) return;
@@ -476,6 +480,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     );
     final seq = ++_loadSeq;
     ++_resolveSeq;
+    final previousOffline = _offlineHls;
+    _offlineHls = null;
     _desktopResolve?.cancel('已切换剧集或重新加载');
     _desktopErrors?.reset();
     final chapter = _chapter;
@@ -516,14 +522,24 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       // 离线优先：已下载到本地就直接播文件，不依赖来源与网络。
       final localPath = await ref
           .read(downloadRepositoryProvider)
-          .localVideoPath(_item.sourceId, chapter.remoteId);
+          .localVideoPath(
+            _item.sourceId, chapter.remoteId,
+            workId: _item.remoteId, chapterSourceId: chapter.sourceId,
+          );
       if (!mounted || seq != _loadSeq) return;
       if (localPath != null) {
         _lines = const <PlaySource>[];
-        await _openLine(
-          Uri.file(storagePathIdentity(localPath)).toString(),
-          startPosition: startPosition,
-        );
+        var url = Uri.file(storagePathIdentity(localPath)).toString();
+        if (_isIOS && localPath.toLowerCase().endsWith('.m3u8')) {
+          final server = await OfflineHlsServer.start(localPath);
+          if (!mounted || seq != _loadSeq) {
+            await server.close();
+            return;
+          }
+          _offlineHls = server;
+          url = server.url.toString();
+        }
+        await _openLine(url, startPosition: startPosition);
         if (mounted && seq == _loadSeq) {
           setState(() {
             _loading = false;
@@ -532,6 +548,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           _scheduleChromeHide();
         }
         return;
+      }
+
+      if (widget.args.offlineOnly) {
+        throw StateError('已下载的视频文件缺失或不可读，请重新下载');
       }
 
       final snapshot = await ref.read(sourcesProvider.future);
@@ -598,6 +618,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         });
       }
     } finally {
+      if (previousOffline != null) await previousOffline.close();
       if (mounted && seq == _loadSeq) _updateSystemMedia();
     }
   }
@@ -887,6 +908,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         }
       });
       if (_isIOS) await _iosVideoController.setAutoPip(_settings.autoPip);
+      if (!mounted || seq != _resolveSeq) return;
       await _activeNativeController.setUrl(
         url,
         headers: headers,
@@ -1034,6 +1056,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     final identity = _animeIdentity;
     if (repository == null || identity == null) return;
     final chapter = _chapter;
+    // Restored offline rows may have a separate chapter source. The online
+    // history/association contract only accepts episodes of this work's source.
+    if (chapter.sourceId != _item.sourceId) return;
     final position = _chapterCompleted ? Duration.zero : _position;
     try {
       final subject = await identity.db.transaction(() async {
@@ -2402,6 +2427,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     _bufferSub?.cancel();
     _playingSub?.cancel();
     ++_resolveSeq;
+    final offline = _offlineHls;
+    if (offline != null) unawaited(offline.close());
     if (_useNativeVideo) {
       unawaited(
         const MethodChannel('triomi/platform').invokeMethod<void>(

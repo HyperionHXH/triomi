@@ -26,8 +26,10 @@ class _LocalVideo extends DownloadRepository {
   @override
   Future<String?> localVideoPath(
     String sourceId,
-    String chapterRemoteId,
-  ) async => 'D:/public-test-video.mp4';
+    String chapterRemoteId, {
+    String? workId,
+    String? chapterSourceId,
+  }) async => 'D:/public-test-video.mp4';
 }
 
 void main() {

@@ -4,6 +4,10 @@
 
 - [x] [GitHub 构建 + Windows USB iPhone](IOS_ADAPTATION.md#github-actions-构建与-usb-真机验收) 无本地 Mac 验收通过，发布继续使用独立正式 IPA。
 
+## iOS 0.18.12 / 217 修订 1
+
+- [x] 下载页只播本地视频，恢复仍存在的旧 iOS 下载路径，并支持 AVPlayer 播放本地 HLS。
+
 ## iOS 0.18.12 / 构建 217
 
 - [x] 同步离线播放入口和竖向漫画手势；插件详情直达来源设置，JM 与绅士漫画加入网站线路选择。
