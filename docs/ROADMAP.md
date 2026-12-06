@@ -2,7 +2,7 @@
 
 ## 当前增量：0.18.20 选站后直接播放
 
-资料页 → 播放来源 → 播放器。选集、线路和批量下载在播放器内，保留离线播放与来源恢复。验收见 [CURRENT_STATUS](CURRENT_STATUS.md)。
+资料页 → 播放来源 → 播放器。选集、线路和批量下载在播放器内，保留离线播放与来源恢复。[0.18.20 已发布](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.20)，双端产物已回下载核验；详见 [CURRENT_STATUS](CURRENT_STATUS.md)。
 
 ## 当前增量：0.18.19 番剧资料与播放来源分离
 
