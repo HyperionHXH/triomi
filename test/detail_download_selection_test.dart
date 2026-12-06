@@ -85,6 +85,17 @@ class _Site implements DetailProvider, ContentProvider {
   }
 }
 
+class _QualitySite extends _Site {
+  _QualitySite() : super(MediaType.anime);
+
+  @override
+  Future<ChapterContent> content(Chapter chapter) async => ChapterContent(
+    playSources: [
+      PlaySource(name: 'HLS', url: 'https://cdn.test/${chapter.remoteId}.m3u8'),
+    ],
+  );
+}
+
 class _VolumeSite extends _Site {
   _VolumeSite(super.type);
   @override
@@ -363,6 +374,7 @@ void main() {
     List<ContentSource> additionalSources = const [],
     TextScaler? textScaler,
     Preferences? preferences,
+    SourceHttpClient? http,
   }) async {
     final db = openTestDatabase();
     if (resumeChapter != null) {
@@ -384,9 +396,10 @@ void main() {
         ),
         secureStoreProvider.overrideWithValue(MemorySecureStore()),
         sourceHttpClientProvider.overrideWithValue(
-          FakeHttpClient(
-            (_) async => const SourceResponse(statusCode: 200, body: '{}'),
-          ),
+          http ??
+              FakeHttpClient(
+                (_) async => const SourceResponse(statusCode: 200, body: '{}'),
+              ),
         ),
         sourcesProvider.overrideWith(() => sources),
         if (!realQueue) downloadsProvider.overrideWith(() => queue),
@@ -470,12 +483,7 @@ void main() {
     );
     await tester.tap(find.byKey(const ValueKey('download-chapter:1')));
     await tester.pumpAndSettle();
-    await tester.tap(
-      find.descendant(
-        of: find.byType(ChapterDownloadPicker),
-        matching: find.byType(FilledButton),
-      ),
-    );
+    await tester.pump(const Duration(milliseconds: 250));
     await tester.pumpAndSettle();
   }
 
@@ -486,12 +494,7 @@ void main() {
       await tester.tap(tile);
       await tester.pumpAndSettle();
     }
-    await tester.tap(
-      find.descendant(
-        of: find.byType(ChapterDownloadPicker),
-        matching: find.byType(FilledButton),
-      ),
-    );
+    await tester.pump(const Duration(milliseconds: 250));
     await tester.pumpAndSettle();
   }
 
@@ -503,14 +506,12 @@ void main() {
     expect(find.byType(ChapterDownloadPicker), findsNothing);
   }
 
-  int? chosenQuality(WidgetTester tester) => tester
-      .widget<DropdownButtonFormField<int>>(
-        find.byKey(const ValueKey('detail-download-quality')),
-      )
-      .initialValue;
+  final qualityControl = find.byType(DropdownButtonFormField<int>);
+  int? chosenQuality(WidgetTester tester) =>
+      tester.widget<DropdownButtonFormField<int>>(qualityControl).initialValue;
 
   Future<void> chooseQuality(WidgetTester tester, String label) async {
-    await tester.tap(find.byKey(const ValueKey('detail-download-quality')));
+    await tester.tap(qualityControl);
     await tester.pumpAndSettle();
     await tester.tap(find.text(label).last);
     await tester.pumpAndSettle();
@@ -1122,6 +1123,7 @@ void main() {
         final source = _Site(type);
         final harness = await pumpDetail(tester, source, source.item);
         await openDownloads(tester);
+        expect(source.contentCalls, 0);
         await tester.tap(find.text('取消'));
         await tester.pumpAndSettle();
         expect(harness.queue.submissions, isEmpty);
@@ -1140,6 +1142,7 @@ void main() {
         expect(harness.queue.submissions, isEmpty);
         await openDownloads(tester);
         await chooseSecond(tester);
+        expect(qualityControl, findsNothing);
         await tester.tap(find.byKey(const ValueKey('detail-download-start')));
         await tester.pumpAndSettle();
         final submission = harness.queue.submissions.single;
@@ -1147,12 +1150,13 @@ void main() {
         expect(submission.item.sourceId, source.item.sourceId);
         expect(submission.item.remoteId, source.item.remoteId);
         expect(submission.ids, {'two'});
+        expect(submission.preferredHeight, isNull);
         expect(submission.chapters.map((chapter) => chapter.remoteId), [
           'one',
           'two',
           'locked',
         ]);
-        expect(source.contentCalls, 0);
+        expect(source.contentCalls, 2);
         await harness.close();
       },
     );
@@ -1170,7 +1174,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('detail-download-start')));
       await tester.pumpAndSettle();
       expect(harness.queue.submissions, isEmpty);
-      expect(source.contentCalls, 0);
+      expect(source.contentCalls, 1);
       await harness.close();
     });
 
@@ -1187,7 +1191,7 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('detail-download-start')));
         await tester.pumpAndSettle();
         expect(harness.queue.submissions, isEmpty);
-        expect(source.contentCalls, 0);
+        expect(source.contentCalls, 1);
         await harness.close();
       },
     );
@@ -1197,12 +1201,23 @@ void main() {
     'anime batch download picks one quality and remembers it only after confirm',
     (tester) async {
       final preferences = memoryPreferences();
-      final source = _Site(MediaType.anime);
+      final source = _QualitySite();
+      final http = FakeHttpClient(
+        (request) async => SourceResponse(
+          statusCode: 200,
+          body:
+              '#EXTM3U\n'
+              '#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080\n1080.m3u8\n'
+              '#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\n720.m3u8\n'
+              '${request.url.endsWith('/two.m3u8') ? '' : '#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=854x480\n480.m3u8\n'}',
+        ),
+      );
       final first = await pumpDetail(
         tester,
         source,
         source.item,
         preferences: preferences,
+        http: http,
       );
       // Default 1080p; cancelling keeps neither the choice nor a preference.
       await openDownloads(tester);
@@ -1216,7 +1231,11 @@ void main() {
       await openDownloads(tester);
       await chooseBoth(tester);
       expect(chosenQuality(tester), 1080);
-      await chooseQuality(tester, '720p');
+      await tester.tap(qualityControl);
+      await tester.pumpAndSettle();
+      expect(find.text('480p').hitTestable(), findsNothing);
+      await tester.tap(find.text('720p').last);
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('detail-download-start')));
       await tester.pumpAndSettle();
       expect(first.queue.submissions.single.ids, {'one', 'two'});
@@ -1235,6 +1254,7 @@ void main() {
         source,
         secondItem,
         preferences: preferences,
+        http: http,
       );
       await openDownloads(tester);
       await chooseBoth(tester);
@@ -1258,6 +1278,7 @@ void main() {
         source,
         thirdItem,
         preferences: preferences,
+        http: http,
       );
       await openDownloads(tester);
       await chooseSecond(tester);
@@ -1266,6 +1287,40 @@ void main() {
       await tester.pumpAndSettle();
       expect(third.queue.submissions, isEmpty);
       await third.close();
+    },
+  );
+
+  testWidgets(
+    'single rendition uses source default from the same episode picker',
+    (tester) async {
+      final source = _QualitySite();
+      final http = FakeHttpClient(
+        (request) async => const SourceResponse(
+          statusCode: 200,
+          body: '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080\n1080.m3u8\n',
+        ),
+      );
+      final harness = await pumpDetail(tester, source, source.item, http: http);
+      await openDownloads(tester);
+      final sourceButton = find.byKey(
+        const ValueKey('detail-playback-source'),
+        skipOffstage: false,
+      );
+      final downloadButton = find.byKey(
+        const ValueKey('detail-chapter-download'),
+        skipOffstage: false,
+      );
+      expect(
+        tester.getCenter(sourceButton).dy,
+        closeTo(tester.getCenter(downloadButton).dy, 1),
+      );
+      await chooseSecond(tester);
+      expect(qualityControl, findsNothing);
+      await tester.tap(find.byKey(const ValueKey('detail-download-start')));
+      await tester.pumpAndSettle();
+      expect(find.byType(ChapterDownloadPicker), findsNothing);
+      expect(harness.queue.submissions.single.preferredHeight, isNull);
+      await harness.close();
     },
   );
 

@@ -1,5 +1,9 @@
 # Triomi 主线执行清单
 
+## 当前增量：0.18.15 画质入口与 Bangumi 资料回退
+
+选集页直接选择来源提供的共同画质；播放来源与选集下载同行；下载详情汇总本地文件和 HLS 分片。补充 Bangumi 公开资料回退，番剧规则库优先展示官方现役及归档。实测和上游限制见 [CURRENT_STATUS](CURRENT_STATUS.md)。
+
 ## 当前增量：0.18.14 番剧画质与下载列表
 
 支持播放时选择来源提供的 HLS 画质；动画下载按批选择并记住偏好。下载卡片收起时看作品总进度，展开看分集进度。[0.18.14 已发布](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.14)，双端安装包已回下载核验，详见 [CURRENT_STATUS](CURRENT_STATUS.md)。

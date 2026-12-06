@@ -934,21 +934,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
               throw TimeoutException('读取画质超时');
             },
           );
-      if (!mounted ||
-          seq != _resolveSeq ||
-          owner.cancelled ||
-          playlist.externalRenditions ||
-          playlist.encrypted) {
-        return;
-      }
-      final variants = <int, HlsVariant>{};
-      for (final v in playlist.variants) {
-        final height = v.height;
-        if (height != null &&
-            (variants[height]?.bandwidth ?? -1) < v.bandwidth) {
-          variants[height] = v;
-        }
-      }
+      if (!mounted || seq != _resolveSeq || owner.cancelled) return;
+      final variants = playlist.independentVideoVariants;
       if (variants.length < 2) return;
       setState(() {
         _qualityMaster = master;
@@ -1766,6 +1753,28 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                               ),
                             ),
                           ),
+                          if (_qualities.isNotEmpty &&
+                              !_loading &&
+                              !_awaitingPlaybackStart &&
+                              _error == null)
+                            TextButton(
+                              key: const ValueKey('player-quality'),
+                              style: TextButton.styleFrom(
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                ),
+                                minimumSize: const Size(0, 44),
+                              ),
+                              onPressed: () => unawaited(
+                                _runMenuAction(PlayerMenuAction.quality),
+                              ),
+                              child: Text(
+                                _qualityHeight == 0
+                                    ? '画质'
+                                    : '${_qualityHeight}p',
+                              ),
+                            ),
                           button(
                             _settings.autoNext ? '关闭自动连播' : '开启自动连播',
                             _settings.autoNext
@@ -1788,15 +1797,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                             lineName: _lines.length > 1
                                 ? _lines[_lineIndex].name
                                 : null,
-                            qualityName:
-                                _qualities.isEmpty ||
-                                    _loading ||
-                                    _awaitingPlaybackStart ||
-                                    _error != null
-                                ? null
-                                : _qualityHeight == 0
-                                ? '自动'
-                                : '${_qualityHeight}p',
                             onSettingsChanged: _changeMenuSettings,
                             onAction: _runMenuAction,
                             onVisibilityChanged: _menuVisibilityChanged,

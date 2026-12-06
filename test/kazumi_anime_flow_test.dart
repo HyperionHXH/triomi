@@ -257,6 +257,81 @@ void main() {
     );
     expect(http.requests, hasLength(requestsBeforeReopen));
   });
+  testWidgets(
+    'legacy mirror-first settings keep the mirror but default to the official catalog',
+    (tester) async {
+      const legacyMirror =
+          'https://raw.gitcode.com/gh_mirrors/ka/KazumiRules/raw/main/index.json';
+      final preferences = memoryPreferences();
+      await preferences.set('network.bangumiMirrorEnabled', false);
+      await preferences.set('kazumi.repositories', <String, bool>{
+        legacyMirror: true,
+        KazumiRepository.defaultRepository: true,
+      });
+      final db = openTestDatabase();
+      final http = SecureFake((request) async {
+        final uri = Uri.parse(request.url);
+        final name = uri.pathSegments.last.replaceFirst('.json', '');
+        return SourceResponse(
+          statusCode: 200,
+          url: request.url,
+          body: jsonEncode(
+            uri.pathSegments.last == 'index.json'
+                ? [
+                    {
+                      'name': uri.host == 'raw.gitcode.com'
+                          ? 'Mirror rule'
+                          : 'Official rule',
+                      'version': '1.0',
+                    },
+                  ]
+                : {...rule(version: '1.0'), 'name': name},
+          ),
+        );
+      });
+      final registry = SourceRegistry(
+        repository: SourceRepository(db),
+        http: http,
+      );
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        registry.dispose();
+        await db.close();
+      });
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            preferencesProvider.overrideWithValue(preferences),
+            sourceRegistryProvider.overrideWithValue(registry),
+            sourcesProvider.overrideWith(_EmptySources.new),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(body: KazumiRepositoriesSheet()),
+          ),
+        ),
+      );
+      for (var attempt = 0; attempt < 20; attempt++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(find.text('Official rule'), findsOneWidget);
+      expect(find.text('Mirror rule'), findsNothing);
+      expect(find.text('当前规则'), findsOneWidget);
+      expect(find.text('已归档规则'), findsOneWidget);
+      expect(
+        http.requests.where(
+          (request) => Uri.parse(request.url).host == 'raw.gitcode.com',
+        ),
+        isEmpty,
+      );
+      expect(preferences.get<Map<dynamic, dynamic>>('kazumi.repositories'), {
+        legacyMirror: true,
+        KazumiRepository.defaultRepository: true,
+      });
+    },
+  );
   test('公开推荐分页始终保持同一排行榜及正确偏移', () async {
     final http = FakeHttpClient((r) async {
       return SourceResponse(

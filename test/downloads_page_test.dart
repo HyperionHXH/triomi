@@ -191,6 +191,18 @@ Future<void> _tapVisible(WidgetTester tester, Finder finder) async {
   await tester.pump();
 }
 
+/// 打开详情并等待其本地占用读取完成（文件 IO 需要真实异步）。
+Future<void> _openDetails(WidgetTester tester, Finder trigger) async {
+  await tester.runAsync(() async {
+    await _tapVisible(tester, trigger);
+    final size = tester.widget<FutureBuilder<int?>>(
+      find.byType(FutureBuilder<int?>),
+    );
+    await size.future;
+  });
+  await tester.pump();
+}
+
 void main() {
   testWidgets(
     'denied notification visibility warns without claiming downloads stopped',
@@ -595,4 +607,125 @@ void main() {
       expect((routed as MangaReaderArgs).chapters.first.remoteId, 'actual/1');
     },
   );
+
+  testWidgets(
+    'chapter detail reports its own directory footprint without scanning the list',
+    (tester) async {
+      final paths = (await tester.runAsync(() async {
+        final root = await Directory.systemTemp.createTemp('triomi_size_ui_');
+        final chapter = Directory(
+          '${root.path}${Platform.pathSeparator}chapter',
+        )..createSync();
+        File('${chapter.path}${Platform.pathSeparator}0001.jpg')
+            .writeAsBytesSync(List.filled(2048, 1));
+        // 同一作品目录下的其它文件不属于本条目的占用。
+        File('${root.path}${Platform.pathSeparator}other.jpg')
+            .writeAsBytesSync(List.filled(4096, 1));
+        return (root: root, chapter: chapter.path);
+      }))!;
+      addTearDown(() => paths.root.deleteSync(recursive: true));
+      await _mount(
+        tester,
+        queue: _Queue(),
+        groups: [
+          _group(MediaType.manga, [
+            _entry(1, DownloadStatus.done, path: paths.chapter),
+          ]),
+        ],
+      );
+      expect(find.textContaining('本地占用'), findsNothing);
+      await _expand(tester);
+      // 展开列表不触发磁盘扫描，占用只在详情对话框里读取。
+      expect(find.textContaining('本地占用'), findsNothing);
+      expect(find.byType(FutureBuilder<int?>), findsNothing);
+      await _openDetails(tester, find.byTooltip('查看下载详情'));
+      expect(find.textContaining('已完成 · 100%'), findsOneWidget);
+      expect(find.textContaining('已保存 1 / 2 页'), findsOneWidget);
+      expect(find.textContaining('本地占用 2.0 KiB'), findsOneWidget);
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'progressive video detail counts only its file, not sibling files',
+    (tester) async {
+      final paths = (await tester.runAsync(() async {
+        final root = await Directory.systemTemp.createTemp('triomi_size_ui_');
+        final video = File('${root.path}${Platform.pathSeparator}video.mp4')
+          ..writeAsBytesSync(List.filled(1536, 1));
+        File('${root.path}${Platform.pathSeparator}other.mp4')
+            .writeAsBytesSync(List.filled(8192, 1));
+        return (root: root, video: video.path);
+      }))!;
+      addTearDown(() => paths.root.deleteSync(recursive: true));
+      await _mount(
+        tester,
+        queue: _Queue(),
+        groups: [
+          _group(MediaType.anime, [
+            _entry(
+              1,
+              DownloadStatus.done,
+              type: MediaType.anime,
+              path: paths.video,
+            ),
+          ]),
+        ],
+      );
+      await _expand(tester);
+      await _openDetails(tester, find.byTooltip('查看下载详情'));
+      expect(find.textContaining('本地占用 1.5 KiB'), findsOneWidget);
+      // 旧实现按父目录统计，会把同目录的其它视频也算进来。
+      expect(find.textContaining('9.5 KiB'), findsNothing);
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('HLS detail counts segments beside the m3u8 manifest', (
+    tester,
+  ) async {
+    final paths = (await tester.runAsync(() async {
+      final root = await Directory.systemTemp.createTemp('triomi_size_ui_');
+      final chapter = Directory('${root.path}${Platform.pathSeparator}chapter')
+        ..createSync();
+      String inChapter(String name) =>
+          '${chapter.path}${Platform.pathSeparator}$name';
+      // 清单本身几乎不占空间，分段才是视频的本地占用。
+      final manifest = File(inChapter('video.m3u8'))
+        ..writeAsBytesSync(List.filled(8, 1));
+      File(inChapter('part-a.m4s')).writeAsBytesSync(List.filled(2048, 1));
+      File(inChapter('part-b.m4s')).writeAsBytesSync(List.filled(1024, 1));
+      // 章节目录之外的同作品文件不计入本条目的占用。
+      File('${root.path}${Platform.pathSeparator}other.m4s')
+          .writeAsBytesSync(List.filled(5000, 1));
+      return (root: root, manifest: manifest.path);
+    }))!;
+    addTearDown(() => paths.root.deleteSync(recursive: true));
+    await _mount(
+      tester,
+      queue: _Queue(),
+      groups: [
+        _group(MediaType.anime, [
+          _entry(
+            1,
+            DownloadStatus.done,
+            type: MediaType.anime,
+            path: paths.manifest,
+          ),
+        ]),
+      ],
+    );
+    await _expand(tester);
+    await _openDetails(tester, find.byTooltip('查看下载详情'));
+    expect(find.textContaining('本地占用 3.0 KiB'), findsOneWidget);
+    expect(find.textContaining('本地占用 8 B'), findsNothing);
+    expect(find.textContaining('本地占用 7.9 KiB'), findsNothing);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }

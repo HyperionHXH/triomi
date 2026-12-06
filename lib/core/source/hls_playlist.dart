@@ -56,6 +56,20 @@ class HlsPlaylist {
   bool get isFragmentedMp4 => initSegment != null;
   Uri? get bestVariant => selectVariant()?.uri;
 
+  /// Only variants that can be opened independently without losing renditions.
+  Map<int, HlsVariant> get independentVideoVariants {
+    if (externalRenditions || encrypted) return const {};
+    final found = <int, HlsVariant>{};
+    for (final variant in variants) {
+      final height = variant.height;
+      if (height != null &&
+          (found[height]?.bandwidth ?? -1) < variant.bandwidth) {
+        found[height] = variant;
+      }
+    }
+    return found;
+  }
+
   /// Prefer the exact height, then the closest lower height (or lowest above).
   /// Unlabelled masters retain their original highest-bandwidth behavior.
   HlsVariant? selectVariant([int? preferredHeight]) {

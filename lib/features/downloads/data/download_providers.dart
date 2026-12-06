@@ -10,9 +10,12 @@ import '../../../core/db/database_provider.dart';
 import '../../../core/models/chapter.dart';
 import '../../../core/models/media_item.dart';
 import '../../../core/models/media_type.dart';
+import '../../../core/models/source_exception.dart';
 import '../../../core/models/video_resolve_cancellation.dart';
 import '../../../core/platform/platform_channel.dart';
 import '../../../core/router/app_router.dart';
+import '../../../core/source/hls_manifest_client.dart';
+import '../../../core/source/http_client.dart';
 import '../../../core/source/source_api.dart';
 import '../../../core/source/source_providers.dart';
 import '../../../core/source/windows_source_session.dart';
@@ -48,6 +51,114 @@ typedef DownloadVideoResolver = Future<PlaySource> Function(
   VideoResolveCancellation cancellation,
   String sourceId,
   String sourceUrl,
+);
+
+final downloadQualityProbeProvider = Provider<DownloadQualityProbe>((ref) {
+  final http = ref.watch(sourceHttpClientProvider);
+  final resolver = !kIsWeb && defaultTargetPlatform == TargetPlatform.android
+      ? _resolveAndroidQuality
+      : ref.watch(downloadVideoResolverProvider);
+  return (provider, chapter, owner) async {
+    final request = SourceRequestCancellation();
+    void cancel() => request.cancel(owner.reason);
+    owner.addListener(cancel);
+    try {
+      return await request
+          .run(() async {
+            if (owner.isCancelled) return const <int>{};
+            final content = await provider.content(chapter);
+            var line = content.playSources.firstOrNull;
+            if (line == null || owner.isCancelled) return const <int>{};
+            final fromPage = line.webPage;
+            final descriptor = provider.descriptor;
+            if (fromPage) {
+              if (resolver == null) return const <int>{};
+              line = await resolver(
+                line,
+                owner,
+                descriptor.id,
+                descriptor.baseUrl ?? '',
+              );
+            }
+            final uri = Uri.tryParse(line.url);
+            if (owner.isCancelled ||
+                line.webPage ||
+                uri == null ||
+                !(uri.isScheme('http') || uri.isScheme('https')) ||
+                uri.host.isEmpty ||
+                uri.userInfo.isNotEmpty ||
+                !(isHlsUri(uri) || isHlsMime(line.mimeType))) {
+              return const <int>{};
+            }
+            final headers = line.headers;
+            final useNativeCookies =
+                fromPage &&
+                !line.omitCookies &&
+                !kIsWeb &&
+                defaultTargetPlatform == TargetPlatform.windows;
+            final playlist = await fetchHlsManifest(
+              http: http,
+              sourceId: descriptor.id,
+              uri: uri,
+              cancellation: request,
+              headersFor: (uriToFetch) async {
+                final scoped = mediaHeadersForOrigin(headers, uri, uriToFetch);
+                if (!useNativeCookies) return scoped;
+                final cookie = await WindowsSourceSession.videoCookies(
+                  uriToFetch.toString(),
+                  sourceId: descriptor.id,
+                  sourceUrl: descriptor.baseUrl ?? '',
+                );
+                return {
+                  for (final entry in scoped.entries)
+                    if (entry.key.toLowerCase() != 'cookie')
+                      entry.key: entry.value,
+                  if (cookie != null && cookie.isNotEmpty) 'Cookie': cookie,
+                };
+              },
+            );
+            return playlist.independentVideoVariants.keys.toSet();
+          })
+          .timeout(
+            const Duration(seconds: 10),
+            onTimeout: () {
+              owner.cancel('读取画质超时');
+              return const <int>{};
+            },
+          );
+    } on SourceException {
+      return const <int>{};
+    } on FormatException {
+      return const <int>{};
+    } on PlatformException {
+      return const <int>{};
+    } on MissingPluginException {
+      return const <int>{};
+    } on StateError {
+      return const <int>{};
+    } finally {
+      owner.removeListener(cancel);
+    }
+  };
+});
+
+typedef DownloadQualityProbe = Future<Set<int>> Function(
+  ContentProvider provider,
+  Chapter chapter,
+  VideoResolveCancellation owner,
+);
+
+Future<PlaySource> _resolveAndroidQuality(
+  PlaySource source,
+  VideoResolveCancellation cancellation,
+  String sourceId,
+  String sourceUrl,
+) => _resolveAndroidVideo(
+  source,
+  cancellation,
+  sourceId,
+  sourceUrl,
+  qualityOnly: true,
 );
 
 final downloadVideoResolverProvider = Provider<DownloadVideoResolver?>((ref) {
@@ -101,13 +212,20 @@ Future<PlaySource> _resolveAndroidVideo(
   PlaySource source,
   VideoResolveCancellation cancellation,
   String sourceId,
-  String sourceUrl,
-) async {
+  String sourceUrl, {
+  bool qualityOnly = false,
+}) async {
   const channel = MethodChannel('triomi/platform');
+  final requestId = UniqueKey().toString();
   void cancel() {
     unawaited(
       channel
-          .invokeMethod<void>('cancelDownloadVideoResolve')
+          .invokeMethod<void>(
+            qualityOnly
+                ? 'cancelDownloadQualityVideo'
+                : 'cancelDownloadVideoResolve',
+            {'requestId': requestId},
+          )
           .catchError((Object _) {}),
     );
   }
@@ -120,8 +238,9 @@ Future<PlaySource> _resolveAndroidVideo(
   Map<String, Object?>? raw;
   try {
     raw = await channel.invokeMapMethod<String, Object?>(
-      'resolveDownloadVideo',
+      qualityOnly ? 'resolveDownloadQualityVideo' : 'resolveDownloadVideo',
       {
+        'requestId': requestId,
         'url': source.url,
         'headers': source.headers,
         'unavailableVideoUrls': source.unavailableVideoUrls,

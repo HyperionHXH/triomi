@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:triomi/core/models/media_type.dart';
+import 'package:triomi/core/models/source_exception.dart';
 import 'package:triomi/core/source/bangumi_ech_adapter.dart';
 import 'package:triomi/core/source/bangumi_public_client.dart';
 import 'package:triomi/core/source/bangumi_route_policy.dart';
@@ -72,6 +74,216 @@ void main() {
         Uri.parse(http.requests[3].url).query,
         Uri.parse(http.requests[2].url).query,
       );
+    },
+  );
+
+  test(
+    'mirror timeout reaches official Next search and cached Next subject',
+    () async {
+      final http = FakeHttpClient((request) async {
+        final uri = Uri.parse(request.url);
+        if (uri.host == 'api.bgmapi.com') {
+          throw const SourceException(
+            sourceId: 'bangumi-anime',
+            type: SourceErrorType.timeout,
+            message: '公开资料请求超时',
+          );
+        }
+        if (uri.host == 'next.bgm.tv' && uri.path == '/p1/search/subjects') {
+          return SourceResponse(
+            statusCode: 200,
+            body: jsonEncode({
+              'data': [
+                {
+                  'id': 302,
+                  'nameCN': '龙猫',
+                  'type': 2,
+                  'nsfw': false,
+                  'rating': {'score': 8.2},
+                  'platform': {'typeCN': '剧场版'},
+                },
+              ],
+              'total': 1,
+            }),
+          );
+        }
+        if (uri.host == 'api.kazumi.fyi' && uri.path == '/p1/subjects/302') {
+          return SourceResponse(
+            statusCode: 200,
+            body: jsonEncode({'id': 302, 'type': 2, 'name_cn': '龙猫'}),
+          );
+        }
+        return const SourceResponse(statusCode: 502, body: '');
+      });
+      final client = BangumiPublicClient(http);
+      final page = await client.search(
+        keyword: '龙猫',
+        filter: const AnimePublicFilter(tags: ['日常'], minScore: 7),
+      );
+      expect(page.rows.single['name_cn'], '龙猫');
+      expect(page.rows.single['platform'], '剧场版');
+      expect(page.hasMore, isFalse);
+      expect(http.requests.first.method, 'POST');
+      expect(jsonDecode(http.requests.first.body!)['filter']['tag'], ['日常']);
+      expect(
+        http.requests[1].url,
+        startsWith('https://next.bgm.tv/p1/search/subjects?'),
+      );
+      final nextBody = jsonDecode(http.requests[1].body!) as Map;
+      expect(nextBody['keyword'], '龙猫');
+      expect(nextBody['filter']['tags'], ['日常']);
+      expect(nextBody['filter']['rating'], ['>=7']);
+      expect(
+        http.requests
+            .expand((request) => request.headers.keys)
+            .map((key) => key.toLowerCase()),
+        isNot(
+          anyOf(
+            contains('authorization'),
+            contains('cookie'),
+            contains('x-appid'),
+            contains('x-signature'),
+          ),
+        ),
+      );
+
+      final subject = await client.subject('302');
+      expect(subject['id'], 302);
+      expect(Uri.parse(http.requests.last.url).host, 'api.kazumi.fyi');
+    },
+  );
+
+  test('mirror timeout falls back for anonymous v0 reads', () async {
+    final http = FakeHttpClient((request) async {
+      if (Uri.parse(request.url).host == 'api.bgmapi.com') {
+        throw const SourceException(
+          sourceId: 'bangumi-anime',
+          type: SourceErrorType.timeout,
+          message: '公开资料请求超时',
+        );
+      }
+      return const SourceResponse(
+        statusCode: 200,
+        body: '{"data":[{"id":321,"sort":1}]}',
+      );
+    });
+    final client = BangumiPublicClient(http);
+    final rows = await client.episodes('42');
+    expect(rows.single['id'], 321);
+    expect(http.requests.map((r) => Uri.parse(r.url).host), [
+      'api.bgmapi.com',
+      'api.bgm.tv',
+    ]);
+  });
+
+  test(
+    'denials, rate limits and cancellation never start another route',
+    () async {
+      for (final status in [403, 429]) {
+        final http = FakeHttpClient((request) async {
+          if (Uri.parse(request.url).host == 'api.bgmapi.com') {
+            return SourceResponse(statusCode: status, body: '');
+          }
+          return const SourceResponse(
+            statusCode: 200,
+            body: '{"id":42,"type":2}',
+          );
+        });
+        final client = BangumiPublicClient(http);
+        await expectLater(
+          client.subject('42'),
+          throwsA(isA<SourceException>()),
+        );
+        expect(http.requests, hasLength(1));
+        await expectLater(
+          client.search(keyword: 'x'),
+          throwsA(isA<SourceException>()),
+        );
+        expect(http.requests, hasLength(2));
+      }
+
+      final http = FakeHttpClient(
+        (_) async => const SourceResponse(statusCode: 200, body: '{"id":42}'),
+      );
+      final client = BangumiPublicClient(http);
+      final owner = SourceRequestCancellation()..cancel();
+      await expectLater(
+        owner.run(() => client.subject('42')),
+        throwsA(isA<SourceException>()),
+      );
+      expect(http.requests, isEmpty);
+    },
+  );
+
+  test(
+    'official v0 timeout still resolves anonymous search through Next',
+    () async {
+      final http = FakeHttpClient((request) async {
+        if (request.url.startsWith('https://api.bgm.tv/v0/search/subjects')) {
+          throw const SourceException(
+            sourceId: 'bangumi-anime',
+            type: SourceErrorType.timeout,
+            message: '公开资料请求超时',
+          );
+        }
+        return const SourceResponse(
+          statusCode: 200,
+          body: '{"data":[],"total":0}',
+        );
+      });
+      final client = BangumiPublicClient(
+        http,
+        routes: const BangumiRoutePolicy(mirrorEnabled: false),
+      );
+      final page = await client.search(keyword: 'test');
+      expect(page.rows, isEmpty);
+      expect(Uri.parse(http.requests.last.url).host, 'next.bgm.tv');
+    },
+  );
+
+  test('unsupported Next filters never return misleading results', () async {
+    for (final filter in const [
+      AnimePublicFilter(sort: 'date'),
+      AnimePublicFilter(year: 2017, quarter: 1),
+      AnimePublicFilter(minScore: 7.5),
+      AnimePublicFilter(maxScore: 10),
+    ]) {
+      final http = FakeHttpClient((request) async {
+        throw const SourceException(
+          sourceId: 'bangumi-anime',
+          type: SourceErrorType.timeout,
+          message: '公开资料请求超时',
+        );
+      });
+      final client = BangumiPublicClient(http);
+      await expectLater(
+        client.search(keyword: 'x', filter: filter),
+        throwsA(isA<SourceException>()),
+      );
+      expect(http.requests.map((r) => Uri.parse(r.url).host), [
+        'api.bgmapi.com',
+        'api.bgm.tv',
+      ]);
+      expect(http.requests.last.body, http.requests.first.body);
+    }
+  });
+
+  test(
+    'cancelled mirror read discards its late response without fallback',
+    () async {
+      final pending = Completer<SourceResponse>();
+      final http = FakeHttpClient((_) => pending.future);
+      final client = BangumiPublicClient(http);
+      final owner = SourceRequestCancellation();
+      final future = owner.run(() => client.subject('42'));
+      final rejected = expectLater(future, throwsA(isA<SourceException>()));
+      owner.cancel();
+      pending.complete(
+        const SourceResponse(statusCode: 200, body: '{"id":42}'),
+      );
+      await rejected;
+      expect(http.requests, hasLength(1));
+      expect(http.requests.single.cancellation!.cancelled, isTrue);
     },
   );
 

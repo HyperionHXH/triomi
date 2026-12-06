@@ -52,6 +52,7 @@ class BangumiPublicClient {
   String get popularUrl => routes.popular;
   static const Duration requestTimeout = Duration(seconds: 12);
   static const int pageSize = 24;
+  static const _nextSearchSorts = {'match', 'heat', 'rank', 'score'};
 
   Future<Map<String, Object?>> subject(String id, {bool refresh = false}) {
     final cached = _subjects[id];
@@ -63,8 +64,7 @@ class BangumiPublicClient {
     final key = (id, SourceRequestCancellation.current, refresh);
     return _subjectReads.putIfAbsent(key, () async {
       try {
-        final value = await _getV0('/subjects/${Uri.encodeComponent(id)}');
-        final row = BangumiV0Adapter.subject(value);
+        final row = await _readSubject(id);
         _subjects[id] = (DateTime.now(), row);
         if (_subjects.length > 64) _subjects.remove(_subjects.keys.first);
         return row;
@@ -75,10 +75,10 @@ class BangumiPublicClient {
   }
 
   /// Next-format subject endpoint, parsed by its own adapter.
-  Future<Map<String, Object?>> subjectP1(String id) async {
-    final value = await _getJson('$p1Base/subjects/${Uri.encodeComponent(id)}');
-    return BangumiP1Adapter.subject(value);
-  }
+  Future<Map<String, Object?>> subjectP1(String id) async =>
+      BangumiP1Adapter.subject(
+        await _getP1('/subjects/${Uri.encodeComponent(id)}'),
+      );
 
   Future<Map<String, Object?>> character(String id) async =>
       BangumiV0Adapter.subject(
@@ -191,19 +191,45 @@ class BangumiPublicClient {
     String keyword = '',
   }) async {
     final boundedLimit = limit.clamp(1, 100);
-    final body = filter.toBody(keyword: keyword);
-    final response = await _send(
-      SourceRequest(
-        url:
-            '$v0Base/search/subjects?limit=$boundedLimit&offset=${offset.clamp(0, 100000)}',
-        method: 'POST',
-        headers: const {'Content-Type': 'application/json'},
-        bodyType: RequestBodyType.json,
-        body: jsonEncode(body),
-      ),
-    );
-    final decoded = _decode(response);
-    return BangumiV0Adapter.page(decoded, offset: offset);
+    final query = 'limit=$boundedLimit&offset=${offset.clamp(0, 100000)}';
+    final v0Body = filter.toBody(keyword: keyword);
+    SourceException? failure;
+    try {
+      return BangumiV0Adapter.page(
+        await _postJson('$v0Base/search/subjects?$query', v0Body),
+        offset: offset,
+      );
+    } on SourceException catch (error) {
+      if (!_canFallback(error)) rethrow;
+      failure = error;
+    }
+    // Next's live date filter misses known titles, and its score parser
+    // accepts only single digits. Keep those queries on v0 without dropping
+    // filters or substituting a different sort.
+    if (filter._supportsNextSearch) {
+      try {
+        return BangumiP1Adapter.searchPage(
+          await _postJson(
+            '${BangumiRoutePolicy.officialNext}/search/subjects?$query',
+            filter._toNextBody(keyword),
+          ),
+          offset: offset,
+        );
+      } on SourceException catch (error) {
+        if (!_canFallback(error)) rethrow;
+        failure = error;
+      }
+    }
+    if (v0Base == BangumiRoutePolicy.mirrorV0) {
+      return BangumiV0Adapter.page(
+        await _postJson(
+          '${BangumiRoutePolicy.officialV0}/search/subjects?$query',
+          v0Body,
+        ),
+        offset: offset,
+      );
+    }
+    throw failure;
   }
 
   Future<BangumiPublicPage> popular({
@@ -222,19 +248,87 @@ class BangumiPublicClient {
     return BangumiP1Adapter.page(decoded, offset: offset);
   }
 
+  /// Mirror availability failures move to the next anonymous route. Denials,
+  /// rate limits and cancellation keep their real error and are never retried.
+  static bool _canFallback(SourceException error) {
+    if (SourceRequestCancellation.current?.cancelled == true) return false;
+    return error.type == SourceErrorType.timeout ||
+        const {502, 503, 504}.contains(error.statusCode);
+  }
+
   Future<Object?> _getV0(String path) async {
     final base = v0Base;
     try {
       return await _getJson('$base$path');
     } on SourceException catch (error) {
-      if (base != BangumiRoutePolicy.mirrorV0 ||
-          !const {502, 503, 504}.contains(error.statusCode) ||
-          SourceRequestCancellation.current?.cancelled == true) {
+      if (base != BangumiRoutePolicy.mirrorV0 || !_canFallback(error)) {
         rethrow;
       }
       return _getJson('${BangumiRoutePolicy.officialV0}$path');
     }
   }
+
+  Future<Object?> _getP1(String path) async {
+    final base = p1Base;
+    try {
+      return await _getJson('$base$path');
+    } on SourceException catch (error) {
+      if (base != BangumiRoutePolicy.mirrorNext || !_canFallback(error)) {
+        rethrow;
+      }
+      return _getJson('${BangumiRoutePolicy.officialNext}$path');
+    }
+  }
+
+  /// The v0 subject is the primary metadata shape. A black-holed mirror still
+  /// caches the Next subject; the official v0 path remains the final anonymous
+  /// copy. No account, collection or write route is ever introduced here.
+  Future<Map<String, Object?>> _readSubject(String id) async {
+    final path = '/subjects/${Uri.encodeComponent(id)}';
+    final primary = '$v0Base$path';
+    try {
+      return BangumiV0Adapter.subject(await _getJson(primary));
+    } on SourceException catch (error) {
+      if (!_canFallback(error)) rethrow;
+      final mirrorPrimary = v0Base == BangumiRoutePolicy.mirrorV0;
+      final candidates = <(String, bool)>[
+        if (mirrorPrimary && error.type == SourceErrorType.timeout)
+          ('$p1Base$path', true),
+        if (mirrorPrimary) ('${BangumiRoutePolicy.officialV0}$path', false),
+        ('$p1Base$path', true),
+        if (p1Base == BangumiRoutePolicy.mirrorNext)
+          ('${BangumiRoutePolicy.officialNext}$path', true),
+      ];
+      var last = error;
+      final attempted = {primary};
+      for (final (url, next) in candidates) {
+        if (!attempted.add(url)) continue;
+        if (!_canFallback(last)) throw last;
+        try {
+          final value = await _getJson(url);
+          return next
+              ? BangumiP1Adapter.subject(value)
+              : BangumiV0Adapter.subject(value);
+        } on SourceException catch (nextError) {
+          last = nextError;
+        }
+      }
+      throw last;
+    }
+  }
+
+  Future<Object?> _postJson(String url, Map<String, Object?> body) async =>
+      _decode(
+        await _send(
+          SourceRequest(
+            url: url,
+            method: 'POST',
+            headers: const {'Content-Type': 'application/json'},
+            bodyType: RequestBodyType.json,
+            body: jsonEncode(body),
+          ),
+        ),
+      );
 
   Future<Object?> _getJson(String url) async {
     final response = await _send(SourceRequest(url: url));
@@ -374,6 +468,33 @@ class AnimePublicFilter {
     };
   }
 
+  static bool _nextScore(num? value) =>
+      value == null || (value >= 0 && value <= 9 && value == value.round());
+
+  bool get _supportsNextSearch =>
+      BangumiPublicClient._nextSearchSorts.contains(sort) &&
+      year == null &&
+      _nextScore(minScore) &&
+      _nextScore(maxScore);
+
+  Map<String, Object?> _toNextBody(String keyword) {
+    final filter = <String, Object?>{
+      'type': [2],
+      'nsfw': false,
+      if (tags.isNotEmpty) 'tags': tags,
+      if (minScore != null || maxScore != null)
+        'rating': [
+          if (minScore != null) '>=${minScore!.toInt()}',
+          if (maxScore != null) '<=${maxScore!.toInt()}',
+        ],
+    };
+    return <String, Object?>{
+      'keyword': keyword,
+      'sort': sort,
+      'filter': filter,
+    };
+  }
+
   static String _date(int year, int month) {
     final date = DateTime(year, month);
     return date.toIso8601String().substring(0, 10);
@@ -438,6 +559,38 @@ abstract final class BangumiP1Adapter {
       throw const FormatException('p1 subject 格式无效');
     }
     return Map<String, Object?>.from(value);
+  }
+
+  /// Next search rows are slim subjects with Next field names. Normalize only
+  /// the fields shared with v0 consumers so cards and filters keep working.
+  static BangumiPublicPage searchPage(Object? raw, {required int offset}) {
+    if (raw is! Map || raw['data'] is! List) {
+      throw const FormatException('p1 search 格式无效');
+    }
+    final rows = <Map<String, Object?>>[];
+    for (final value in raw['data'] as List) {
+      if (value is! Map) throw const FormatException('p1 search 条目格式无效');
+      final row = Map<String, Object?>.from(value);
+      final nameCN = row['nameCN'];
+      if (row['name_cn'] == null && nameCN is String) row['name_cn'] = nameCN;
+      final platform = row['platform'];
+      if (platform is Map) {
+        final label = platform['typeCN'] ?? platform['type'] ?? platform['id'];
+        if (label != null) row['platform'] = '$label';
+      }
+      rows.add(row);
+    }
+    final next = offset + rows.length;
+    final total = raw['total'];
+    return BangumiPublicPage(
+      rows: rows,
+      nextOffset: next,
+      hasMore:
+          rows.isNotEmpty &&
+          (total is num
+              ? next < total
+              : rows.length >= BangumiPublicClient.pageSize),
+    );
   }
 
   static BangumiPublicPage page(Object? raw, {required int offset}) {

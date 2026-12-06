@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:triomi/core/models/chapter.dart';
 import 'package:triomi/core/models/media_item.dart';
 import 'package:triomi/core/models/media_type.dart';
+import 'package:triomi/core/models/video_resolve_cancellation.dart';
 import 'package:triomi/features/detail/chapter_download_picker.dart';
 
 void main() {
@@ -13,6 +16,7 @@ void main() {
     required ValueChanged<Set<String>?> onResult,
     bool supportsContent = true,
     bool enlargedPhone = false,
+    Future<Set<int>> Function(Chapter, VideoResolveCancellation)? probeQuality,
   }) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -29,7 +33,7 @@ void main() {
           body: Builder(
             builder: (context) => TextButton(
               onPressed: () async => onResult(
-                await showChapterDownloadPicker(
+                (await showChapterDownloadPicker(
                   context,
                   item: MediaItem(
                     sourceId: 'site',
@@ -39,7 +43,8 @@ void main() {
                   ),
                   chapters: chapters,
                   supportsContent: supportsContent,
-                ),
+                  probeQuality: probeQuality,
+                ))?.ids,
               ),
               child: const Text('Open'),
             ),
@@ -50,6 +55,49 @@ void main() {
     await tester.tap(find.text('Open'));
     await tester.pumpAndSettle();
   }
+
+  testWidgets(
+    'late quality results cannot overwrite a newer episode selection',
+    (tester) async {
+      final late = Completer<Set<int>>();
+      late VideoResolveCancellation obsolete;
+      await openPicker(
+        tester,
+        type: MediaType.anime,
+        chapters: const [
+          Chapter(sourceId: 'site', remoteId: 'one', title: 'One'),
+          Chapter(sourceId: 'site', remoteId: 'two', title: 'Two'),
+        ],
+        onResult: (_) {},
+        probeQuality: (chapter, owner) async {
+          if (chapter.remoteId == 'one') {
+            obsolete = owner;
+            return late.future;
+          }
+          return {720, 480};
+        },
+      );
+      final first = find.byKey(const ValueKey('download-chapter:0'));
+      await tester.tap(first);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(
+        tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+        isNull,
+      );
+      await tester.tap(first);
+      expect(obsolete.isCancelled, isTrue);
+      await tester.tap(find.byKey(const ValueKey('download-chapter:1')));
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pumpAndSettle();
+      late.complete({1080, 360});
+      await tester.pumpAndSettle();
+      final options = find.byKey(const ValueKey('detail-download-quality'));
+      await tester.tap(options);
+      await tester.pumpAndSettle();
+      expect(find.text('720p').hitTestable(), findsOneWidget);
+      expect(find.text('1080p').hitTestable(), findsNothing);
+    },
+  );
 
   for (final type in MediaType.values) {
     testWidgets(

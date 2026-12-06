@@ -55,27 +55,7 @@ part 'detail_presentations.dart';
 part 'detail_catalog.dart';
 part 'detail_chapter_actions.dart';
 
-/// 动画下载画质偏好：0 表示交给来源选择，其他值为目标高度。
 const _downloadQualityPreferenceKey = 'downloads.animeQuality';
-const _downloadQualityAuto = 0;
-const _downloadQualityDefault = 1080;
-const _downloadQualityOptions = <int, String>{
-  _downloadQualityAuto: '自动（来源默认）',
-  2160: '2160p',
-  1440: '1440p',
-  1080: '1080p',
-  720: '720p',
-  480: '480p',
-  360: '360p',
-  240: '240p',
-};
-
-int _rememberedDownloadQuality(Preferences preferences) {
-  final stored = preferences.get<int>(_downloadQualityPreferenceKey);
-  return stored != null && _downloadQualityOptions.containsKey(stored)
-      ? stored
-      : _downloadQualityDefault;
-}
 
 /// 详情页：作品信息 + 章节目录。
 ///
@@ -643,13 +623,23 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     final unit = item.type == MediaType.anime ? '集' : '章';
     final eligible = _downloadableChapterIds(item, data.chapters);
     final Set<String>? selection;
+    int? quality;
     if (item.type == MediaType.anime) {
-      selection = await showChapterDownloadPicker(
+      final probe = ref.read(downloadQualityProbeProvider);
+      final prefs = ref.read(preferencesProvider);
+      final source = origin.source;
+      final picked = await showChapterDownloadPicker(
         context,
         item: item,
         chapters: data.chapters,
         supportsContent: data.supportsContent,
+        preferredHeight: prefs.get<int>(_downloadQualityPreferenceKey) ?? 1080,
+        probeQuality: source is ContentProvider
+            ? (chapter, owner) => probe(source, chapter, owner)
+            : null,
       );
+      selection = picked?.ids;
+      quality = picked?.height;
     } else if (selectedChapterIds != null) {
       selection = selectedChapterIds;
     } else {
@@ -721,64 +711,16 @@ class _DetailPageState extends ConsumerState<DetailPage> {
               .length
         : 0;
 
-    var quality = item.type == MediaType.anime
-        ? _rememberedDownloadQuality(ref.read(preferencesProvider))
-        : _downloadQualityDefault;
-    final confirmed = item.type != MediaType.anime && selectedChapterIds != null
+    final confirmed = item.type == MediaType.anime || selectedChapterIds != null
         ? true
         : await showDialog<bool>(
             context: context,
             builder: (context) => AlertDialog(
-              title: Text(
+              title: Text(item.type == MediaType.novel ? '按卷缓存正文' : '下载所选章节'),
+              content: Text(
                 item.type == MediaType.novel
-                    ? '按卷缓存正文'
-                    : '下载所选${item.type == MediaType.anime ? '剧集' : '章节'}',
-              ),
-              content: StatefulBuilder(
-                builder: (context, setDialogState) => Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (item.type == MediaType.anime)
-                      Text('将下载 ${downloadable.length} 集。')
-                    else
-                      Text(
-                        '${item.type == MediaType.novel ? '将按 $volumeCount 卷缓存 ${downloadable.length} 章。' : '将下载 ${downloadable.length} $unit。'}\n'
-                        '${switch (item.type) {
-                          MediaType.novel => '正文与来源要求的字体会保存在本机，仍需正常阅读权限。',
-                          MediaType.manga => '漫画图片会存到应用目录。',
-                          MediaType.anime => '',
-                        }}\n'
-                        '跳过锁定章节，进度可在「下载管理」查看。',
-                      ),
-                    if (item.type == MediaType.anime) ...[
-                      const SizedBox(height: AppSpacing.md),
-                      DropdownButtonFormField<int>(
-                        key: const ValueKey('detail-download-quality'),
-                        initialValue: quality,
-                        isExpanded: true,
-                        decoration: const InputDecoration(labelText: '目标画质'),
-                        items: [
-                          for (final option in _downloadQualityOptions.entries)
-                            DropdownMenuItem(
-                              value: option.key,
-                              child: Text(option.value),
-                            ),
-                        ],
-                        onChanged: (value) {
-                          if (value != null) {
-                            setDialogState(() => quality = value);
-                          }
-                        },
-                      ),
-                      const SizedBox(height: AppSpacing.xxs),
-                      Text(
-                        '无同档时使用可用画质。',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ],
-                  ],
-                ),
+                    ? '将按 $volumeCount 卷缓存 ${downloadable.length} 章，保留正文及所需字体。'
+                    : '将下载 ${downloadable.length} 章。',
               ),
               actions: <Widget>[
                 TextButton(
@@ -794,15 +736,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
             ),
           );
     if (confirmed != true || !mounted) return;
-    if (item.type == MediaType.anime) {
-      await ref
-          .read(preferencesProvider)
-          .set(_downloadQualityPreferenceKey, quality);
-    }
-    final preferredHeight =
-        item.type == MediaType.anime && quality != _downloadQualityAuto
-        ? quality
-        : null;
+    final preferredHeight = quality == 0 ? null : quality;
     // Keep active and completed queue entries untouched on repeated requests.
     final resumable = <int>[];
     if (item.type != MediaType.anime) {
@@ -855,6 +789,11 @@ class _DetailPageState extends ConsumerState<DetailPage> {
       selectedChapterIds: downloadable,
       preferredHeight: preferredHeight,
     );
+    if (quality != null && mounted) {
+      await ref
+          .read(preferencesProvider)
+          .set(_downloadQualityPreferenceKey, quality);
+    }
     // Enqueue is committed after the guards above. Finish with this captured
     // controller even if the page leaves or refreshes while it awaits storage:
     // only resumeEntry clears a user pause's in-memory stop marker.
@@ -1376,22 +1315,42 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                       },
                     ),
                   if (item.type == MediaType.anime)
-                    ListTile(
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 24,
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.lg,
                       ),
-                      leading: const Icon(Icons.video_library_outlined),
-                      title: Text(
-                        _playback?.sourceName.isNotEmpty == true
-                            ? _playback!.sourceName
-                            : '播放来源',
-                      ),
-                      subtitle: _playback?.item?.title == item.title
-                          ? null
-                          : Text(_playback?.item?.title ?? ''),
-                      trailing: TextButton(
-                        onPressed: _chooseSource,
-                        child: Text(_playback == null ? '选择来源' : '更换来源'),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: TextButton.icon(
+                                key: const ValueKey('detail-playback-source'),
+                                onPressed: _chooseSource,
+                                icon: const Icon(Icons.expand_more),
+                                iconAlignment: IconAlignment.end,
+                                label: Text(
+                                  _playback?.sourceName.isNotEmpty == true
+                                      ? _playback!.sourceName
+                                      : '选择来源',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (playable != null &&
+                              playable.supportsContent &&
+                              playable.chapters.isNotEmpty)
+                            Flexible(
+                              child: OutlinedButton.icon(
+                                key: const ValueKey('detail-chapter-download'),
+                                onPressed: _downloadOffline,
+                                icon: const Icon(Icons.download_outlined),
+                                label: const Text('选择剧集下载'),
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                   if (_directoryBusy &&
@@ -1446,7 +1405,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                         playable.supportsContent &&
                             playable.chapters.isNotEmpty &&
                             item.sourceId != 'local-comic' &&
-                            item.type != MediaType.novel
+                            item.type == MediaType.manga
                         ? _downloadOffline
                         : null,
                     onDownloadSelection:
@@ -1584,16 +1543,6 @@ class _ChapterSection extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (onDownload != null)
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: OutlinedButton.icon(
-                    key: const ValueKey('detail-chapter-download'),
-                    onPressed: onDownload,
-                    icon: const Icon(Icons.download_outlined),
-                    label: const Text('选择剧集下载'),
-                  ),
-                ),
               EpisodeSelector(
                 key: ValueKey(
                   '${item?.sourceId}:${item?.remoteId}:$selectedChapterId',

@@ -84,6 +84,17 @@ class KazumiRepository {
     return null;
   }
 
+  /// Historical builds saved the retired third-party mirror before the
+  /// canonical catalog. Keep every saved repository, but never let map
+  /// insertion order make a lagging mirror the default view when the official
+  /// source is also enabled.
+  static String? preferredEnabled(Iterable<String> enabled) {
+    final repositories = enabled.toList();
+    return repositories.contains(defaultRepository)
+        ? defaultRepository
+        : repositories.firstOrNull;
+  }
+
   /// KazumiRules 2967d7babafffa92dbf35fbcb69d0fd964139e63/xfdmnext.json.
   /// Its public Supabase publishable key is protocol data, not a user credential.
   /// Attest the complete pinned definition, not a host or a

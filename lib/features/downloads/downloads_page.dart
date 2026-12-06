@@ -440,6 +440,26 @@ String _bytes(num bytes) {
   return '${bytes.round()} B';
 }
 
+/// 该条目自身的实际占用：HLS 清单连同同目录分段，目录汇总其中文件，
+/// 线性视频只算视频文件本身，避免把同作品其它章节算进来。
+Future<int> _entryBytes(String path) async {
+  final actual = storageFilePath(path);
+  try {
+    final type = await FileSystemEntity.type(actual);
+    if (type == FileSystemEntityType.directory) {
+      return await VideoDownloader.occupiedBytes(actual);
+    }
+    if (type != FileSystemEntityType.file) return 0;
+    // HLS 下载把 video.m3u8 清单与 part-* 分段放在同一章节目录里。
+    if (actual.toLowerCase().endsWith('.m3u8')) {
+      return await VideoDownloader.occupiedBytes(File(actual).parent.path);
+    }
+    return await File(actual).length();
+  } on FileSystemException {
+    return 0;
+  }
+}
+
 String _chapterStatus(DownloadEntry entry) {
   final row = entry.row;
   final parts = <String>[entry.status.label];
@@ -660,20 +680,6 @@ class _DownloadGroupCardState extends State<_DownloadGroupCard> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Padding(
-                          padding: const EdgeInsets.only(
-                            bottom: AppSpacing.xxs,
-                          ),
-                          child: _DownloadSize(
-                            paths: group.entries
-                                .map((entry) => entry.row.path)
-                                .whereType<String>()
-                                .toSet(),
-                            revision: Object.hashAll(
-                              group.entries.map((entry) => entry.row.status),
-                            ),
-                          ),
-                        ),
                         for (
                           var index = 0;
                           index < group.entries.length;
@@ -879,14 +885,43 @@ class _DownloadChapterTile extends StatelessWidget {
   }
 
   void _showDetails(BuildContext context, {required bool hasError}) {
-    final row = entry.row;
-    final error = row.errorMessage?.trim();
     showDialog<void>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text(entry.chapterTitle),
-        content: SingleChildScrollView(
-          child: SelectableText(
+      builder: (context) =>
+          _DownloadDetailsDialog(entry: entry, hasError: hasError),
+    );
+  }
+}
+
+/// 下载详情：仅在打开对话框时读取该条目自身的本地占用，列表滚动不触发磁盘扫描。
+class _DownloadDetailsDialog extends StatefulWidget {
+  const _DownloadDetailsDialog({required this.entry, required this.hasError});
+  final DownloadEntry entry;
+  final bool hasError;
+
+  @override
+  State<_DownloadDetailsDialog> createState() => _DownloadDetailsDialogState();
+}
+
+class _DownloadDetailsDialogState extends State<_DownloadDetailsDialog> {
+  late final Future<int?> _size = _loadSize();
+
+  Future<int?> _loadSize() {
+    final path = widget.entry.row.path;
+    return path == null ? Future<int?>.value() : _entryBytes(path);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final entry = widget.entry;
+    final row = entry.row;
+    final error = row.errorMessage?.trim();
+    return AlertDialog(
+      title: Text(entry.chapterTitle),
+      content: SingleChildScrollView(
+        child: FutureBuilder<int?>(
+          future: _size,
+          builder: (context, snapshot) => SelectableText(
             [
               if (entry.volumeTitle?.isNotEmpty == true) entry.volumeTitle!,
               '${entry.status.label} · ${(row.progress * 100).round()}%',
@@ -897,17 +932,23 @@ class _DownloadChapterTile extends StatelessWidget {
               if (entry.type == MediaType.manga)
                 '已保存 ${row.completedPages} / ${row.totalPages ?? '?'} 页',
               if (row.retryCount > 0) '已重试 ${row.retryCount} 次',
-              if (hasError && error != null) error,
+              if (row.path != null)
+                snapshot.hasData
+                    ? '本地占用 ${_bytes(snapshot.data!)}'
+                    : snapshot.hasError
+                    ? '本地占用 读取失败'
+                    : '本地占用 计算中…',
+              if (widget.hasError && error != null) error,
             ].join('\n\n'),
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('关闭'),
-          ),
-        ],
       ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('关闭'),
+        ),
+      ],
     );
   }
 }
@@ -1065,53 +1106,6 @@ class _QueueOrderDialogState extends State<_QueueOrderDialog> {
         child: const Text('保存顺序'),
       ),
     ],
-  );
-}
-
-class _DownloadSize extends StatefulWidget {
-  const _DownloadSize({required this.paths, required this.revision});
-  final Set<String> paths;
-  final int revision;
-  @override
-  State<_DownloadSize> createState() => _DownloadSizeState();
-}
-
-class _DownloadSizeState extends State<_DownloadSize> {
-  late Future<int> _bytes = _load();
-  Future<int> _load() async {
-    var bytes = 0;
-    final directories = <String>{};
-    for (final path in widget.paths) {
-      final actual = storageFilePath(path);
-      final file = File(actual);
-      final directory = await FileSystemEntity.isDirectory(actual)
-          ? actual
-          : file.parent.path;
-      if (!directories.add(directory)) continue;
-      bytes += await VideoDownloader.occupiedBytes(directory);
-    }
-    return bytes;
-  }
-
-  @override
-  void didUpdateWidget(_DownloadSize oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.revision != widget.revision ||
-        oldWidget.paths.length != widget.paths.length ||
-        !oldWidget.paths.containsAll(widget.paths)) {
-      _bytes = _load();
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => FutureBuilder<int>(
-    future: _bytes,
-    builder: (context, snapshot) => snapshot.hasData
-        ? Text(
-            '本地占用 ${(snapshot.data! / 1048576).toStringAsFixed(1)} MiB',
-            style: Theme.of(context).textTheme.bodySmall,
-          )
-        : const SizedBox.shrink(),
   );
 }
 

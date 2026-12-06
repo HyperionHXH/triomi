@@ -174,20 +174,12 @@ void main() {
         await player.pause();
         await tester.pump();
         final anchor = player.state.position;
-        final menu = find.byTooltip('播放设置');
-        final quality = find.byKey(
-          const ValueKey('player-menu-action-quality'),
-        );
+        final quality = find.byKey(const ValueKey('player-quality'));
         Future<void> chooseQuality(String label) async {
           final point = tester.getCenter(find.byType(Video));
           await tester.sendEventToBinding(
             PointerHoverEvent(position: point, kind: PointerDeviceKind.mouse),
           );
-          await waitFor(
-            () => menu.hitTestable().evaluate().isNotEmpty,
-            'mouse reveals playback settings',
-          );
-          await tester.tap(menu.hitTestable());
           await waitFor(
             () => quality.hitTestable().evaluate().isNotEmpty,
             'source exposes quality choices',

@@ -28,7 +28,6 @@ class PlayerMenu extends StatefulWidget {
     this.controller,
     this.nativeAndroid = false,
     this.lineName,
-    this.qualityName,
     this.volumeEnabled = true,
     this.volumeStatus,
     this.onVolumeChanged,
@@ -42,7 +41,6 @@ class PlayerMenu extends StatefulWidget {
   final MenuController? controller;
   final bool nativeAndroid;
   final String? lineName;
-  final String? qualityName;
   final bool volumeEnabled;
   final String? volumeStatus;
   final Future<double> Function(double)? onVolumeChanged;
@@ -320,13 +318,6 @@ class _PlayerMenuState extends State<PlayerMenu> {
               Icons.alt_route_rounded,
               '切换线路',
               detail: widget.lineName,
-            ),
-          if (widget.qualityName != null)
-            _action(
-              PlayerMenuAction.quality,
-              Icons.high_quality_outlined,
-              '画质',
-              detail: widget.qualityName,
             ),
           _action(PlayerMenuAction.subtitles, Icons.subtitles_rounded, '字幕'),
           if (widget.nativeAndroid)
