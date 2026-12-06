@@ -30,6 +30,7 @@ import '../manga/manga_extensions_page.dart';
 import '../manga/windows_mihon_settings_page.dart';
 import 'catalog_sheet.dart';
 import 'kazumi_repositories_sheet.dart';
+import 'rule_test_page.dart';
 import 'source_filter_controls.dart';
 
 /// 来源与规则管理。
@@ -428,6 +429,9 @@ class _SourcesPageState extends ConsumerState<SourcesPage> {
                                 id: entry.descriptor.id,
                               )
                             : null,
+                        onTest: entry.source is KazumiSource
+                            ? () => _openRuleTest(entry.source as KazumiSource)
+                            : null,
                         onToggle: (value) => ref
                             .read(sourcesProvider.notifier)
                             .setEnabled(entry.descriptor.id, enabled: value),
@@ -684,6 +688,14 @@ class _SourcesPageState extends ConsumerState<SourcesPage> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _openRuleTest(KazumiSource source) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => KazumiRuleTestPage(source: source),
+      ),
+    );
   }
 
   Future<void> _showMihonExtensions() async {
@@ -998,6 +1010,7 @@ class _SourceTile extends StatelessWidget {
     this.onWebSession,
     this.onSettings,
     this.onUpdate,
+    this.onTest,
     this.onLegacy,
     this.updateStatus,
     this.updating = false,
@@ -1012,6 +1025,7 @@ class _SourceTile extends StatelessWidget {
   final VoidCallback? onWebSession;
   final VoidCallback? onSettings;
   final VoidCallback? onUpdate;
+  final VoidCallback? onTest;
   final VoidCallback? onLegacy;
   final String? updateStatus;
   final bool updating;
@@ -1120,6 +1134,12 @@ class _SourceTile extends StatelessWidget {
                       onPressed: updating ? null : onUpdate,
                       icon: const Icon(Icons.update, size: 20),
                       label: const Text('检查并更新'),
+                    ),
+                  if (onTest != null)
+                    TextButton.icon(
+                      onPressed: onTest,
+                      icon: const Icon(Icons.science_outlined, size: 20),
+                      label: const Text('测试规则'),
                     ),
                   if (onAccount != null)
                     TextButton.icon(

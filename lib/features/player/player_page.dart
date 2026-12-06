@@ -14,6 +14,7 @@ import '../../core/db/app_database.dart' show DownloadRow;
 import '../../core/models/chapter.dart';
 import '../../core/models/media_item.dart';
 import '../../core/models/media_type.dart';
+import '../../core/models/source_descriptor.dart';
 import '../../core/models/source_exception.dart';
 import '../../core/models/video_resolve_cancellation.dart';
 import '../../core/platform/platform_channel.dart';
@@ -131,6 +132,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   VideoResolveCancellation? _desktopResolve;
   bool _loading = true;
   String? _error;
+  bool _sourceUnavailable = false;
   bool _awaitingPlaybackStart = true;
 
   List<PlaySource> _lines = const <PlaySource>[];
@@ -484,6 +486,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     setState(() {
       _loading = true;
       _error = null;
+      _sourceUnavailable = false;
       _lines = const <PlaySource>[];
       _lineIndex = 0;
     });
@@ -551,11 +554,17 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       }
 
       final snapshot = await ref.read(sourcesProvider.future);
-      final entry = snapshot.entries
-          .where((candidate) => candidate.descriptor.id == _item.sourceId)
+      final entry = snapshot.enabledEntries
+          .where(
+            (candidate) =>
+                candidate.descriptor.id == _item.sourceId &&
+                candidate.descriptor.type == MediaType.anime &&
+                candidate.supports(SourceCapability.content),
+          )
           .firstOrNull;
       if (!mounted || seq != _loadSeq) return;
-      if (entry == null || !entry.enabled) {
+      if (entry == null) {
+        _sourceUnavailable = true;
         throw SourceException(
           sourceId: _item.sourceId,
           type: SourceErrorType.permission,
@@ -1278,6 +1287,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             error: _error,
             onRetry: _load,
             onEpisodes: _showEpisodes,
+            onChangeSource: _sourceUnavailable ? _changeSource : null,
           ),
           if (danmakuFeatureEnabled &&
               !_loading &&
@@ -1309,12 +1319,14 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                 ),
               ],
             ),
-            Text('正在选择：${_chapter.title}'),
-            EpisodeSelector(
-              chapters: _chapters,
-              currentIndex: _chapterIndex,
-              onSelected: _selectEpisode,
-            ),
+            if (!_sourceUnavailable) ...[
+              Text('正在选择：${_chapter.title}'),
+              EpisodeSelector(
+                chapters: _chapters,
+                currentIndex: _chapterIndex,
+                onSelected: _selectEpisode,
+              ),
+            ],
           ],
         ),
       ),
@@ -1441,7 +1453,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
 
   Future<void> _selectEpisode(int index) async {
     _scaffoldKey.currentState?.closeEndDrawer();
-    if (index == _chapterIndex ||
+    if (_sourceUnavailable ||
+        index == _chapterIndex ||
         index < 0 ||
         index >= _chapters.length ||
         _chapters[index].locked ||
@@ -2565,6 +2578,7 @@ class _VideoArea extends StatelessWidget {
     required this.error,
     required this.onRetry,
     required this.onEpisodes,
+    required this.onChangeSource,
   });
 
   final VideoController? controller;
@@ -2575,6 +2589,7 @@ class _VideoArea extends StatelessWidget {
   final String? error;
   final VoidCallback onRetry;
   final VoidCallback onEpisodes;
+  final VoidCallback? onChangeSource;
 
   @override
   Widget build(BuildContext context) => Stack(
@@ -2663,7 +2678,9 @@ class _VideoArea extends StatelessWidget {
                             ),
                             const SizedBox(height: 8),
                             Text(
-                              '请查看下方具体原因，重试或切换其他线路与剧集。',
+                              onChangeSource == null
+                                  ? '请查看下方具体原因，重试或切换其他线路与剧集。'
+                                  : '请选择仍可用的播放来源。',
                               textAlign: TextAlign.center,
                               style: Theme.of(context).textTheme.bodyMedium
                                   ?.copyWith(color: Colors.white70),
@@ -2695,7 +2712,7 @@ class _VideoArea extends StatelessWidget {
                                   label: const Text('重新加载'),
                                 ),
                                 OutlinedButton.icon(
-                                  onPressed: onEpisodes,
+                                  onPressed: onChangeSource ?? onEpisodes,
                                   style: OutlinedButton.styleFrom(
                                     foregroundColor: Colors.white,
                                     side: BorderSide(
@@ -2707,7 +2724,11 @@ class _VideoArea extends StatelessWidget {
                                   icon: const Icon(
                                     Icons.video_library_outlined,
                                   ),
-                                  label: const Text('选择其他集数 / 线路'),
+                                  label: Text(
+                                    onChangeSource == null
+                                        ? '选择其他集数 / 线路'
+                                        : '更换来源',
+                                  ),
                                 ),
                               ],
                             ),

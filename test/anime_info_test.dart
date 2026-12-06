@@ -68,7 +68,7 @@ void main() {
     }
     expect(find.text(item.title), findsWidgets);
     expect(find.text(item.description!), findsOneWidget);
-    expect(find.text('选择来源'), findsOneWidget);
+    expect(find.text('开始观看'), findsOneWidget);
     expect(http.requests, hasLength(1));
     pending.completeError(StateError('metadata unavailable'));
     await tester.pumpAndSettle();
@@ -83,7 +83,7 @@ void main() {
           .first,
     );
     expect(find.text(item.description!), findsOneWidget);
-    expect(find.text('选择来源'), findsOneWidget);
+    expect(find.text('开始观看'), findsOneWidget);
     expect(find.text('重试资料'), findsOneWidget);
     await tester.tap(find.byTooltip('更多'));
     await tester.pumpAndSettle();

@@ -754,7 +754,7 @@ void main() {
       await tester.pumpWidget(page(-1));
       await settle();
       expect(opens.length, openCount, reason: '无效的未选剧集不得自动播放第一集');
-      expect(find.text('尚未选择有效的本站剧集'), findsOneWidget);
+      expect(find.textContaining('尚未选择有效的本站剧集'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
       await settle();
       await tester.pumpWidget(page(0));

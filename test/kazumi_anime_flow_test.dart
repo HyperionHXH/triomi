@@ -352,9 +352,8 @@ void main() {
   });
   test('Kazumi 子树 XPath 保留不同作品及独立播放列表', () async {
     final http = routingHttpClient({
-      '/search':
-          '<ul><li><a href="/a">甲</a></li><li><a href="/b">乙</a></li></ul>',
-      '/a': '<ul><li><a href="/p1">第1集</a></li><li><a href="/p2">第2集</a></li></ul><ul><li><a href="/q1">第1集</a></li></ul>',
+      '/search': '<ul><li><a href="http://anime.test/a">甲</a></li><li><a href="/b">乙</a></li></ul>',
+      '/a': '<ul><li><a href="http://anime.test/p1">第1集</a></li><li><a href="/p2">第2集</a></li></ul><ul><li><a href="/q1">第1集</a></li></ul>',
     });
     final source = KazumiSource(
       rule: KazumiRule.parse(jsonEncode(rule())),
@@ -371,10 +370,27 @@ void main() {
     expect(episodes.map((c) => c.remoteId).toSet(), hasLength(3));
     expect(adjacentEpisodeIndex(episodes, 1, 1), isNull);
     expect(adjacentEpisodeIndex(episodes, 0, 1), 1);
+    expect(episodes.first.url, 'https://anime.test/p1');
+    expect(
+      http.requests.every((r) => Uri.parse(r.url).scheme == 'https'),
+      isTrue,
+    );
     expect(
       (await source.content(episodes.first)).playSources.single.webPage,
       true,
     );
+  });
+
+  test('Kazumi rejects HTTP catalogue links on another host or port', () async {
+    for (final address in ['http://other.test/a', 'http://anime.test:8080/a']) {
+      final source = KazumiSource(
+        rule: KazumiRule.parse(jsonEncode(rule())),
+        http: routingHttpClient({
+          '/search': '<li><a href="$address">甲</a></li>',
+        }),
+      );
+      await expectLater(source.search('甲'), throwsA(isA<SourceException>()));
+    }
   });
 
   test(

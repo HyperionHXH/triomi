@@ -26,6 +26,7 @@ import 'package:triomi/features/detail/anime_info_sheet.dart';
 import 'package:triomi/features/detail/anime_review_dialog.dart';
 import 'package:triomi/features/detail/detail_page.dart';
 import 'package:triomi/features/library/data/anime_identity_repository.dart';
+import 'package:triomi/features/library/data/library_repository.dart';
 import 'package:triomi/features/player/player_page.dart';
 import 'package:triomi/features/search/search_page.dart';
 import 'package:triomi/features/tracking/data/bangumi_client.dart';
@@ -70,26 +71,31 @@ class _Site implements SearchProvider, DetailProvider, ContentProvider {
   @override
   Future<MediaItem> detail(MediaItem item) async => item;
   @override
-  Future<List<Chapter>> chapters(MediaItem item) async => const [
-    Chapter(
-      sourceId: 'playable-site',
-      remoteId: 'one',
-      title: '第一集',
-      volumeTitle: '主线路',
-    ),
-    Chapter(
-      sourceId: 'playable-site',
-      remoteId: 'two',
-      title: '第二集',
-      volumeTitle: '主线路',
-    ),
-    Chapter(
-      sourceId: 'playable-site',
-      remoteId: 'other',
-      title: '备用第一集',
-      volumeTitle: '备用线路',
-    ),
-  ];
+  Future<List<Chapter>> chapters(MediaItem item) async {
+    directoryRequests++;
+    return const [
+      Chapter(
+        sourceId: 'playable-site',
+        remoteId: 'one',
+        title: '第一集',
+        volumeTitle: '主线路',
+      ),
+      Chapter(
+        sourceId: 'playable-site',
+        remoteId: 'two',
+        title: '第二集',
+        volumeTitle: '主线路',
+      ),
+      Chapter(
+        sourceId: 'playable-site',
+        remoteId: 'other',
+        title: '备用第一集',
+        volumeTitle: '备用线路',
+      ),
+    ];
+  }
+
+  int directoryRequests = 0;
   int contentRequests = 0;
   @override
   Future<ChapterContent> content(Chapter chapter) {
@@ -101,10 +107,18 @@ class _Site implements SearchProvider, DetailProvider, ContentProvider {
 class _Sources extends SourceRegistryController {
   _Sources(this.site);
   final _Site site;
+  bool removed = false;
+
+  void removeSite() {
+    removed = true;
+    state = AsyncData(const SourceRegistrySnapshot(entries: [], failures: []));
+  }
+
   @override
   Future<SourceRegistrySnapshot> build() async => SourceRegistrySnapshot(
     entries: [
-      SourceEntry(descriptor: site.descriptor, source: site, enabled: true),
+      if (!removed)
+        SourceEntry(descriptor: site.descriptor, source: site, enabled: true),
     ],
     failures: const [],
   );
@@ -114,6 +128,18 @@ void main() {
   testWidgets('详情选择真实站点结果后先选集再进入播放器，保留公开资料身份', (tester) async {
     final db = openTestDatabase();
     final site = _Site();
+    final sources = _Sources(site);
+    final identity = AnimeIdentityRepository(db);
+    final library = LibraryRepository(db);
+    final cached = await site.chapters(site.item);
+    await identity.confirm(subject, site.item);
+    await library.saveChapters(
+      itemSourceId: site.item.sourceId,
+      itemRemoteId: site.item.remoteId,
+      chapters: cached,
+    );
+    await identity.recordSelection(site.item, cached.first);
+    site.directoryRequests = 0;
     PlayerArgs? opened;
     final http = FakeHttpClient(
       (request) async => SourceResponse(
@@ -133,6 +159,10 @@ void main() {
           builder: (_, _) => const DetailPage(item: subject),
         ),
         GoRoute(
+          path: '/anime/detail',
+          builder: (_, state) => DetailPage(item: state.extra! as MediaItem),
+        ),
+        GoRoute(
           path: AppRoutes.player,
           builder: (_, state) {
             opened = state.extra! as PlayerArgs;
@@ -147,7 +177,7 @@ void main() {
         preferencesProvider.overrideWithValue(memoryPreferences()),
         secureStoreProvider.overrideWithValue(MemorySecureStore()),
         sourceHttpClientProvider.overrideWithValue(http),
-        sourcesProvider.overrideWith(() => _Sources(site)),
+        sourcesProvider.overrideWith(() => sources),
       ],
     );
     addTearDown(() async {
@@ -163,11 +193,16 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('开始 / 继续观看'));
+    expect(site.directoryRequests, 0);
+    expect(find.text('第二集'), findsNothing);
+    expect(find.byTooltip('选择剧集下载'), findsNothing);
+    await tester.tap(find.text('开始观看'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('本站作品'));
+    await tester.tap(find.text('本站作品').last);
     await tester.pumpAndSettle();
     expect(opened, isNull);
+    expect(site.directoryRequests, 1);
+    expect(find.byTooltip('选择剧集下载'), findsOneWidget);
     await tester.tap(find.text('第二集').last);
     await tester.pumpAndSettle();
     expect(opened!.item.sourceId, 'playable-site');
@@ -178,6 +213,29 @@ void main() {
       '42',
     );
     expect(find.text('消费选定剧集'), findsOneWidget);
+    router.pop();
+    await tester.pumpAndSettle();
+    sources.removeSite();
+    await tester.pumpAndSettle();
+    expect(find.text('第二集'), findsNothing);
+    expect(find.byTooltip('选择剧集下载'), findsNothing);
+    expect(find.byTooltip('更换来源'), findsOneWidget);
+    router.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('开始观看'), findsOneWidget);
+    expect(find.text('目录更新失败'), findsNothing);
+    expect(find.text('第二集'), findsNothing);
+    expect(
+      (await library.loadChapters(
+        site.item.sourceId,
+        site.item.remoteId,
+      )).first.remoteId,
+      'one',
+    );
+    expect(
+      (await identity.lastSelection(subject))!.item.sourceId,
+      site.item.sourceId,
+    );
   });
 
   testWidgets('吐槽失败可独立重试，角色详情与关联导航不触发播放', (tester) async {
@@ -851,7 +909,7 @@ void main() {
         greaterThanOrEqualTo(header.geometry!.layoutExtent),
       );
       final viewport = tester.getRect(find.byType(CustomScrollView).first);
-      final heroButton = find.widgetWithText(FilledButton, '开始 / 继续观看');
+      final heroButton = find.widgetWithText(FilledButton, '开始观看');
       expect(heroButton.hitTestable(), findsOneWidget);
       expect(tester.getRect(heroButton).overlaps(viewport), isTrue);
       expect(
@@ -868,7 +926,7 @@ void main() {
       expect(http.requests.every((request) => request.method == 'GET'), isTrue);
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
-      final source = find.byKey(const ValueKey('detail-playback-source'));
+      final source = find.widgetWithText(FilledButton, '开始观看');
       expect(source, findsNothing);
       expect(site.contentRequests, 0);
       await tester.tap(find.byKey(const ValueKey('anime-detail-tab:info')));

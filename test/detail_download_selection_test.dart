@@ -1302,18 +1302,6 @@ void main() {
       );
       final harness = await pumpDetail(tester, source, source.item, http: http);
       await openDownloads(tester);
-      final sourceButton = find.byKey(
-        const ValueKey('detail-playback-source'),
-        skipOffstage: false,
-      );
-      final downloadButton = find.byKey(
-        const ValueKey('detail-chapter-download'),
-        skipOffstage: false,
-      );
-      expect(
-        tester.getCenter(sourceButton).dy,
-        closeTo(tester.getCenter(downloadButton).dy, 1),
-      );
       await chooseSecond(tester);
       expect(qualityControl, findsNothing);
       await tester.tap(find.byKey(const ValueKey('detail-download-start')));

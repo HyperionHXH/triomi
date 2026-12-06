@@ -63,7 +63,7 @@ class _AnimeHero extends StatelessWidget {
                       FilledButton.icon(
                         onPressed: onPlay,
                         icon: const Icon(Icons.play_arrow),
-                        label: const Text('开始 / 继续观看'),
+                        label: const Text('开始观看'),
                       ),
                       AnimeCollectionButton(item: item),
                       _AddRouteButton(item: item),

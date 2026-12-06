@@ -1,8 +1,12 @@
 # Triomi 主线执行清单
 
+## 当前增量：0.18.18 番剧资料与播放来源分离
+
+资料页 → 选择站点 → 选集或下载；停用、删除或更新后隐藏失效目录，不影响已下载内容。来源搜索分站返回并可重试；新增单条 Kazumi 规则测试。验收见 [CURRENT_STATUS](CURRENT_STATUS.md)。
+
 ## 当前增量：0.18.17 Bangumi 搜索和资料提速
 
-概览先显示，完整字段后台补全；搜索优先近期可用线路，慢时提前尝试兼容路线，后续分页不换接口。验收与实网限制见 [CURRENT_STATUS](CURRENT_STATUS.md)。
+概览先显示，完整字段后台补全；搜索优先近期可用线路，慢时提前尝试兼容路线，后续分页不换接口。[0.18.17 已发布](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.17)，双端产物已回下载核验；验收与实网限制见 [CURRENT_STATUS](CURRENT_STATUS.md)。
 
 ## 当前增量：0.18.16 画质入口与 Bangumi 资料回退
 

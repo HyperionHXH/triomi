@@ -17,6 +17,7 @@ import 'package:triomi/core/source/source_providers.dart';
 import 'package:triomi/core/storage/preferences.dart';
 import 'package:triomi/core/storage/secure_store.dart';
 import 'package:triomi/core/storage/storage_paths.dart';
+import 'package:triomi/features/detail/detail_page.dart';
 import 'package:triomi/features/downloads/data/download_providers.dart';
 import 'package:triomi/features/downloads/data/download_service.dart';
 import 'package:triomi/features/downloads/downloads_page.dart';
@@ -124,20 +125,40 @@ void main() {
         final item = (await (source as SearchProvider).search('Big Buck Bunny'))
             .single;
         final chapters = await (source as DetailProvider).chapters(item);
+        final detailRouter = GoRouter(
+          routes: [
+            GoRoute(
+              path: '/',
+              builder: (_, _) => DetailPage(item: item),
+            ),
+            GoRoute(
+              path: AppRoutes.player,
+              builder: (_, state) =>
+                  PlayerPage(args: state.extra! as PlayerArgs),
+            ),
+          ],
+        );
+        addTearDown(detailRouter.dispose);
         await tester.pumpWidget(
           UncontrolledProviderScope(
             container: scope,
-            child: MaterialApp(
-              home: PlayerPage(
-                args: PlayerArgs(
-                  item: item,
-                  chapters: chapters,
-                  initialIndex: 0,
-                ),
-              ),
-            ),
+            child: MaterialApp.router(routerConfig: detailRouter),
           ),
         );
+        final episode = find.widgetWithText(
+          OutlinedButton,
+          chapters.first.title,
+        );
+        for (var i = 0; i < 100 && episode.evaluate().isEmpty; i++) {
+          await frame(const Duration(milliseconds: 50));
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+        expect(episode, findsOneWidget);
+        expect(find.byTooltip('选择剧集下载'), findsOneWidget);
+        expect(find.byType(Video), findsNothing);
+        await tester.ensureVisible(episode);
+        await tester.tap(episode);
+        await frame(const Duration(milliseconds: 350));
         final player = tester
             .widget<Video>(find.byType(Video))
             .controller
