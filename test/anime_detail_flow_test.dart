@@ -868,11 +868,17 @@ void main() {
       expect(http.requests.every((request) => request.method == 'GET'), isTrue);
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
-      expect(find.text('播放来源'), findsNothing);
+      final source = find.byKey(const ValueKey('detail-playback-source'));
+      expect(source, findsNothing);
       expect(site.contentRequests, 0);
       await tester.tap(find.byKey(const ValueKey('anime-detail-tab:info')));
       await tester.pumpAndSettle();
-      expect(find.text('播放来源'), findsOneWidget);
+      await tester.ensureVisible(source);
+      await tester.pumpAndSettle();
+      await tester.tap(source.hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.text('选择播放来源'), findsOneWidget);
+      expect(site.contentRequests, 0);
     },
   );
 
