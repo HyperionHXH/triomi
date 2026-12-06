@@ -42,6 +42,7 @@ class BangumiPublicClient {
         Future<Map<String, Object?>>
       >{};
   final _subjects = <String, (DateTime, Map<String, Object?>)>{};
+  final _recentSearchRoutes = <(bool, bool), (BangumiSearchRoute, DateTime)>{};
 
   static const sourceId = 'bangumi-anime';
   static const userAgent =
@@ -53,6 +54,8 @@ class BangumiPublicClient {
   static const Duration requestTimeout = Duration(seconds: 12);
   static const int pageSize = 24;
   static const _nextSearchSorts = {'match', 'heat', 'rank', 'score'};
+  static const _searchHedgeDelay = Duration(milliseconds: 800);
+  static const _searchAttemptTimeout = Duration(seconds: 9);
 
   Future<Map<String, Object?>> subject(String id, {bool refresh = false}) {
     final cached = _subjects[id];
@@ -78,6 +81,12 @@ class BangumiPublicClient {
   Future<Map<String, Object?>> subjectP1(String id) async =>
       BangumiP1Adapter.subject(
         await _getP1('/subjects/${Uri.encodeComponent(id)}'),
+      );
+
+  /// Canonical extended fields; never substitutes the compact Next payload.
+  Future<Map<String, Object?>> subjectV0(String id) async =>
+      BangumiV0Adapter.subject(
+        await _getV0('/subjects/${Uri.encodeComponent(id)}'),
       );
 
   Future<Map<String, Object?>> character(String id) async =>
@@ -189,48 +198,184 @@ class BangumiPublicClient {
     int offset = 0,
     int limit = pageSize,
     String keyword = '',
+    BangumiSearchRoute? route,
   }) async {
-    final boundedLimit = limit.clamp(1, 100);
-    final query = 'limit=$boundedLimit&offset=${offset.clamp(0, 100000)}';
-    final v0Body = filter.toBody(keyword: keyword);
-    SourceException? failure;
-    try {
-      return BangumiV0Adapter.page(
-        await _postJson('$v0Base/search/subjects?$query', v0Body),
-        offset: offset,
+    final pageLimit = limit.clamp(1, 100);
+    final pageOffset = offset.clamp(0, 100000);
+    final query = 'limit=$pageLimit&offset=$pageOffset';
+    final accelerated = routes.mirrorEnabled;
+    final supportsNext = filter._supportsNextSearch;
+    final preferNext = supportsNext && !filter.active;
+    final available = [
+      if (accelerated && preferNext) BangumiSearchRoute.officialNext,
+      if (accelerated) BangumiSearchRoute.mirrorV0,
+      if (accelerated && supportsNext && !preferNext)
+        BangumiSearchRoute.officialNext,
+      BangumiSearchRoute.officialV0,
+      if (supportsNext && !accelerated) BangumiSearchRoute.officialNext,
+    ];
+
+    Future<BangumiPublicPage> fetch(
+      BangumiSearchRoute route, [
+      SourceRequestCancellation? owner,
+    ]) async {
+      final next = route == BangumiSearchRoute.officialNext;
+      final raw = await _postJson(
+        '${route.base}/search/subjects?$query',
+        next ? filter._toNextBody(keyword) : filter.toBody(keyword: keyword),
+        cancellation: owner,
       );
-    } on SourceException catch (error) {
-      if (!_canFallback(error)) rethrow;
-      failure = error;
+      final page = next
+          ? BangumiP1Adapter.searchPage(
+              raw,
+              offset: pageOffset,
+              limit: pageLimit,
+            )
+          : BangumiV0Adapter.page(raw, offset: pageOffset, limit: pageLimit);
+      if (page.rows.length > pageLimit ||
+          page.rows.any(
+            (row) =>
+                (int.tryParse('${row['id']}') ?? 0) <= 0 || row['type'] is! int,
+          )) {
+        throw const FormatException('Bangumi 搜索条目格式无效');
+      }
+      return BangumiPublicPage(
+        rows: page.rows,
+        nextOffset: page.nextOffset,
+        hasMore: page.hasMore,
+        searchRoute: route,
+      );
     }
-    // Next's live date filter misses known titles, and its score parser
-    // accepts only single digits. Keep those queries on v0 without dropping
-    // filters or substituting a different sort.
-    if (filter._supportsNextSearch) {
-      try {
-        return BangumiP1Adapter.searchPage(
-          await _postJson(
-            '${BangumiRoutePolicy.officialNext}/search/subjects?$query',
-            filter._toNextBody(keyword),
-          ),
-          offset: offset,
+
+    if (route != null) {
+      if (!available.contains(route)) {
+        throw const SourceException(
+          sourceId: sourceId,
+          type: SourceErrorType.network,
+          message: '网络设置已改变，请重新搜索',
         );
-      } on SourceException catch (error) {
-        if (!_canFallback(error)) rethrow;
-        failure = error;
+      }
+      return fetch(route);
+    }
+    if (!accelerated) {
+      try {
+        return await fetch(available.first);
+      } catch (error) {
+        if (available.length == 1 || !_canRetrySearch(error)) rethrow;
+        return fetch(available.last);
       }
     }
-    if (v0Base == BangumiRoutePolicy.mirrorV0) {
-      return BangumiV0Adapter.page(
-        await _postJson(
-          '${BangumiRoutePolicy.officialV0}/search/subjects?$query',
-          v0Body,
-        ),
-        offset: offset,
-      );
+    final profile = (supportsNext, preferNext);
+    final recent = _recentSearchRoutes[profile];
+    if (recent != null &&
+        DateTime.now().difference(recent.$2) < const Duration(minutes: 5) &&
+        available.remove(recent.$1)) {
+      available.insert(0, recent.$1);
     }
-    throw failure;
+    final page = await _raceSearch(available, fetch);
+    _recentSearchRoutes[profile] = (page.searchRoute!, DateTime.now());
+    return page;
   }
+
+  Future<BangumiPublicPage> _raceSearch(
+    List<BangumiSearchRoute> routes,
+    Future<BangumiPublicPage> Function(
+      BangumiSearchRoute,
+      SourceRequestCancellation,
+    )
+    fetch,
+  ) async {
+    final parent = SourceRequestCancellation.current;
+    final race = SourceRequestCancellation();
+    final result = Completer<BangumiPublicPage>();
+    final active = <SourceRequestCancellation>{};
+    Timer? hedge;
+    var next = 0;
+    (Object, StackTrace)? terminal;
+    _owners.add(race);
+    final link = parent?.token.whenCancel.asStream().listen(
+      (_) => race.cancel(),
+    );
+    unawaited(
+      race.token.whenCancel.then((_) {
+        if (!result.isCompleted) {
+          result.completeError(
+            const SourceException(
+              sourceId: sourceId,
+              type: SourceErrorType.network,
+              message: '搜索已取消',
+            ),
+          );
+        }
+      }),
+    );
+
+    Future<void> start() async {
+      if (result.isCompleted || race.cancelled || parent?.cancelled == true) {
+        return;
+      }
+      final route = routes[next++];
+      final owner = SourceRequestCancellation();
+      active.add(owner);
+      try {
+        final page = await fetch(route, owner);
+        if (!result.isCompleted &&
+            !race.cancelled &&
+            parent?.cancelled != true) {
+          result.complete(page);
+        }
+      } catch (error, stack) {
+        active.remove(owner);
+        if (result.isCompleted || race.cancelled || parent?.cancelled == true) {
+          return;
+        }
+        if (!_canRetrySearch(error)) {
+          terminal ??= (error, stack);
+          hedge?.cancel();
+        }
+        if (active.isEmpty) {
+          hedge?.cancel();
+          if (terminal case (final failure, final trace)) {
+            result.completeError(failure, trace);
+          } else if (next < routes.length) {
+            unawaited(start());
+          } else {
+            result.completeError(error, stack);
+          }
+        }
+      } finally {
+        active.remove(owner);
+      }
+    }
+
+    try {
+      if (_disposed || parent?.cancelled == true) {
+        race.cancel();
+      } else {
+        hedge = Timer(_searchHedgeDelay, () => unawaited(start()));
+        unawaited(start());
+      }
+      return await result.future;
+    } finally {
+      hedge?.cancel();
+      for (final owner in active) {
+        owner.cancel();
+      }
+      _owners.remove(race);
+      race.cancel();
+      unawaited(link?.cancel());
+    }
+  }
+
+  static bool _canRetrySearch(Object error) =>
+      SourceRequestCancellation.current?.cancelled != true &&
+      (error is FormatException ||
+          error is SourceException &&
+              (_canFallback(error) ||
+                  error.statusCode == 500 ||
+                  error.type == SourceErrorType.parse ||
+                  error.type == SourceErrorType.network &&
+                      error.statusCode == null));
 
   Future<BangumiPublicPage> popular({
     int offset = 0,
@@ -317,57 +462,64 @@ class BangumiPublicClient {
     }
   }
 
-  Future<Object?> _postJson(String url, Map<String, Object?> body) async =>
-      _decode(
-        await _send(
-          SourceRequest(
-            url: url,
-            method: 'POST',
-            headers: const {'Content-Type': 'application/json'},
-            bodyType: RequestBodyType.json,
-            body: jsonEncode(body),
-          ),
-        ),
-      );
+  Future<Object?> _postJson(
+    String url,
+    Map<String, Object?> body, {
+    SourceRequestCancellation? cancellation,
+  }) async => _decode(
+    await _send(
+      SourceRequest(
+        url: url,
+        method: 'POST',
+        headers: const {'Content-Type': 'application/json'},
+        bodyType: RequestBodyType.json,
+        body: jsonEncode(body),
+        cancellation: cancellation,
+      ),
+      timeout: _searchAttemptTimeout,
+    ),
+  );
 
   Future<Object?> _getJson(String url) async {
     final response = await _send(SourceRequest(url: url));
     return _decode(response);
   }
 
-  Future<SourceResponse> _send(SourceRequest request) async {
-    final parent = request.cancellation ?? SourceRequestCancellation.current;
-    final leaf = SourceRequestCancellation();
+  Future<SourceResponse> _send(
+    SourceRequest request, {
+    Duration timeout = requestTimeout,
+  }) async {
+    final parent = SourceRequestCancellation.current;
+    final leaf = request.cancellation ?? SourceRequestCancellation();
     if (_disposed) throw StateError('公开资料客户端已关闭');
     _owners.add(leaf);
-    var finished = false;
     if (parent?.cancelled == true) leaf.cancel();
-    unawaited(
-      parent?.token.whenCancel.then((_) {
-        if (!finished) leaf.cancel();
-      }),
+    final link = parent?.token.whenCancel.asStream().listen(
+      (_) => leaf.cancel(),
     );
     try {
       if (leaf.cancelled) throw StateError('公开资料请求已取消');
-      final response = await http
-          .send(
-            SourceRequest(
-              url: request.url,
-              method: request.method,
-              headers: {...request.headers, 'User-Agent': userAgent},
-              body: request.body,
-              bodyType: request.bodyType,
-              followRedirects: false,
-              checkStatus: false,
-              cancellation: leaf,
+      final response =
+          await Future.any<SourceResponse>([
+            http.send(
+              SourceRequest(
+                url: request.url,
+                method: request.method,
+                headers: {...request.headers, 'User-Agent': userAgent},
+                body: request.body,
+                bodyType: request.bodyType,
+                followRedirects: false,
+                checkStatus: false,
+                cancellation: leaf,
+              ),
+              sourceId: sourceId,
             ),
-            sourceId: sourceId,
-          )
-          .timeout(
-            requestTimeout,
+            leaf.token.whenCancel.then<SourceResponse>((error) => throw error),
+          ]).timeout(
+            timeout,
             onTimeout: () {
               leaf.cancel('公开资料请求超时');
-              throw TimeoutException('公开资料请求超时', requestTimeout);
+              throw TimeoutException('公开资料请求超时', timeout);
             },
           );
       if (leaf.cancelled) throw StateError('公开资料请求已取消');
@@ -396,7 +548,7 @@ class BangumiPublicClient {
     } catch (error) {
       throw SourceException.wrap(error, sourceId: sourceId, url: request.url);
     } finally {
-      finished = true;
+      unawaited(link?.cancel());
       _owners.remove(leaf);
     }
   }
@@ -501,15 +653,26 @@ class AnimePublicFilter {
   }
 }
 
+enum BangumiSearchRoute {
+  mirrorV0(BangumiRoutePolicy.mirrorV0),
+  officialV0(BangumiRoutePolicy.officialV0),
+  officialNext(BangumiRoutePolicy.officialNext);
+
+  const BangumiSearchRoute(this.base);
+  final String base;
+}
+
 class BangumiPublicPage {
   const BangumiPublicPage({
     required this.rows,
     required this.nextOffset,
     required this.hasMore,
+    this.searchRoute,
   });
   final List<Map<String, Object?>> rows;
   final int nextOffset;
   final bool hasMore;
+  final BangumiSearchRoute? searchRoute;
 }
 
 abstract final class BangumiV0Adapter {
@@ -535,7 +698,11 @@ abstract final class BangumiV0Adapter {
     ];
   }
 
-  static BangumiPublicPage page(Object? raw, {required int offset}) {
+  static BangumiPublicPage page(
+    Object? raw, {
+    required int offset,
+    int limit = BangumiPublicClient.pageSize,
+  }) {
     if (raw is! Map) throw const FormatException('v0 search 格式无效');
     final rows = list(raw);
     final next = offset + rows.length;
@@ -545,9 +712,7 @@ abstract final class BangumiV0Adapter {
       nextOffset: next,
       hasMore:
           rows.isNotEmpty &&
-          (total is num
-              ? next < total
-              : rows.length >= BangumiPublicClient.pageSize),
+          (total is num ? next < total : rows.length >= limit),
     );
   }
 }
@@ -563,7 +728,11 @@ abstract final class BangumiP1Adapter {
 
   /// Next search rows are slim subjects with Next field names. Normalize only
   /// the fields shared with v0 consumers so cards and filters keep working.
-  static BangumiPublicPage searchPage(Object? raw, {required int offset}) {
+  static BangumiPublicPage searchPage(
+    Object? raw, {
+    required int offset,
+    int limit = BangumiPublicClient.pageSize,
+  }) {
     if (raw is! Map || raw['data'] is! List) {
       throw const FormatException('p1 search 格式无效');
     }
@@ -587,9 +756,7 @@ abstract final class BangumiP1Adapter {
       nextOffset: next,
       hasMore:
           rows.isNotEmpty &&
-          (total is num
-              ? next < total
-              : rows.length >= BangumiPublicClient.pageSize),
+          (total is num ? next < total : rows.length >= limit),
     );
   }
 

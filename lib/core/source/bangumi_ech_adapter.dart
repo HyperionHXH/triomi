@@ -8,9 +8,9 @@ import 'package:http/http.dart' as http;
 import 'bangumi_route_policy.dart';
 import 'system_proxy.dart';
 
-/// Anonymous official Next reads only. A configured app/OS proxy keeps its
-/// normal transport. Direct requests use ECH with original Host and certificate
-/// verification; failed negotiation never becomes an empty discussion list.
+/// Anonymous official Next reads and subject search. A configured app/OS proxy
+/// keeps its normal transport. Direct requests use ECH with original Host and
+/// certificate verification; failed negotiation never becomes an empty result.
 class BangumiEchAdapter implements HttpClientAdapter {
   BangumiEchAdapter({
     required this.fallback,
@@ -25,6 +25,8 @@ class BangumiEchAdapter implements HttpClientAdapter {
   final BangumiRoutePolicy Function()? policyResolver;
   final String explicitProxy;
   final Future<String> Function(Uri) resolveProxy;
+  static const _maxDirectBodyBytes = 256 * 1024;
+
   EchClient? _client;
   final _active = <Completer<void>>{};
   bool _closed = false;
@@ -40,14 +42,19 @@ class BangumiEchAdapter implements HttpClientAdapter {
       maxConcurrentRequests: 8,
       maxConcurrentRequestsPerHost: 4,
       resolver: DohEchResolver(
-        // The ordinary adapter resolves the full DoH URL independently of
-        // Next, including PAC failover and bypass. No recursive ECH transport.
+        // The ordinary adapter resolves the full DoH URL independently of the
+        // routed host, including PAC failover and bypass. No recursive ECH
+        // transport.
         client: _BootstrapClient(fallback),
         endpoint: Uri.https('dns.alidns.com', '/resolve'),
-        hosts: const {'next.bgm.tv'},
-        configDomains: const {'next.bgm.tv': 'crypto.cloudflare.com'},
+        hosts: const {'next.bgm.tv', 'api.bgm.tv'},
+        configDomains: const {
+          'next.bgm.tv': 'crypto.cloudflare.com',
+          'api.bgm.tv': 'crypto.cloudflare.com',
+        },
         addressOverrides: const {
-          'next.bgm.tv': ['172.67.134.140', '104.21.6.61', '172.67.73.67'],
+          'next.bgm.tv': ['104.26.8.23', '104.26.9.23', '172.67.73.67'],
+          'api.bgm.tv': ['172.67.73.67', '104.26.8.23', '104.26.9.23'],
         },
       ),
     );
@@ -60,8 +67,7 @@ class BangumiEchAdapter implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     if (_closed) throw StateError('Bangumi ECH transport is closed');
-    if (requestStream != null ||
-        explicitProxy.isNotEmpty ||
+    if (explicitProxy.isNotEmpty ||
         !_currentPolicy.permitsEch(
           options.uri,
           options.method,
@@ -97,13 +103,17 @@ class BangumiEchAdapter implements HttpClientAdapter {
         return await fallback.fetch(options, requestStream, cancelFuture);
       }
       final request = http.AbortableRequest(
-        options.method,
+        options.method.toUpperCase(),
         options.uri,
         abortTrigger: abort.future,
       )..followRedirects = false;
       for (final entry in options.headers.entries) {
         request.headers[entry.key] = entry.value.toString();
       }
+      final body = requestStream == null
+          ? Uint8List(0)
+          : await _readBody(requestStream, options, abort);
+      if (body.isNotEmpty) request.bodyBytes = body;
       final response = await _directClient
           .send(request)
           .timeout(
@@ -142,6 +152,49 @@ class BangumiEchAdapter implements HttpClientAdapter {
     }
   }
 
+  Future<Uint8List> _readBody(
+    Stream<Uint8List> stream,
+    RequestOptions options,
+    Completer<void> abort,
+  ) async {
+    final body = BytesBuilder(copy: false);
+    final complete = Completer<Uint8List>();
+    late final StreamSubscription<Uint8List> subscription;
+    subscription = stream.listen(
+      (chunk) {
+        if (complete.isCompleted) return;
+        if (body.length + chunk.length > _maxDirectBodyBytes) {
+          complete.completeError(
+            DioException(
+              requestOptions: options,
+              type: DioExceptionType.unknown,
+              message: '公开请求体超过 ${_maxDirectBodyBytes ~/ 1024} KiB',
+            ),
+          );
+          return;
+        }
+        body.add(chunk);
+      },
+      onError: (Object error, StackTrace stack) {
+        if (!complete.isCompleted) complete.completeError(error, stack);
+      },
+      onDone: () {
+        if (!complete.isCompleted) complete.complete(body.takeBytes());
+      },
+      cancelOnError: true,
+    );
+    try {
+      return await Future.any<Uint8List>([
+        complete.future,
+        abort.future.then<Uint8List>(
+          (_) => throw http.RequestAbortedException(options.uri),
+        ),
+      ]);
+    } finally {
+      await subscription.cancel();
+    }
+  }
+
   DioException _error(Object error, StackTrace stack, RequestOptions options) {
     if (error is DioException) return error;
     if (error is http.RequestAbortedException) {
@@ -161,7 +214,7 @@ class BangumiEchAdapter implements HttpClientAdapter {
     }
     return DioException.connectionError(
       requestOptions: options,
-      reason: 'Bangumi 官方评论加密连接失败；请检查网络或设置代理',
+      reason: 'Bangumi 官方加密连接失败；请检查网络或设置代理',
       error: error,
     );
   }

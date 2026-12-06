@@ -441,25 +441,27 @@ void main() {
   });
 
   testWidgets(
-    'anime metadata mode keeps keyword and pagination independent of calendar filters',
+    'a slow metadata route yields, and subsequent pages stay on the winner',
     (tester) async {
-      final http = FakeHttpClient(
-        (request) async => SourceResponse(
+      final slow = Completer<SourceResponse>();
+      final http = FakeHttpClient((request) async {
+        final uri = Uri.parse(request.url);
+        if (uri.host == 'next.bgm.tv') return slow.future;
+        expect(uri.host, 'api.bgmapi.com');
+        return SourceResponse(
           statusCode: 200,
           body: jsonEncode({
             'data': [
               {
-                'id': Uri.parse(request.url).queryParameters['offset'] == '0'
-                    ? 42
-                    : 43,
+                'id': uri.queryParameters['offset'] == '0' ? 42 : 43,
                 'type': 2,
                 'name': 'Metadata result',
               },
             ],
             'total': 2,
           }),
-        ),
-      );
+        );
+      });
       final metadata = BangumiSource(
         rule: SourceRule.parseJson(
           File('assets/rules/bangumi-anime.json').readAsStringSync(),
@@ -476,18 +478,32 @@ void main() {
       ]);
       await search(tester, 'keyword');
       expect(http.requests, hasLength(1));
-      final body = jsonDecode(http.requests.single.body!) as Map;
+      await tester.pump(const Duration(milliseconds: 800));
+      await advance(tester);
+      expect(http.requests, hasLength(2));
+      expect(Uri.parse(http.requests.last.url).host, 'api.bgmapi.com');
+      expect(find.text('Metadata result'), findsOneWidget);
+      expect(http.requests.first.cancellation!.cancelled, isTrue);
+      slow.complete(
+        const SourceResponse(
+          statusCode: 200,
+          body: '{"data":[{"id":90,"type":2,"name":"late primary"}],"total":1}',
+        ),
+      );
+      final body = jsonDecode(http.requests.last.body!) as Map;
       expect(body['keyword'], 'keyword');
       expect(playbackCalls, 0);
       expect(find.text('Metadata result'), findsOneWidget);
       final filter = body['filter'] as Map;
       expect(filter.containsKey('tag'), isFalse);
+      expect(filter.containsKey('tags'), isFalse);
       expect(filter.containsKey('air_date'), isFalse);
       expect(filter.containsKey('rating'), isFalse);
       expect(find.text('资料筛选'), findsOneWidget);
       await tester.drag(find.byType(CustomScrollView), const Offset(0, -220));
       await advance(tester);
       final next = http.requests.last;
+      expect(Uri.parse(next.url).host, 'api.bgmapi.com');
       expect(Uri.parse(next.url).queryParameters['offset'], '1');
       expect((jsonDecode(next.body!) as Map)['filter'], filter);
       expect((jsonDecode(next.body!) as Map)['keyword'], 'keyword');
@@ -497,7 +513,8 @@ void main() {
       expect(collection.items.map((item) => item.remoteId), ['42', '43']);
       await tester.drag(find.byType(CustomScrollView), const Offset(0, -220));
       await advance(tester);
-      expect(http.requests, hasLength(2));
+      expect(http.requests, hasLength(3));
+      expect(find.text('late primary'), findsNothing);
       expect(find.text('已经到底了'), findsOneWidget);
       await close();
     },
@@ -537,11 +554,11 @@ void main() {
       expect(request.cancellation?.cancelled, isFalse);
       await tester.tap(find.text('资料筛选'));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 250));
       await tester.tap(find.text('重置'));
       await tester.pump();
       await tester.tap(find.text('应用'));
-      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 250));
       await advance(tester);
       expect(request.cancellation?.cancelled, isTrue);
       pending.complete(

@@ -150,6 +150,37 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     setState(() => _data = data);
   }
 
+  Future<void> _applyCanonical(
+    Future<AnimeInfoPage?> canonical,
+    int generation,
+    SourceRequestCancellation owner,
+  ) async {
+    try {
+      final page = await canonical;
+      if (page == null ||
+          !mounted ||
+          generation != _generation ||
+          owner.cancelled) {
+        return;
+      }
+      final row = page.rows.single;
+      final detail = bangumiItem(row, fallback: _data.item ?? widget.item);
+      _animeOverview = row;
+      _publish(
+        _DetailData(
+          item: detail,
+          sourceName: 'Bangumi · 公开兼容资料',
+          chapters: _data.chapters,
+          offline: _data.offline,
+          supportsContent: _data.supportsContent,
+        ),
+        generation,
+      );
+    } catch (_) {
+      // A slow canonical failure must not discard the usable overview.
+    }
+  }
+
   Future<_DetailData> _load({bool refresh = false}) async {
     final generation = ++_generation;
     if (widget.item.type != MediaType.anime) _readerCatalogSource = null;
@@ -186,13 +217,18 @@ class _DetailPageState extends ConsumerState<DetailPage> {
         final info = await owner.run(
           () => ref
               .read(animeInfoRepositoryProvider)
-              .section(item.remoteId, 'info', refresh: refresh),
+              .section(
+                item.remoteId,
+                'info',
+                refresh: refresh,
+                fastOverview: true,
+              ),
         );
         final row = info.rows.single;
         if (!mounted || generation != _generation || owner.cancelled) {
           return _data;
         }
-        final detail = bangumiItem(row);
+        final detail = bangumiItem(row, fallback: _data.item ?? widget.item);
         _animeOverview = row;
         if (info.refreshError != null) {
           _metadataError = 'Bangumi 资料刷新失败：${info.refreshError}';
@@ -205,6 +241,10 @@ class _DetailPageState extends ConsumerState<DetailPage> {
           ),
           generation,
         );
+        final canonical = info.canonical;
+        if (canonical != null) {
+          unawaited(_applyCanonical(canonical, generation, owner));
+        }
         unawaited(
           ref
               .read(libraryRepositoryProvider)

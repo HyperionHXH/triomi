@@ -196,7 +196,10 @@ void main() {
         );
         expect(http.requests, hasLength(1));
         await expectLater(
-          client.search(keyword: 'x'),
+          client.search(
+            keyword: 'x',
+            filter: const AnimePublicFilter(year: 2017),
+          ),
           throwsA(isA<SourceException>()),
         );
         expect(http.requests, hasLength(2));
@@ -267,6 +270,65 @@ void main() {
       expect(http.requests.last.body, http.requests.first.body);
     }
   });
+
+  test('the next query prefers a recent successful anonymous route', () async {
+    final http = FakeHttpClient((request) async {
+      if (Uri.parse(request.url).host == 'next.bgm.tv') {
+        return const SourceResponse(statusCode: 503, body: '');
+      }
+      return const SourceResponse(
+        statusCode: 200,
+        body: '{"data":[{"id":42,"type":2}],"total":1}',
+      );
+    });
+    final client = BangumiPublicClient(http);
+    final first = await client.search(keyword: '初次');
+    expect(first.searchRoute, BangumiSearchRoute.mirrorV0);
+    final second = await client.search(keyword: '下次');
+    expect(second.rows.single['id'], 42);
+    expect(second.searchRoute, BangumiSearchRoute.mirrorV0);
+    expect(http.requests.map((r) => Uri.parse(r.url).host), [
+      'next.bgm.tv',
+      'api.bgmapi.com',
+      'api.bgmapi.com',
+    ]);
+  });
+
+  test('cancelled search stops without waiting for either route', () async {
+    final ready = Completer<void>();
+    final held = Completer<SourceResponse>();
+    final http = FakeHttpClient((request) async {
+      if (!ready.isCompleted) ready.complete();
+      return held.future;
+    });
+    final client = BangumiPublicClient(http);
+    final owner = SourceRequestCancellation();
+    final rejected = expectLater(
+      owner.run(() => client.search(keyword: '取消')),
+      throwsA(isA<SourceException>()),
+    );
+    await ready.future;
+    owner.cancel();
+    await rejected.timeout(const Duration(milliseconds: 500));
+    expect(http.requests.single.cancellation!.cancelled, isTrue);
+  });
+
+  test(
+    'malformed search results cannot beat an equivalent valid response',
+    () async {
+      final http = FakeHttpClient(
+        (request) async => SourceResponse(
+          statusCode: 200,
+          body: Uri.parse(request.url).host == 'next.bgm.tv'
+              ? '{"data":[{"type":2}],"total":1}'
+              : '{"data":[{"id":42,"type":2}],"total":1}',
+        ),
+      );
+      final page = await BangumiPublicClient(http).search(keyword: '龙猫');
+      expect(page.rows.single['id'], 42);
+      expect(page.searchRoute, BangumiSearchRoute.mirrorV0);
+    },
+  );
 
   test(
     'cancelled mirror read discards its late response without fallback',
@@ -381,10 +443,11 @@ void main() {
         await BangumiScheduleClient(http: http, routes: routes).fetchWeekly();
         for (final request in http.requests) {
           final uri = Uri.parse(request.url);
+          final nextSearch = mirror && uri.path == '/p1/search/subjects';
           final comments = uri.path.endsWith('/comments');
           expect(
             uri.host,
-            comments
+            comments || nextSearch
                 ? 'next.bgm.tv'
                 : uri.path.startsWith('/v0/')
                 ? (mirror ? 'api.bgmapi.com' : 'api.bgm.tv')

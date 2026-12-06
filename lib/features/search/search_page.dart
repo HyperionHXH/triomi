@@ -9,6 +9,7 @@ import '../../core/models/media_type.dart';
 import '../../core/models/source_descriptor.dart';
 import '../../core/models/source_exception.dart';
 import '../../core/router/app_router.dart';
+import '../../core/source/bangumi_public_client.dart' show BangumiSearchRoute;
 import '../../core/source/bangumi_source.dart';
 import '../../core/source/http_client.dart';
 import '../../core/source/kazumi_source.dart';
@@ -265,6 +266,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           items: previous?.items ?? const [],
           page: previous?.page ?? 0,
           nextOffset: previous?.nextOffset ?? 0,
+          bangumiRoute: previous?.bangumiRoute,
         ),
       );
     }
@@ -283,6 +285,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       final provider = active.source as SearchProvider;
       bool? hasMore;
       var nextOffset = previous?.nextOffset ?? 0;
+      var bangumiRoute = previous?.bangumiRoute;
       final items = await owner
           .run(() async {
             if (provider is BangumiSource) {
@@ -290,9 +293,11 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                 query,
                 offset: nextOffset,
                 filter: _animeFilter.publicFilter,
+                route: bangumiRoute,
               );
               hasMore = result.hasMore && result.nextOffset > nextOffset;
               nextOffset = result.nextOffset;
+              bangumiRoute = result.route;
               return result.items;
             }
             if (provider is MihonSource) {
@@ -338,6 +343,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           page: page,
           hasMore: hasMore ?? unique.length > before,
           nextOffset: nextOffset,
+          bangumiRoute: bangumiRoute,
         ),
       );
     } catch (error) {
@@ -354,6 +360,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           items: previous?.items ?? const [],
           page: previous?.page ?? 0,
           nextOffset: previous?.nextOffset ?? 0,
+          bangumiRoute: previous?.bangumiRoute,
           error: error is SourceException
               ? SourceRegistry.describeError(error, entry.descriptor.name)
               : error is TimeoutException
@@ -839,6 +846,7 @@ class _SearchRow {
     this.page = 0,
     this.hasMore = true,
     this.nextOffset = 0,
+    this.bangumiRoute,
   });
   final SourceEntry entry;
   final bool pending;
@@ -848,4 +856,5 @@ class _SearchRow {
   final int page;
   final bool hasMore;
   final int nextOffset;
+  final BangumiSearchRoute? bangumiRoute;
 }
