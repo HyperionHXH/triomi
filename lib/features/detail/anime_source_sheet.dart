@@ -15,24 +15,18 @@ import '../../core/source/kazumi_source.dart';
 import '../../core/source/source_api.dart';
 import '../../core/source/source_providers.dart';
 import '../../core/source/source_registry.dart';
+import '../../core/theme/app_tokens.dart';
 import '../library/data/anime_identity_repository.dart';
+import '../player/player_page.dart';
 
-Future<MediaItem?> showAnimeSources(
-  BuildContext context,
-  MediaItem item, {
-  bool replacePlayer = false,
-}) async {
-  final selected = await showModalBottomSheet<MediaItem>(
-    context: context,
-    isScrollControlled: true,
-    showDragHandle: true,
-    builder: (_) => AnimeSourceSheet(item: item),
-  );
-  if (selected != null && context.mounted && replacePlayer) {
-    context.pushReplacement(AppRoutes.detailFor(selected), extra: selected);
-  }
-  return selected;
-}
+/// Returns the selected work immediately; the player owns catalog loading.
+Future<PlayerArgs?> showAnimeSources(BuildContext context, MediaItem item) =>
+    showModalBottomSheet<PlayerArgs>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => AnimeSourceSheet(item: item),
+    );
 
 class AnimeSourceSheet extends ConsumerStatefulWidget {
   const AnimeSourceSheet({super.key, required this.item});
@@ -41,25 +35,55 @@ class AnimeSourceSheet extends ConsumerStatefulWidget {
   ConsumerState<AnimeSourceSheet> createState() => _AnimeSourceSheetState();
 }
 
+enum _SourceDisplay { preview, expanded, collapsed }
+
+enum _SourceAction { alias, retry, verify }
+
 class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
-  late final _query = TextEditingController(text: widget.item.title);
-  List<SourceEntry> _sources = [];
-  Set<String> _availableSourceIds = {};
+  static const _searchTimeout = Duration(seconds: 30);
+  static const _maxConcurrentSearches = 4;
+  static const _previewCount = 1;
+
+  String get _title => widget.item.title.trim();
+
   final _results = <String, List<MediaItem>>{};
   final _errors = <String, String>{};
   final _verification = <String, KazumiVerificationRequired>{};
   final _pending = <String>{};
+  final _queued = <String>{};
+  final _keywords = <String, String>{};
   final _sessions = <String, int>{};
   final _owners = <String, SourceRequestCancellation>{};
-  final _expanded = <String>{};
-  int _generation = 0;
-  String? _loadError;
-  bool _loaded = false;
-  MediaItem? _subject;
+  final _display = <String, _SourceDisplay>{};
+  List<SourceEntry> _sources = [];
   List<AnimeSourceLinkRow> _saved = [];
-  Iterable<MediaItem> _visibleResults(String id) {
-    final results = _results[id] ?? const <MediaItem>[];
-    return _expanded.contains(id) ? results : results.take(3);
+  MediaItem? _subject;
+  int _generation = 0;
+  bool _loaded = false;
+  bool _autoExpanded = false;
+  String? _loadError;
+  String? _actionError;
+  bool _selected = false;
+
+  String? _aliasFor(List<AnimeSourceLinkRow> saved, String sourceId) {
+    final alias = saved
+        .where((link) => link.sourceId == sourceId)
+        .firstOrNull
+        ?.alias;
+    return alias == null || alias.isEmpty ? null : alias;
+  }
+
+  String _keywordFor(String sourceId) =>
+      _keywords[sourceId] ?? _aliasFor(_saved, sourceId) ?? _title;
+
+  void _cancelSearches() {
+    for (final owner in _owners.values) {
+      owner.cancel('搜索已取消');
+    }
+    _owners.clear();
+    _sessions.clear();
+    _queued.clear();
+    _pending.clear();
   }
 
   @override
@@ -71,43 +95,40 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
   @override
   void dispose() {
     _generation++;
-    for (final owner in _owners.values) {
-      owner.cancel();
-    }
-    _query.dispose();
+    _cancelSearches();
     super.dispose();
   }
 
   Future<void> _start() async {
-    final generation = ++_generation;
-    for (final owner in _owners.values) {
-      owner.cancel();
+    final query = _title;
+    if (query.isEmpty) {
+      setState(() {
+        _loaded = true;
+        _loadError = '缺少作品名称';
+      });
+      return;
     }
-    _owners.clear();
-    final query = _query.text.trim();
+    final generation = ++_generation;
+    _cancelSearches();
     setState(() {
+      _loaded = false;
+      _sources = [];
       _results.clear();
-      _expanded.clear();
+      _display.clear();
       _errors.clear();
       _verification.clear();
-      _pending.clear();
       _loadError = null;
+      _actionError = null;
+      _autoExpanded = false;
     });
     try {
       final identity = ref.read(animeIdentityRepositoryProvider);
-      _subject = await identity.subjectFor(widget.item) ?? widget.item;
-      _saved = await identity.links(_subject!);
+      final subject = await identity.subjectFor(widget.item) ?? widget.item;
+      final saved = await identity.links(subject);
       if (!mounted || generation != _generation) return;
       final snapshot = await ref.read(sourcesProvider.future);
       if (!mounted || generation != _generation) return;
-      _availableSourceIds = {
-        for (final entry in snapshot.enabledEntries)
-          if (entry.descriptor.type == MediaType.anime &&
-              entry.supports(SourceCapability.detail) &&
-              entry.supports(SourceCapability.content))
-            entry.descriptor.id,
-      };
-      _sources = snapshot.enabledEntries
+      final sources = snapshot.enabledEntries
           .where(
             (entry) =>
                 entry.isManageable &&
@@ -117,33 +138,40 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
                 entry.supports(SourceCapability.content),
           )
           .toList();
+      final keywords = <String, String>{
+        for (final entry in sources)
+          entry.descriptor.id: _aliasFor(saved, entry.descriptor.id) ?? query,
+      };
+      _subject = subject;
+      _saved = saved;
+      _sources = sources;
+      _keywords
+        ..clear()
+        ..addAll(keywords);
       setState(() {
         _loaded = true;
-        _pending.addAll(_sources.map((e) => e.descriptor.id));
+        _queued.addAll(keywords.keys);
       });
-      final queue = List<SourceEntry>.of(_sources);
+      final queue = List<SourceEntry>.of(sources);
       Future<void> worker() async {
         while (mounted && generation == _generation && queue.isNotEmpty) {
           final entry = queue.removeAt(0);
-          final alias = _saved
-              .where((l) => l.sourceId == entry.descriptor.id)
-              .firstOrNull
-              ?.alias;
-          await _search(
-            entry,
-            generation,
-            query: alias != null && alias.isNotEmpty ? alias : query,
-          );
+          final id = entry.descriptor.id;
+          if (!_queued.contains(id)) continue;
+          await _search(entry, generation, query: _keywords[id]);
         }
       }
 
       await Future.wait(
-        List.generate(_sources.length.clamp(0, 4), (_) => worker()),
+        List.generate(
+          sources.length.clamp(0, _maxConcurrentSearches),
+          (_) => worker(),
+        ),
       );
     } catch (error) {
       if (mounted && generation == _generation) {
         setState(() {
-          _loadError = '$error';
+          _loadError = SourceException.sanitizeMessage('$error');
           _loaded = true;
         });
       }
@@ -155,14 +183,18 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
     int generation, {
     String? query,
   }) async {
+    if (!mounted || generation != _generation) return;
     final id = entry.descriptor.id;
+    final keyword = query ?? _keywordFor(id);
     final session = (_sessions[id] ?? 0) + 1;
     _sessions[id] = session;
-    _owners[id]?.cancel();
+    _owners.remove(id)?.cancel('搜索已替换');
     final owner = _owners[id] = SourceRequestCancellation();
-    final keyword = query ?? _query.text.trim();
+    _keywords[id] = keyword;
     setState(() {
+      _queued.remove(id);
       _pending.add(id);
+      _results.remove(id);
       _errors.remove(id);
       _verification.remove(id);
     });
@@ -170,7 +202,7 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
       final result = await owner
           .run(() => (entry.source as SearchProvider).search(keyword))
           .timeout(
-            const Duration(seconds: 30),
+            _searchTimeout,
             onTimeout: () {
               owner.cancel('搜索来源超时');
               throw TimeoutException('搜索来源超时');
@@ -179,13 +211,22 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
       if (!mounted || generation != _generation || session != _sessions[id]) {
         return;
       }
-      setState(
-        () => _results[id] = result
-            .where(
-              (item) => item.sourceId == id && item.type == MediaType.anime,
-            )
-            .toList(),
-      );
+      final seen = <String>{};
+      final filtered = [
+        for (final item in result)
+          if (item.sourceId == id &&
+              item.type == MediaType.anime &&
+              item.remoteId.trim().isNotEmpty &&
+              seen.add(item.remoteId))
+            item,
+      ];
+      setState(() {
+        _results[id] = filtered;
+        if (!_autoExpanded && filtered.isNotEmpty) {
+          _autoExpanded = true;
+          _display[id] = _SourceDisplay.preview;
+        }
+      });
     } catch (error) {
       if (mounted && generation == _generation && session == _sessions[id]) {
         if (error is KazumiVerificationRequired) _verification[id] = error;
@@ -197,89 +238,65 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
       }
     } finally {
       if (mounted && generation == _generation && session == _sessions[id]) {
+        _owners.remove(id);
         setState(() => _pending.remove(id));
       }
     }
   }
 
   Future<void> _verify(SourceEntry entry) async {
-    final challenge = _verification[entry.descriptor.id];
+    final id = entry.descriptor.id;
+    final challenge = _verification[id];
     final source = entry.source;
     if (challenge == null || source is! KazumiSource) return;
     final generation = _generation;
     try {
       final saved = await source.openWebSession(url: challenge.url);
-      if (!mounted || generation != _generation || !saved) return;
+      if (!mounted || generation != _generation) return;
+      if (!saved) return;
       final snapshot = await ref.read(sourcesProvider.future);
-      if (!snapshot.enabledEntries.any(
-        (e) => e.descriptor.id == entry.descriptor.id,
-      )) {
-        return;
-      }
-      final alias = _saved
-          .where((r) => r.sourceId == entry.descriptor.id)
-          .firstOrNull
-          ?.alias;
-      await _search(
-        entry,
-        generation,
-        query: alias == null || alias.isEmpty ? null : alias,
-      );
+      if (!mounted || generation != _generation) return;
+      final current = snapshot.enabledEntries
+          .where(
+            (candidate) =>
+                candidate.descriptor.id == id &&
+                candidate.descriptor.type == MediaType.anime &&
+                candidate.supports(SourceCapability.detail) &&
+                candidate.supports(SourceCapability.content),
+          )
+          .firstOrNull;
+      if (current == null) return;
+      await _search(current, generation, query: _keywordFor(id));
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('当前平台无法打开站点验证；未宣称验证成功，请改选来源')),
-        );
+        setState(() => _actionError = '无法打开站点验证，请改选来源');
       }
     }
   }
 
-  Future<void> _choose(MediaItem candidate) async {
-    try {
-      final snapshot = await ref.read(sourcesProvider.future);
-      if (!mounted) return;
-      if (!snapshot.enabledEntries.any(
-        (entry) =>
-            entry.descriptor.id == candidate.sourceId &&
-            entry.descriptor.type == MediaType.anime &&
-            entry.supports(SourceCapability.content),
-      )) {
-        throw StateError('此播放来源已停用，请选择其他来源');
-      }
-      final subject = _subject ?? widget.item;
-      // Choosing a concrete site work is the explicit identity decision; the
-      // mapping remains internal to resume, not a separate binding workflow.
-      if (subject.sourceId != candidate.sourceId) {
-        await ref
-            .read(animeIdentityRepositoryProvider)
-            .confirm(subject, candidate);
-      }
-      if (mounted) Navigator.pop(context, candidate);
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(SourceException.sanitizeMessage('$error'))),
-        );
-      }
-    }
+  void _open(MediaItem candidate) {
+    if (_selected || ModalRoute.isCurrentOf(context) == false) return;
+    _selected = true;
+    _cancelSearches();
+    Navigator.pop(
+      context,
+      PlayerArgs.site(item: candidate, subject: _subject ?? widget.item),
+    );
   }
 
   Future<void> _alias(SourceEntry entry) async {
-    final controller = TextEditingController(
-      text:
-          _saved
-              .where((r) => r.sourceId == entry.descriptor.id)
-              .firstOrNull
-              ?.alias ??
-          _query.text,
-    );
+    final id = entry.descriptor.id;
+    final generation = _generation;
+    var keyword = _keywordFor(id);
     final value = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('${entry.descriptor.name} · 搜索别名'),
-        content: TextField(
-          controller: controller,
-          decoration: const InputDecoration(labelText: '仅用于本站，不证明作品身份'),
+        title: Text('${entry.descriptor.name} · 本站别名'),
+        content: TextFormField(
+          initialValue: keyword,
+          onChanged: (value) => keyword = value,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: '仅用于本站'),
         ),
         actions: [
           TextButton(
@@ -287,241 +304,416 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
             child: const Text('取消'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(context, controller.text.trim()),
+            onPressed: () => Navigator.pop(context, keyword.trim()),
             child: const Text('保存并搜索'),
           ),
         ],
       ),
     );
-    controller.dispose();
-    if (value == null || !mounted) return;
+    if (value == null || !mounted || generation != _generation) return;
     try {
+      final subject = _subject ?? widget.item;
       await ref
           .read(animeIdentityRepositoryProvider)
-          .saveAlias(_subject ?? widget.item, entry.descriptor.id, value);
-      _saved = await ref
+          .saveAlias(subject, id, value);
+      final saved = await ref
           .read(animeIdentityRepositoryProvider)
-          .links(_subject ?? widget.item);
-      if (mounted) {
-        await _search(
-          entry,
-          _generation,
-          query: value.isEmpty ? _query.text : value,
-        );
-      }
+          .links(subject);
+      if (!mounted || generation != _generation) return;
+      _saved = saved;
+      final keyword = value.isEmpty ? _title : value;
+      _keywords[id] = keyword;
+      await _search(entry, _generation, query: keyword);
     } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$error')));
+      if (mounted && generation == _generation) {
+        setState(
+          () => _actionError = SourceException.sanitizeMessage('$error'),
+        );
       }
     }
   }
 
-  @override
-  Widget build(BuildContext context) => SafeArea(
-    child: SizedBox(
-      height: MediaQuery.sizeOf(context).height * .8,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          16,
-          0,
-          16,
-          MediaQuery.viewInsetsOf(context).bottom,
+  String _statusLabel(SourceEntry entry) {
+    final id = entry.descriptor.id;
+    if (_queued.contains(id)) return '排队中';
+    if (_pending.contains(id)) return '搜索中';
+    if (_errors.containsKey(id)) {
+      return _verification.containsKey(id) ? '需要验证' : '搜索失败';
+    }
+    final results = _results[id];
+    if (results == null) return '等待';
+    return results.isEmpty ? '无结果' : '${results.length} 个结果';
+  }
+
+  void _toggleGroup(String id) {
+    setState(() {
+      _autoExpanded = true;
+      _display[id] =
+          (_display[id] ?? _SourceDisplay.collapsed) == _SourceDisplay.collapsed
+          ? _SourceDisplay.preview
+          : _SourceDisplay.collapsed;
+    });
+  }
+
+  void _showAll(String id, bool showAll) {
+    setState(() {
+      _autoExpanded = true;
+      _display[id] = showAll ? _SourceDisplay.preview : _SourceDisplay.expanded;
+    });
+  }
+
+  Widget _buildGroup(SourceEntry entry) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final id = entry.descriptor.id;
+    final display = _display[id] ?? _SourceDisplay.collapsed;
+    final collapsed = display == _SourceDisplay.collapsed;
+    final results = _results[id] ?? const <MediaItem>[];
+    final hasChallenge = _verification.containsKey(id);
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.xs),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Semantics(
+                  button: true,
+                  expanded: !collapsed,
+                  label: '${entry.descriptor.name}，${_statusLabel(entry)}',
+                  onTap: () => _toggleGroup(id),
+                  excludeSemantics: true,
+                  child: InkWell(
+                    borderRadius: AppRadius.controlRadius,
+                    onTap: () => _toggleGroup(id),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 44),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.xs,
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                entry.descriptor.name,
+                                style: theme.textTheme.labelLarge,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const SizedBox(width: AppSpacing.xs),
+                            Text(
+                              _statusLabel(entry),
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: colors.onSurfaceVariant,
+                              ),
+                            ),
+                            const SizedBox(width: AppSpacing.xxs),
+                            Icon(
+                              collapsed
+                                  ? Icons.expand_more_rounded
+                                  : Icons.expand_less_rounded,
+                              size: 20,
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              PopupMenuButton<_SourceAction>(
+                tooltip: '${entry.descriptor.name} 的更多操作',
+                icon: const Icon(Icons.more_horiz_rounded, size: 20),
+                onSelected: (action) {
+                  setState(() => _actionError = null);
+                  switch (action) {
+                    case _SourceAction.alias:
+                      unawaited(_alias(entry));
+                    case _SourceAction.retry:
+                      unawaited(
+                        _search(entry, _generation, query: _keywordFor(id)),
+                      );
+                    case _SourceAction.verify:
+                      unawaited(_verify(entry));
+                  }
+                },
+                itemBuilder: (context) => [
+                  const PopupMenuItem(
+                    value: _SourceAction.alias,
+                    child: Text('保存本站别名'),
+                  ),
+                  const PopupMenuItem(
+                    value: _SourceAction.retry,
+                    child: Text('重试'),
+                  ),
+                  if (hasChallenge)
+                    const PopupMenuItem(
+                      value: _SourceAction.verify,
+                      child: Text('打开站点验证'),
+                    ),
+                ],
+              ),
+            ],
+          ),
+          if (!collapsed) _buildGroupBody(entry, display, results),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGroupBody(
+    SourceEntry entry,
+    _SourceDisplay display,
+    List<MediaItem> results,
+  ) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final id = entry.descriptor.id;
+    if (results.isEmpty) {
+      final error = _errors[id];
+      final status = _pending.contains(id) || _queued.contains(id)
+          ? '正在搜索…'
+          : _verification.containsKey(id)
+          ? '需要网站验证'
+          : error ?? (_results.containsKey(id) ? '没有找到匹配结果' : '等待搜索');
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppSpacing.xs,
+          AppSpacing.xxs,
+          AppSpacing.xs,
+          AppSpacing.xs,
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+        child: Row(
           children: [
-            Text('选择播放来源', style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _query,
-              onSubmitted: (_) => _start(),
-              decoration: InputDecoration(
-                labelText: '番剧名称或别名',
-                suffixIcon: IconButton(
-                  tooltip: '搜索所有播放来源',
-                  onPressed: _start,
-                  icon: const Icon(Icons.search),
+            if (_pending.contains(id)) ...[
+              const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              const SizedBox(width: AppSpacing.xs),
+            ],
+            Expanded(
+              child: Text(
+                status,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: error == null ? colors.onSurfaceVariant : colors.error,
                 ),
               ),
             ),
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 8),
-              child: Text('核对季数、年份与标题后选择，搜索结果可能包含同名作品。'),
-            ),
-            Expanded(
-              child: !_loaded
-                  ? const Center(child: CircularProgressIndicator())
-                  : ListView(
+          ],
+        ),
+      );
+    }
+
+    final showAll = display == _SourceDisplay.expanded;
+    final visible = showAll ? results : results.take(_previewCount);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final result in visible)
+          Padding(
+            padding: const EdgeInsets.only(bottom: AppSpacing.xxs),
+            child: Material(
+              color: colors.surfaceContainerHighest,
+              borderRadius: AppRadius.controlRadius,
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: () => _open(result),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 44),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.sm,
+                      vertical: AppSpacing.xs,
+                    ),
+                    child: Row(
                       children: [
-                        for (final link in _saved.where(
-                          (r) => r.remoteId != null,
-                        ))
-                          FutureBuilder<MediaItem?>(
-                            future: ref
-                                .read(animeIdentityRepositoryProvider)
-                                .candidateFor(link),
-                            builder: (context, snapshot) => ListTile(
-                              title: Text(
-                                '最近使用 · ${snapshot.data?.title ?? link.sourceId}',
-                              ),
-                              subtitle: Text(
-                                _availableSourceIds.contains(link.sourceId)
-                                    ? '选择作品后查看本站播放列表和剧集'
-                                    : '来源已停用或移除，可选择其他来源',
-                              ),
-                              onTap:
-                                  snapshot.data != null &&
-                                      _availableSourceIds.contains(
-                                        link.sourceId,
-                                      )
-                                  ? () => Navigator.pop(context, snapshot.data)
-                                  : null,
-                              trailing: IconButton(
-                                tooltip: '移除此播放来源记录',
-                                icon: const Icon(Icons.link_off),
-                                onPressed: () async {
-                                  final confirmed = await showDialog<bool>(
-                                    context: context,
-                                    builder: (context) => AlertDialog(
-                                      title: const Text('移除播放来源记录'),
-                                      content: const Text(
-                                        '移除本站选择记录，保留收藏、观看历史与下载。',
-                                      ),
-                                      actions: [
-                                        TextButton(
-                                          onPressed: () =>
-                                              Navigator.pop(context, false),
-                                          child: const Text('取消'),
-                                        ),
-                                        FilledButton(
-                                          onPressed: () =>
-                                              Navigator.pop(context, true),
-                                          child: const Text('移除'),
-                                        ),
-                                      ],
-                                    ),
-                                  );
-                                  if (confirmed != true || !mounted) return;
-                                  await ref
-                                      .read(animeIdentityRepositoryProvider)
-                                      .forget(
-                                        _subject ?? widget.item,
-                                        link.sourceId,
-                                      );
-                                  if (mounted) await _start();
-                                },
-                              ),
-                            ),
+                        Expanded(
+                          child: Text(
+                            result.title,
+                            style: theme.textTheme.bodyMedium,
+                            overflow: TextOverflow.ellipsis,
                           ),
-                        if (_loadError != null)
-                          ListTile(
-                            title: Text(_loadError!),
-                            trailing: TextButton(
-                              onPressed: _start,
-                              child: const Text('重试'),
-                            ),
-                          ),
-                        if (_sources.isEmpty && _loadError == null)
-                          const ListTile(
-                            title: Text('尚未启用番剧播放来源'),
-                            subtitle: Text('添加番剧规则后，可以在这里跨站搜索。'),
-                          ),
-                        for (final source in _sources) ...[
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: Text(source.descriptor.name),
-                            subtitle: Text(
-                              _pending.contains(source.descriptor.id)
-                                  ? '正在搜索…'
-                                  : _errors[source.descriptor.id] ??
-                                        ((_results[source.descriptor.id] ?? [])
-                                                .isEmpty
-                                            ? '未找到匹配，试试其他别名'
-                                            : '${_results[source.descriptor.id]!.length} 个结果'),
-                            ),
-                            trailing: _pending.contains(source.descriptor.id)
-                                ? const SizedBox(
-                                    width: 20,
-                                    height: 20,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      if (_verification.containsKey(
-                                        source.descriptor.id,
-                                      ))
-                                        IconButton(
-                                          tooltip: '打开站点人工验证',
-                                          onPressed: () => _verify(source),
-                                          icon: const Icon(
-                                            Icons.open_in_browser,
-                                          ),
-                                        ),
-                                      IconButton(
-                                        tooltip: '保存本站别名',
-                                        onPressed: () => _alias(source),
-                                        icon: const Icon(Icons.edit_outlined),
-                                      ),
-                                      IconButton(
-                                        tooltip: '重试此来源',
-                                        onPressed: () => _search(
-                                          source,
-                                          _generation,
-                                          query: _saved
-                                              .where(
-                                                (r) =>
-                                                    r.sourceId ==
-                                                    source.descriptor.id,
-                                              )
-                                              .firstOrNull
-                                              ?.alias,
-                                        ),
-                                        icon: const Icon(Icons.refresh),
-                                      ),
-                                    ],
-                                  ),
-                          ),
-                          for (final item in _visibleResults(
-                            source.descriptor.id,
-                          ))
-                            ListTile(
-                              title: Text(item.title),
-                              trailing: const Icon(Icons.play_circle_outline),
-                              onTap: () => _choose(item),
-                            ),
-                          if ((_results[source.descriptor.id]?.length ?? 0) > 3)
-                            TextButton(
-                              onPressed: () => setState(() {
-                                if (!_expanded.add(source.descriptor.id)) {
-                                  _expanded.remove(source.descriptor.id);
-                                }
-                              }),
-                              child: Text(
-                                _expanded.contains(source.descriptor.id)
-                                    ? '收起结果'
-                                    : '展开全部 ${_results[source.descriptor.id]!.length} 个结果',
-                              ),
-                            ),
-                          const Divider(),
-                        ],
+                        ),
+                        const SizedBox(width: AppSpacing.xs),
+                        Icon(
+                          Icons.play_arrow_rounded,
+                          size: 20,
+                          color: colors.primary,
+                        ),
                       ],
                     ),
+                  ),
+                ),
+              ),
             ),
+          ),
+        if (results.length > 1)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              onPressed: () => _showAll(id, showAll),
+              style: TextButton.styleFrom(
+                minimumSize: const Size(0, 36),
+                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
+              ),
+              child: Text(
+                showAll
+                    ? '收起全部 ${results.length} 个结果'
+                    : '展开全部 ${results.length} 个结果',
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final searching = _pending.length + _queued.length;
+    final resultCount = _results.values.fold(
+      0,
+      (sum, results) => sum + results.length,
+    );
+    final progress = !_loaded
+        ? '正在加载…'
+        : _sources.isEmpty
+        ? '没有可用来源'
+        : searching > 0
+        ? '正在搜索 ${_sources.length - searching}/${_sources.length} · $resultCount 个结果'
+        : '${_sources.length} 个来源 · $resultCount 个结果';
+
+    return SafeArea(
+      child: SizedBox(
+        height: MediaQuery.sizeOf(context).height * .8,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.lg,
+                0,
+                AppSpacing.xs,
+                0,
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text('播放来源', style: theme.textTheme.titleLarge),
+                  ),
+                  IconButton(
+                    tooltip: '关闭',
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+              child: Text(
+                progress,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ),
+            if (searching > 0)
+              const Padding(
+                padding: EdgeInsets.only(top: AppSpacing.xs),
+                child: LinearProgressIndicator(minHeight: 2),
+              ),
+            if (_actionError != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.lg,
+                  AppSpacing.xs,
+                  AppSpacing.sm,
+                  0,
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _actionError!,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colors.error,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => setState(() => _actionError = null),
+                      child: const Text('关闭'),
+                    ),
+                  ],
+                ),
+              ),
+            const SizedBox(height: AppSpacing.xs),
+            Expanded(child: _buildContent()),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildContent() {
+    if (!_loaded) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_loadError != null) {
+      return ListView(
+        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+        children: [
+          Text(_loadError!),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              onPressed: () => unawaited(_start()),
+              child: const Text('重试'),
+            ),
+          ),
+        ],
+      );
+    }
+    if (_sources.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('尚未启用番剧播放来源'),
+            const SizedBox(height: AppSpacing.xs),
             TextButton.icon(
               onPressed: () {
                 Navigator.pop(context);
                 context.push('${AppRoutes.sources}?type=anime');
               },
               icon: const Icon(Icons.extension_outlined),
-              label: const Text('添加与管理番剧来源'),
+              label: const Text('管理来源'),
             ),
           ],
         ),
+      );
+    }
+    return ListView.builder(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.md,
+        0,
+        AppSpacing.xs,
+        AppSpacing.lg,
       ),
-    ),
-  );
+      itemCount: _sources.length,
+      itemBuilder: (context, index) => _buildGroup(_sources[index]),
+    );
+  }
 }

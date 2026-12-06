@@ -175,14 +175,14 @@ void main({Future<void> Function(String name)? capture}) {
   testWidgets('anime results fill the available search viewport', (
     tester,
   ) async {
-    tester.view.physicalSize = const Size(1200, 1000);
+    tester.view.physicalSize = const Size(1200, 500);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final close = await render(
       tester,
       MediaType.anime,
       const [],
-      metadataHttp: FakeHttpClient((_) async => metadataPage(0, 60)),
+      metadataHttp: FakeHttpClient((_) async => metadataPage(0, 24)),
     );
     await search(tester, 'keyword');
     final collection = find.byType(MediaItemCollection);
@@ -193,7 +193,7 @@ void main({Future<void> Function(String name)? capture}) {
       reason: 'The result viewport must not stop above a blank lower page.',
     );
     expect(
-      find.text('Anime result 59'),
+      find.text('Anime result 23'),
       findsNothing,
       reason: 'Offscreen results must remain lazy.',
     );
@@ -208,7 +208,9 @@ void main({Future<void> Function(String name)? capture}) {
     testWidgets(
       'anime ${scenario.layout.name} at ${scenario.width} scrolls every result and pagination',
       (tester) async {
-        tester.view.physicalSize = Size(scenario.width, 1000);
+        tester.view.physicalSize = Size(
+          scenario.width, scenario.layout == CoverLayout.adaptive ? 500 : 1000,
+        );
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.reset);
         final pages = <int>[];
@@ -218,13 +220,13 @@ void main({Future<void> Function(String name)? capture}) {
             Uri.parse(request.url).queryParameters['offset']!,
           );
           pages.add(offset);
-          if (offset == 60 && failNextPage) {
+          if (offset == 24 && failNextPage) {
             failNextPage = false;
             throw StateError('temporary failure');
           }
           return switch (offset) {
-            0 => metadataPage(0, 60),
-            60 => metadataPage(60, 65),
+            0 => metadataPage(0, 24),
+            24 => metadataPage(24, 29),
             _ => throw StateError('Unexpected offset $offset'),
           };
         });
@@ -244,8 +246,8 @@ void main({Future<void> Function(String name)? capture}) {
         );
         Finder result(int index) => find.byWidgetPredicate(
           (widget) =>
-              widget is MediaItemCard && widget.item.remoteId == '$index' ||
-              widget is MediaItemRow && widget.item.remoteId == '$index',
+              widget is MediaItemCard && widget.item.remoteId == '${index + 1}' ||
+              widget is MediaItemRow && widget.item.remoteId == '${index + 1}',
         );
         Future<void> reach(Finder target) async {
           await tester.scrollUntilVisible(
@@ -258,18 +260,18 @@ void main({Future<void> Function(String name)? capture}) {
           expect(target.hitTestable(), findsOneWidget);
         }
 
-        expect(result(59), findsNothing);
-        for (var index = 0; index < 60; index++) {
+        expect(result(23), findsNothing);
+        for (var index = 0; index < 24; index++) {
           await reach(result(index));
         }
         expect(
-          tester.getBottomRight(result(59)).dy,
+          tester.getBottomRight(result(23)).dy,
           lessThanOrEqualTo(tester.getBottomRight(collection).dy),
           reason: 'The final row must fit inside the visible result viewport.',
         );
         await tester.drag(scrollable, const Offset(0, -220));
         await advance(tester);
-        expect(pages, [0, 60]);
+        expect(pages, [0, 24]);
         final retry = find.widgetWithText(TextButton, '重试本站');
         await reach(retry);
         expect(
@@ -277,19 +279,19 @@ void main({Future<void> Function(String name)? capture}) {
               .widget<MediaItemCollection>(collection)
               .items
               .map((item) => item.remoteId),
-          [for (var index = 0; index < 60; index++) '$index'],
+          [for (var index = 1; index <= 24; index++) '$index'],
           reason: 'Append failure preserves all earlier results even when the retry row scrolls them offscreen.',
         );
         await tester.tap(retry);
         await advance(tester);
-        expect(pages, [0, 60, 60]);
-        for (var index = 60; index < 65; index++) {
+        expect(pages, [0, 24, 24]);
+        for (var index = 24; index < 29; index++) {
           await reach(result(index));
         }
         await tester.drag(scrollable, const Offset(0, -220));
         await advance(tester);
-        expect(pages, [0, 60, 60]);
-        expect(result(64).hitTestable(), findsOneWidget);
+        expect(pages, [0, 24, 24]);
+        expect(result(28).hitTestable(), findsOneWidget);
         expect(tester.takeException(), isNull);
         await close();
       },
@@ -452,25 +454,27 @@ void main({Future<void> Function(String name)? capture}) {
   });
 
   testWidgets(
-    'anime metadata mode keeps keyword and pagination independent of calendar filters',
+    'a slow metadata route yields, and subsequent pages stay on the winner',
     (tester) async {
-      final http = FakeHttpClient(
-        (request) async => SourceResponse(
+      final slow = Completer<SourceResponse>();
+      final http = FakeHttpClient((request) async {
+        final uri = Uri.parse(request.url);
+        if (uri.host == 'next.bgm.tv') return slow.future;
+        expect(uri.host, 'api.bgmapi.com');
+        return SourceResponse(
           statusCode: 200,
           body: jsonEncode({
             'data': [
               {
-                'id': Uri.parse(request.url).queryParameters['offset'] == '0'
-                    ? 42
-                    : 43,
+                'id': uri.queryParameters['offset'] == '0' ? 42 : 43,
                 'type': 2,
                 'name': 'Metadata result',
               },
             ],
             'total': 2,
           }),
-        ),
-      );
+        );
+      });
       final metadata = BangumiSource(
         rule: SourceRule.parseJson(metadataRuleText),
         http: http,
@@ -491,18 +495,32 @@ void main({Future<void> Function(String name)? capture}) {
       );
       await search(tester, 'keyword');
       expect(http.requests, hasLength(1));
-      final body = jsonDecode(http.requests.single.body!) as Map;
+      await tester.pump(const Duration(milliseconds: 800));
+      await advance(tester);
+      expect(http.requests, hasLength(2));
+      expect(Uri.parse(http.requests.last.url).host, 'api.bgmapi.com');
+      expect(find.text('Metadata result'), findsOneWidget);
+      expect(http.requests.first.cancellation!.cancelled, isTrue);
+      slow.complete(
+        const SourceResponse(
+          statusCode: 200,
+          body: '{"data":[{"id":90,"type":2,"name":"late primary"}],"total":1}',
+        ),
+      );
+      final body = jsonDecode(http.requests.last.body!) as Map;
       expect(body['keyword'], 'keyword');
       expect(playbackCalls, 0);
       expect(find.text('Metadata result'), findsOneWidget);
       final filter = body['filter'] as Map;
       expect(filter.containsKey('tag'), isFalse);
+      expect(filter.containsKey('tags'), isFalse);
       expect(filter.containsKey('air_date'), isFalse);
       expect(filter.containsKey('rating'), isFalse);
       expect(find.text('资料筛选'), findsOneWidget);
       await tester.drag(find.byType(CustomScrollView), const Offset(0, -220));
       await advance(tester);
       final next = http.requests.last;
+      expect(Uri.parse(next.url).host, 'api.bgmapi.com');
       expect(Uri.parse(next.url).queryParameters['offset'], '1');
       expect((jsonDecode(next.body!) as Map)['filter'], filter);
       expect((jsonDecode(next.body!) as Map)['keyword'], 'keyword');
@@ -512,7 +530,8 @@ void main({Future<void> Function(String name)? capture}) {
       expect(collection.items.map((item) => item.remoteId), ['42', '43']);
       await tester.drag(find.byType(CustomScrollView), const Offset(0, -220));
       await advance(tester);
-      expect(http.requests, hasLength(2));
+      expect(http.requests, hasLength(3));
+      expect(find.text('late primary'), findsNothing);
       expect(find.text('已经到底了'), findsOneWidget);
       await close();
     },
@@ -551,11 +570,11 @@ void main({Future<void> Function(String name)? capture}) {
       expect(request.cancellation?.cancelled, isFalse);
       await tester.tap(find.text('资料筛选'));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 250));
       await tester.tap(find.text('重置'));
       await tester.pump();
       await tester.tap(find.text('应用'));
-      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 250));
       await advance(tester);
       expect(request.cancellation?.cancelled, isTrue);
       pending.complete(
@@ -831,6 +850,7 @@ class _MetadataSearchClient extends BangumiPublicClient {
     int offset = 0,
     int limit = BangumiPublicClient.pageSize,
     String keyword = '',
+    BangumiSearchRoute? route,
   }) async {
     final items = await provider.search(
       keyword,
@@ -843,6 +863,7 @@ class _MetadataSearchClient extends BangumiPublicClient {
       ],
       nextOffset: offset + items.length,
       hasMore: items.length == limit,
+      searchRoute: route ?? BangumiSearchRoute.officialV0,
     );
   }
 }
@@ -850,10 +871,10 @@ class _MetadataSearchClient extends BangumiPublicClient {
 SourceResponse metadataPage(int start, int end) => SourceResponse(
   statusCode: 200,
   body: jsonEncode({
-    'total': 65,
+    'total': 29,
     'data': [
       for (var index = start; index < end; index++)
-        {'id': index, 'type': 2, 'name': 'Anime result $index'},
+        {'id': index + 1, 'type': 2, 'name': 'Anime result $index'},
     ],
   }),
 );

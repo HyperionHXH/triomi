@@ -2,12 +2,18 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/models/chapter.dart';
 import '../../core/models/media_type.dart';
+import '../../core/models/source_descriptor.dart';
 import '../../core/router/app_router.dart';
+import '../../core/source/source_providers.dart';
+import '../../core/source/source_registry.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/page_scaffold.dart';
 import '../discover/widgets/media_item_card.dart';
+import '../downloads/data/download_providers.dart';
+import '../library/data/anime_identity_repository.dart';
 import '../library/data/library_providers.dart';
 import '../library/data/library_repository.dart';
 import '../novel/reader/novel_reader_page.dart';
@@ -120,14 +126,60 @@ class HistoryPage extends ConsumerWidget {
     final item = entry.item!;
     final route = ModalRoute.of(context);
     final library = ref.read(libraryRepositoryProvider);
-    final chapters = await library.loadChapters(entry.sourceId, entry.remoteId);
+    var chapters = await library.loadChapters(entry.sourceId, entry.remoteId);
     if (!context.mounted || route?.isCurrent == false) return;
-    final index = chapters.indexWhere(
+    var index = chapters.indexWhere(
       (chapter) =>
           chapter.sourceId == entry.sourceId &&
           chapter.remoteId == entry.chapterRemoteId &&
           (!chapter.locked || item.type == MediaType.novel),
     );
+    if (item.type == MediaType.anime) {
+      final downloads = ref.read(downloadRepositoryProvider);
+      final identity = ref.read(animeIdentityRepositoryProvider);
+      final local = await downloads.localVideoPath(
+        item.sourceId,
+        entry.chapterRemoteId,
+        workId: item.remoteId,
+        chapterSourceId: item.sourceId,
+      );
+      if (!context.mounted || route?.isCurrent == false) return;
+      if (local != null && index < 0) {
+        chapters = [
+          Chapter(
+            sourceId: item.sourceId,
+            remoteId: entry.chapterRemoteId,
+            title: entry.chapterTitle,
+          ),
+        ];
+        index = 0;
+      } else if (local == null) {
+        final registry = await ref
+            .read(sourcesProvider.future)
+            .then<SourceRegistrySnapshot?>(
+              (snapshot) => snapshot,
+              onError: (Object _, StackTrace _) => null,
+            );
+        if (!context.mounted || route?.isCurrent == false) return;
+        final playable =
+            registry?.enabledEntries.any(
+              (source) =>
+                  source.descriptor.id == item.sourceId &&
+                  source.descriptor.type == MediaType.anime &&
+                  source.supports(SourceCapability.content),
+            ) ??
+            false;
+        if (!playable) {
+          final subject = await identity.subjectFor(item) ?? item;
+          if (!context.mounted || route?.isCurrent == false) return;
+          await context.push<void>(
+            AppRoutes.detailFor(subject),
+            extra: subject,
+          );
+          return;
+        }
+      }
+    }
     if (index < 0) {
       await context.push<void>(AppRoutes.detailFor(item), extra: item);
       return;

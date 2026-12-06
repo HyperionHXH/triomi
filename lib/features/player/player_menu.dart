@@ -10,6 +10,7 @@ enum PlayerMenuAction {
   subtitles,
   pip,
   line,
+  quality,
   retry,
   danmakuSettings,
   toggleDanmaku,

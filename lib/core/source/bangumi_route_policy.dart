@@ -104,13 +104,19 @@ class BangumiRoutePolicy {
     )) {
       return false;
     }
-    if (uri.host == 'next.bgm.tv' && method == 'GET') {
-      return uri.path == '/p1/calendar' ||
-          uri.path == '/p1/trending/subjects' ||
-          RegExp(r'^/p1/(?:subjects|characters|episodes)/\d+(?:/comments)?$')
-              .hasMatch(uri.path);
+    final verb = method.toUpperCase();
+    if (uri.host == 'next.bgm.tv') {
+      if (verb == 'POST') return uri.path == '/p1/search/subjects';
+      return verb == 'GET' &&
+          (uri.path == '/p1/calendar' ||
+              uri.path == '/p1/trending/subjects' ||
+              RegExp(
+                r'^/p1/(?:subjects|characters|episodes)/\d+(?:/comments)?$',
+              ).hasMatch(uri.path));
     }
-    return false;
+    return uri.host == 'api.bgm.tv' &&
+        verb == 'POST' &&
+        uri.path == '/v0/search/subjects';
   }
 }
 

@@ -76,12 +76,14 @@ void main() {
       await prepare.close();
     }
 
-    // Remove later schema additions while leaving old content in the real file.
+    // Remove schema additions newer than v13 without disturbing saved content.
     final old = sqlite3.sqlite3.open(file.path);
     try {
+      old.execute('ALTER TABLE downloads DROP COLUMN preferred_height');
+      old.execute('ALTER TABLE downloads DROP COLUMN video_height');
+      old.execute('DROP TABLE manga_update_chapters');
       old.execute('DROP TABLE manga_chapter_states');
       old.execute('ALTER TABLE histories DROP COLUMN manga_part');
-      old.execute('DROP TABLE manga_update_chapters');
       old.execute('PRAGMA user_version = 13');
       old.execute(
         'UPDATE chapters SET content_json = ? WHERE source_id = ? AND remote_id = ?',

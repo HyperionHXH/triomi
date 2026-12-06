@@ -74,6 +74,84 @@ void main() {
       expect(groups.first.entries.first.status, DownloadStatus.done);
     });
 
+    test('画质偏好只在新建任务时写入，实际高度同完成状态落库', () async {
+      const chapter = Chapter(sourceId: 'stub', remoteId: 'c1', title: '第 1 章');
+      final id = await repository.enqueue(
+        sourceId: 'stub',
+        remoteId: '1',
+        chapter: chapter,
+        preferredHeight: 1080,
+      );
+      expect((await repository.rowById(id))!.preferredHeight, 1080);
+
+      await repository.markRunning(id);
+      // 运行中的任务不接受新的偏好，也不改写已记录的实际高度。
+      await repository.markDone(id, videoHeight: 720, onlyRunning: true);
+      var row = (await repository.rowById(id))!;
+      expect(row.status, DownloadStatus.done.value);
+      expect(row.videoHeight, 720);
+
+      final again = await repository.enqueue(
+        sourceId: 'stub',
+        remoteId: '1',
+        chapter: chapter,
+        preferredHeight: 480,
+      );
+      expect(again, id);
+      row = (await repository.rowById(id))!;
+      expect(row.preferredHeight, 1080, reason: '已完成任务保持原画质');
+      expect(row.videoHeight, 720);
+    });
+
+    test('暂停后重新入队保留断点与已有画质，未完成时实际高度为空', () async {
+      const chapter = Chapter(sourceId: 'stub', remoteId: 'c1', title: '第 1 章');
+      final id = await repository.enqueue(
+        sourceId: 'stub',
+        remoteId: '1',
+        chapter: chapter,
+        preferredHeight: 1080,
+      );
+      await repository.markRunning(id);
+      await repository.markTransfer(
+        id,
+        receivedBytes: 2048,
+        totalBytes: 4096,
+        speedBytesPerSecond: 0,
+      );
+      await repository.markPaused(id);
+      final resumed = await repository.enqueue(
+        sourceId: 'stub',
+        remoteId: '1',
+        chapter: chapter,
+        preferredHeight: 480,
+      );
+      expect(resumed, id);
+      final row = (await repository.rowById(id))!;
+      expect(row.status, DownloadStatus.queued.value);
+      expect(row.receivedBytes, 2048, reason: '暂停重入保留断点字节');
+      expect(row.preferredHeight, 1080, reason: '已排队/暂停任务不被新偏好改写');
+      expect(row.videoHeight, isNull, reason: '未知实际高度不伪造偏好值');
+    });
+
+    test('recordLocalVideoHeight 只补完成且未知的记录，拒绝无效高度', () async {
+      const chapter = Chapter(sourceId: 'stub', remoteId: 'c1', title: '第 1 章');
+      final id = await repository.enqueue(
+        sourceId: 'stub',
+        remoteId: '1',
+        chapter: chapter,
+      );
+      await repository.recordLocalVideoHeight(id, 1080);
+      expect((await repository.rowById(id))!.videoHeight, isNull);
+
+      await repository.markDone(id);
+      await repository.recordLocalVideoHeight(id, 0);
+      expect((await repository.rowById(id))!.videoHeight, isNull);
+      await repository.recordLocalVideoHeight(id, 1080);
+      expect((await repository.rowById(id))!.videoHeight, 1080);
+      await repository.recordLocalVideoHeight(id, 720);
+      expect((await repository.rowById(id))!.videoHeight, 1080);
+    });
+
     test('离线正文读写：写入后可读回，未缓存返回 null', () async {
       // 章节行必须先存在（下载写的是已有章节行）。
       await LibraryRepository(db).saveChapters(

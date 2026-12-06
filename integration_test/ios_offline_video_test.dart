@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:drift/native.dart';
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -26,6 +27,7 @@ import 'package:triomi/features/library/data/anime_identity_repository.dart';
 import 'package:triomi/features/library/data/library_repository.dart';
 import 'package:triomi/features/player/data/danmaku_settings.dart';
 import 'package:triomi/features/player/data/player_settings.dart';
+import 'package:triomi/features/player/player_interaction_surface.dart';
 import 'package:triomi/features/player/player_page.dart';
 
 import '../test/fixtures/fake_preferences.dart';
@@ -37,17 +39,27 @@ const _item = MediaItem(
   title: '离线视频验收', type: MediaType.anime,
 );
 
-class _Source extends ContentSource implements ContentProvider {
+class _Source extends ContentSource implements ContentProvider, DetailProvider {
   _Source(this.url);
   final String url;
   var requests = 0;
   var available = true;
 
+  static const chapter = Chapter(
+    sourceId: 'offline-video-fixture', remoteId: 'ep1', title: '离线播放', number: 1,
+  );
+
+  @override
+  Future<MediaItem> detail(MediaItem item) async => item;
+
+  @override
+  Future<List<Chapter>> chapters(MediaItem item) async => [chapter];
+
   @override
   SourceDescriptor get descriptor => const SourceDescriptor(
     id: 'offline-video-fixture', name: 'Offline video fixture',
     type: MediaType.anime, kind: SourceKind.plugin,
-    capabilities: {SourceCapability.content},
+    capabilities: {SourceCapability.content, SourceCapability.detail},
   );
 
   @override
@@ -77,19 +89,29 @@ void main() {
       expect(fixture.host, '127.0.0.1');
       final media = {
         for (final name in hls
-            ? ['offline.m3u8', 'offline-0.ts', 'offline-1.ts', 'offline-2.ts']
+            ? ['offline.m3u8', 'offline-0.ts', 'offline-1.ts', 'offline-2.ts',
+                'offline-low.m3u8', 'offline-low-0.ts']
             : ['sample.mp4'])
           '/$name': await _fixtureBytes(fixture.resolve(name)),
       };
+      if (hls) {
+        media['/master.m3u8'] = '#EXTM3U\n'
+            '#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=640x360\noffline.m3u8\n'
+            '#EXT-X-STREAM-INF:BANDWIDTH=200000,RESOLUTION=320x180\noffline-low.m3u8\n'
+            .codeUnits;
+      }
+      final requested = <String>[];
       final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => origin.close(force: true));
       origin.listen((request) async {
+        requested.add(request.uri.path);
         final bytes = media[request.uri.path];
         final response = request.response;
         if (bytes == null) {
           response.statusCode = HttpStatus.notFound;
         } else {
           response.contentLength = bytes.length;
+          response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
           response.headers.contentType = switch (request.uri.path.split('.').last) {
             'm3u8' => ContentType('application', 'vnd.apple.mpegurl'),
             'ts' => ContentType('video', 'mp2t'),
@@ -100,7 +122,7 @@ void main() {
         await response.close();
       });
       final base = Uri.parse('http://127.0.0.1:${origin.port}');
-      final source = _Source(base.resolve(hls ? 'offline.m3u8' : 'sample.mp4').toString());
+      final source = _Source(base.resolve(hls ? 'master.m3u8' : 'sample.mp4').toString());
       final http = TourHttpClient(base);
       final root = await Directory.systemTemp.createTemp('triomi-offline-video-');
       final database = AppDatabase.forTesting(NativeDatabase.memory());
@@ -125,8 +147,7 @@ void main() {
       ]);
       final repo = scope.read(downloadRepositoryProvider);
       final library = LibraryRepository(database);
-      const chapter = Chapter(sourceId: 'offline-video-fixture',
-        remoteId: 'ep1', title: '离线播放', number: 1);
+      const chapter = _Source.chapter;
       Future<void> until(bool Function() ready, String reason) async {
         final deadline = DateTime.now().add(const Duration(seconds: 35));
         while (!ready() && DateTime.now().isBefore(deadline)) {
@@ -149,11 +170,52 @@ void main() {
       try {
         await library.cacheItem(_item);
         await library.saveChapters(itemSourceId: _item.sourceId, itemRemoteId: _item.remoteId, chapters: [chapter]);
-        final id = await repo.enqueue(sourceId: _item.sourceId, remoteId: _item.remoteId, chapter: chapter);
+        await tester.pumpWidget(UncontrolledProviderScope(container: scope,
+          child: MaterialApp.router(routerConfig: router)));
+        if (hls) {
+          unawaited(router.push<void>(AppRoutes.player, extra: const PlayerArgs.site(item: _item)));
+          final quality = find.byKey(const ValueKey('player-quality'));
+          double position() => tester.widgetList<Slider>(find.byType(Slider))
+              .where((slider) => slider.max >= 29000).firstOrNull?.value ?? 0;
+          await until(() => quality.hitTestable().evaluate().isNotEmpty && position() > 800,
+              'Site route loads its catalog and exposes actual HLS variants');
+          await tester.tap(find.byTooltip('暂停').hitTestable());
+          await until(() => find.byTooltip('播放').hitTestable().evaluate().isNotEmpty,
+              'Pause the native player before changing quality');
+          final pausedAt = position();
+          requested.clear();
+          await tester.tap(quality);
+          await until(() => find.text('180p').hitTestable().evaluate().isNotEmpty,
+              'The lower available quality is selectable');
+          await tester.tap(find.text('180p').hitTestable());
+          await until(() => requested.contains('/offline-low-0.ts') &&
+              find.byTooltip('播放').hitTestable().evaluate().isNotEmpty && position() > 0,
+              'AVPlayer opens the selected stream and stays paused');
+          await tester.pump(const Duration(milliseconds: 600));
+          expect(position(), closeTo(pausedAt, 350));
+          await tester.tap(find.byTooltip('播放').hitTestable());
+          await until(() => position() > pausedAt + 500, 'The selected variant advances after resume');
+          if (quality.hitTestable().evaluate().isEmpty) {
+            await tester.tapAt(tester.getCenter(find.byType(PlayerInteractionSurface)));
+            await tester.pump(kDoubleTapTimeout);
+          }
+          expect(find.descendant(of: quality, matching: find.text('180p')), findsOneWidget);
+          await captureIosDeviceEvidence('sync227-avplayer-quality');
+          router.pop();
+          await tester.pump(const Duration(milliseconds: 500));
+        }
+        requested.clear();
+        final id = await repo.enqueue(sourceId: _item.sourceId, remoteId: _item.remoteId,
+            chapter: chapter, preferredHeight: hls ? 360 : null);
         await scope.read(downloadServiceProvider).run(row: (await repo.rowById(id))!, provider: source);
         final done = (await repo.rowById(id))!;
         expect(done.status, 'done');
         expect(await File(done.path!).length(), greaterThan(0));
+        expect(done.videoHeight, 360);
+        if (hls) {
+          expect(requested, containsAll(['/offline.m3u8', '/offline-1.ts']));
+          expect(requested, isNot(contains('/offline-low.m3u8')));
+        }
         if (hls) {
           final suffix = done.path!.substring(root.path.length + 1);
           await repo.markPath(id, '/var/mobile/Containers/Data/Application/'
@@ -166,14 +228,13 @@ void main() {
             await File(done.path!).resolveSymbolicLinks(),
           );
         }
-        expect(source.requests, 1);
+        final resolved = source.requests;
+        expect(resolved, hls ? 2 : 1);
         source.available = false;
         await origin.close(force: true);
         media.clear();
         final resumeSeconds = hls ? 12.0 : 4.0;
         await library.recordHistory(sourceId: _item.sourceId, remoteId: _item.remoteId, chapter: chapter, position: resumeSeconds);
-        await tester.pumpWidget(UncontrolledProviderScope(container: scope,
-          child: MaterialApp.router(routerConfig: router)));
         await playDownload();
         await until(() => tester.widgetList<Slider>(find.byType(Slider)).any((s) =>
           s.max >= 29000 && s.value >= resumeSeconds * 1000 + 700) ||
@@ -188,7 +249,7 @@ void main() {
                   .map((text) => text.data).whereType<String>().join(' | '),
         );
         expect(find.byType(UiKitView), findsOneWidget);
-        expect(source.requests, 1, reason: 'The player must not resolve another online address');
+        expect(source.requests, resolved, reason: 'The player must not resolve another online address');
         await captureIosDeviceEvidence('offline-video-$format-playing');
         router.pop();
         await tester.pump(const Duration(milliseconds: 400));
@@ -197,7 +258,7 @@ void main() {
           await playDownload();
           await until(() => find.textContaining('请重新下载').evaluate().isNotEmpty,
             'A missing completed video must report missing storage, not use the Internet');
-          expect(source.requests, 1);
+          expect(source.requests, resolved);
         }
       } finally {
         await tester.pumpWidget(const SizedBox());
@@ -208,7 +269,7 @@ void main() {
         await database.close();
         await root.delete(recursive: true);
       }
-    }, skip: !Platform.isIOS, timeout: const Timeout(Duration(minutes: 2)));
+    }, skip: !Platform.isIOS, timeout: const Timeout(Duration(minutes: 4)));
   }
 }
 

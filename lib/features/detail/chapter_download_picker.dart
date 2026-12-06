@@ -1,22 +1,33 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../core/models/chapter.dart';
 import '../../core/models/media_item.dart';
 import '../../core/models/media_type.dart';
+import '../../core/models/video_resolve_cancellation.dart';
 import '../novel/data/lns/lns_source.dart';
 import '../player/episode_selector.dart';
 
-Future<Set<String>?> showChapterDownloadPicker(
+typedef ChapterDownloadSelection = ({Set<String> ids, int? height});
+
+Future<ChapterDownloadSelection?> showChapterDownloadPicker(
   BuildContext context, {
   required MediaItem item,
   required List<Chapter> chapters,
   bool supportsContent = true,
-}) => showDialog<Set<String>>(
+  int? preferredHeight,
+  String? initialPlaybackList,
+  Future<Set<int>> Function(Chapter, VideoResolveCancellation)? probeQuality,
+}) => showDialog<ChapterDownloadSelection>(
   context: context,
   builder: (_) => ChapterDownloadPicker(
     item: item,
     chapters: chapters,
     supportsContent: supportsContent,
+    preferredHeight: preferredHeight,
+    initialPlaybackList: initialPlaybackList,
+    probeQuality: probeQuality,
   ),
 );
 
@@ -28,11 +39,21 @@ class ChapterDownloadPicker extends StatefulWidget {
     required this.item,
     required this.chapters,
     required this.supportsContent,
+    this.preferredHeight,
+    this.initialPlaybackList,
+    this.probeQuality,
   });
 
   final MediaItem item;
   final List<Chapter> chapters;
   final bool supportsContent;
+  final int? preferredHeight;
+
+  /// Playback list (or volume) to show first. Unknown names fall back to the
+  /// first available group.
+  final String? initialPlaybackList;
+  final Future<Set<int>> Function(Chapter, VideoResolveCancellation)?
+  probeQuality;
 
   @override
   State<ChapterDownloadPicker> createState() => _ChapterDownloadPickerState();
@@ -43,6 +64,77 @@ class _ChapterDownloadPickerState extends State<ChapterDownloadPicker> {
   final _selected = <int>{};
   final _ambiguous = <(String, String)>{};
   late String _group;
+  final _knownHeights = <int, Set<int>>{};
+  List<int> _heights = const [];
+  int? _height;
+  bool _checking = false;
+  Timer? _probeDebounce;
+  VideoResolveCancellation? _probeOwner;
+
+  int get _effectiveHeight => _heights.contains(_height)
+      ? _height!
+      : _height == null && _heights.contains(widget.preferredHeight)
+      ? widget.preferredHeight!
+      : 0;
+
+  void _cancelProbe() {
+    _probeDebounce?.cancel();
+    _probeOwner?.cancel();
+    _probeOwner = null;
+  }
+
+  void _selectionChanged() {
+    _cancelProbe();
+    _heights = const [];
+    final probe = widget.probeQuality;
+    _checking = _anime && probe != null && _selected.isNotEmpty;
+    if (!_checking || probe == null) return;
+    final indices = _selected.toList(growable: false);
+    final chapters = widget.chapters;
+    _probeDebounce = Timer(const Duration(milliseconds: 220), () async {
+      final owner = _probeOwner = VideoResolveCancellation();
+      Set<int>? common;
+      try {
+        final deadline = Timer(const Duration(seconds: 12), () {
+          if (!mounted || !identical(_probeOwner, owner)) return;
+          _probeOwner = null;
+          owner.cancel('读取画质超时');
+          setState(() => _checking = false);
+        });
+        try {
+          for (final index in indices) {
+            if (owner.isCancelled) break;
+            final heights =
+                _knownHeights[index] ?? await probe(chapters[index], owner);
+            if (owner.isCancelled) break;
+            if (heights.isNotEmpty) _knownHeights[index] = heights;
+            common = common == null ? heights : common.intersection(heights);
+            if (common.length < 2) break;
+          }
+        } finally {
+          deadline.cancel();
+        }
+        if (!mounted || !identical(_probeOwner, owner)) return;
+        final available =
+            owner.isCancelled || common == null || common.length < 2
+            ? const <int>[]
+            : (common.toList()..sort((a, b) => b.compareTo(a)));
+        setState(() {
+          _checking = false;
+          _heights = available;
+        });
+      } finally {
+        if (identical(_probeOwner, owner)) _probeOwner = null;
+        owner.dispose();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _cancelProbe();
+    super.dispose();
+  }
 
   bool get _anime => widget.item.type == MediaType.anime;
   String get _unit => _anime ? '集' : '章';
@@ -63,6 +155,11 @@ class _ChapterDownloadPickerState extends State<ChapterDownloadPicker> {
   }
 
   void _reset() {
+    _cancelProbe();
+    _knownHeights.clear();
+    _heights = const [];
+    _height = null;
+    _checking = false;
     _selected.clear();
     _groups.clear();
     _ambiguous.clear();
@@ -73,7 +170,17 @@ class _ChapterDownloadPickerState extends State<ChapterDownloadPicker> {
       if (!seen.add(key)) _ambiguous.add(key);
       _groups.putIfAbsent(_groupOf(chapter), () => []).add(index);
     }
-    _group = _groups.keys.firstOrNull ?? '';
+    _group = _initialGroup();
+  }
+
+  String _initialGroup() {
+    final requested = widget.initialPlaybackList?.trim();
+    if (requested != null &&
+        requested.isNotEmpty &&
+        _groups.containsKey(requested)) {
+      return requested;
+    }
+    return _groups.keys.firstOrNull ?? '';
   }
 
   @override
@@ -168,7 +275,10 @@ class _ChapterDownloadPickerState extends State<ChapterDownloadPicker> {
                                     if (value == null) return;
                                     setState(() {
                                       _group = value;
-                                      if (_anime) _selected.clear();
+                                      if (_anime) {
+                                        _selected.clear();
+                                        _selectionChanged();
+                                      }
                                     });
                                   },
                                 ),
@@ -181,6 +291,7 @@ class _ChapterDownloadPickerState extends State<ChapterDownloadPicker> {
                                             _selected.addAll(
                                               indices.where(_canSelect),
                                             );
+                                            _selectionChanged();
                                           })
                                         : null,
                                     child: Text(_anime ? '全选当前列表' : '全选当前卷'),
@@ -188,7 +299,10 @@ class _ChapterDownloadPickerState extends State<ChapterDownloadPicker> {
                                   TextButton(
                                     onPressed: _selected.isEmpty
                                         ? null
-                                        : () => setState(_selected.clear),
+                                        : () => setState(() {
+                                            _selected.clear();
+                                            _selectionChanged();
+                                          }),
                                     child: const Text('清空选择'),
                                   ),
                                 ],
@@ -223,6 +337,7 @@ class _ChapterDownloadPickerState extends State<ChapterDownloadPicker> {
                                     } else {
                                       _selected.remove(index);
                                     }
+                                    _selectionChanged();
                                   }),
                           );
                         },
@@ -231,6 +346,36 @@ class _ChapterDownloadPickerState extends State<ChapterDownloadPicker> {
                   ),
                 ),
                 const Divider(height: 1),
+                if (_checking)
+                  const Padding(
+                    padding: EdgeInsets.all(8),
+                    child: Text('正在读取画质…'),
+                  ),
+                if (_heights.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                    child: DropdownButtonFormField<int>(
+                      key: const ValueKey('detail-download-quality'),
+                      initialValue: _effectiveHeight,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: '下载画质',
+                        isDense: true,
+                      ),
+                      items: [
+                        const DropdownMenuItem(
+                          value: 0,
+                          child: Text('自动（来源默认）'),
+                        ),
+                        for (final height in _heights)
+                          DropdownMenuItem(
+                            value: height,
+                            child: Text('${height}p'),
+                          ),
+                      ],
+                      onChanged: (height) => setState(() => _height = height),
+                    ),
+                  ),
                 Padding(
                   padding: const EdgeInsets.all(12),
                   child: OverflowBar(
@@ -242,22 +387,28 @@ class _ChapterDownloadPickerState extends State<ChapterDownloadPicker> {
                         child: const Text('取消'),
                       ),
                       FilledButton(
-                        onPressed: _selected.isEmpty
+                        key: _anime
+                            ? const ValueKey('detail-download-start')
+                            : null,
+                        onPressed: _selected.isEmpty || _checking
                             ? null
-                            : () => Navigator.pop(context, <String>{
-                                for (
-                                  var index = 0;
-                                  index < widget.chapters.length;
-                                  index++
-                                )
-                                  if (_selected.contains(index) &&
-                                      _canSelect(index) &&
-                                      (!_anime ||
-                                          _groupOf(widget.chapters[index]) ==
-                                              _group))
-                                    widget.chapters[index].remoteId,
-                              }),
-                        child: Text('确认选择 ${_selected.length} $_unit'),
+                            : () => Navigator.pop(context, (
+                                ids: {
+                                  for (final index in _selected)
+                                    if (_canSelect(index))
+                                      widget.chapters[index].remoteId,
+                                },
+                                height:
+                                    _heights.isEmpty ||
+                                        _height == null && _effectiveHeight == 0
+                                    ? null
+                                    : _effectiveHeight,
+                              )),
+                        child: Text(
+                          _anime
+                              ? '下载 ${_selected.length} 集'
+                              : '确认选择 ${_selected.length} $_unit',
+                        ),
                       ),
                     ],
                   ),

@@ -20,6 +20,7 @@ import 'package:triomi/features/library/data/library_repository.dart';
 
 import 'fixtures/fake_http_client.dart';
 import 'fixtures/fake_preferences.dart';
+import 'fixtures/migration/v12_downloads_schema.dart';
 import 'fixtures/migration/v1_schema.dart';
 import 'fixtures/test_database.dart';
 
@@ -359,6 +360,9 @@ void main() {
       old.execute(
         "INSERT INTO chapters(source_id,remote_id,item_source_id,item_remote_id,title,url,content_json) VALUES('s','c','s','book','Keep chapter','/chapter','{\"text\":\"Keep body\"}')",
       );
+      for (final statement in v12DownloadsCreateStatements()) {
+        old.execute(statement);
+      }
       old.execute('PRAGMA user_version = 12');
     } finally {
       old.close();

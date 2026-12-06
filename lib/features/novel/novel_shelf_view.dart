@@ -601,15 +601,20 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
                             ],
                           ),
                         )
-                      else if (local.isLoading ||
-                          library.isLoading ||
-                          categoryState.isLoading)
+                      else if (filtered.isEmpty &&
+                          !_refreshing &&
+                          (local.isLoading ||
+                              library.isLoading ||
+                              categoryState.isLoading))
                         const Padding(
                           padding: EdgeInsets.all(24),
                           child: Center(child: CircularProgressIndicator()),
                         )
                       else if (filtered.isEmpty &&
                           !_refreshing &&
+                          !local.isLoading &&
+                          !library.isLoading &&
+                          !categoryState.isLoading &&
                           (_downloaded ||
                               (!_remoteRegistryFailed &&
                                   _remoteStale.isEmpty &&

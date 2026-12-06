@@ -200,6 +200,22 @@ class KazumiSource implements SearchProvider, DetailProvider, ContentProvider {
     return uri.toString();
   }
 
+  String _catalogUrl(String value, {String? base}) {
+    final origin = Uri.parse(base ?? descriptor.baseUrl!);
+    final link = Uri.tryParse(value.trim());
+    // Some HTTPS sites still emit absolute HTTP catalogue links to themselves.
+    // Never send a cleartext request or upgrade a different host or port.
+    if (link != null &&
+        link.scheme == 'http' &&
+        !link.hasPort &&
+        link.userInfo.isEmpty &&
+        origin.scheme == 'https' &&
+        link.replace(scheme: 'https').origin == origin.origin) {
+      return link.replace(scheme: 'https').toString();
+    }
+    return _url(value, base: base);
+  }
+
   Future<String> _fetch(String url, {bool post = false}) async {
     final uri = Uri.parse(_url(url));
     return _fetchRequest(
@@ -367,7 +383,7 @@ class KazumiSource implements SearchProvider, DetailProvider, ContentProvider {
                 remoteId: row.remoteId,
                 type: MediaType.anime,
                 title: row.title,
-                url: rule.chapterApi == null ? _url(row.remoteId) : null,
+                url: rule.chapterApi == null ? _catalogUrl(row.remoteId) : null,
               ),
         ];
       } on RuleFormatException catch (error) {
@@ -403,7 +419,7 @@ class KazumiSource implements SearchProvider, DetailProvider, ContentProvider {
       if (title == null || title.isEmpty || href == null || href.isEmpty) {
         continue;
       }
-      final url = _url(href);
+      final url = _catalogUrl(href);
       if (!seen.add(url)) continue;
       items.add(
         MediaItem(
@@ -453,7 +469,7 @@ class KazumiSource implements SearchProvider, DetailProvider, ContentProvider {
       for (var index = 0; index < episodes.length; index++) {
         final href = episodes[index].value('href');
         if (href == null || href.isEmpty) continue;
-        final url = _url(href, base: item.url);
+        final url = _catalogUrl(href, base: item.url);
         if (!seen.add(url)) continue;
         final title = episodes[index].value('text')?.trim() ?? '';
         result.add(

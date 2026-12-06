@@ -39,6 +39,7 @@ class NativeVideoState {
     required this.duration,
     required this.bufferedPosition,
     required this.playing,
+    this.videoHeight,
     this.mediaVolume,
     this.autoPip,
   });
@@ -47,6 +48,7 @@ class NativeVideoState {
   final Duration duration;
   final Duration bufferedPosition;
   final bool playing;
+  final int? videoHeight;
   final MediaVolumeState? mediaVolume;
 
   /// Actual inline PiP policy; false without a controller, null on older hosts.
@@ -59,12 +61,14 @@ class NativeVideoState {
 /// `triomi/ios-video/<viewId>`.
 abstract class VideoPlatformController {
   Widget buildView();
+  bool get playWhenReady;
   Future<void> setUrl(
     String url, {
     Map<String, String> headers,
     String? mimeType,
     bool omitCookies,
     Duration startPosition,
+    bool play,
     String title,
   });
   Future<void> play();
@@ -107,6 +111,9 @@ class IosVideoController implements VideoPlatformController {
   bool _autoPip = true;
   Map<String, String> _pendingHeaders = const <String, String>{};
   Duration _pendingStartPosition = Duration.zero;
+  bool _pendingPlay = true;
+  @override
+  bool get playWhenReady => _pendingPlay;
   String _pendingTitle = 'Triomi';
   bool _disposed = false;
   int _mediaId = 0;
@@ -122,16 +129,20 @@ class IosVideoController implements VideoPlatformController {
       final args = call.arguments is Map
           ? Map<Object?, Object?>.from(call.arguments as Map)
           : const <Object?, Object?>{};
+      if (args['mediaId'] case final int id when id != _mediaId) return;
       switch (call.method) {
         case 'state':
           final state = _stateFrom(args);
           _pendingStartPosition = state.position;
+          _pendingPlay = args['playWhenReady'] as bool? ?? _pendingPlay;
           onState(state);
         case 'prepared':
           final preparedState = _stateFrom(args);
           _pendingStartPosition = preparedState.position;
+          _pendingPlay = args['playWhenReady'] as bool? ?? _pendingPlay;
           onPrepared(preparedState);
         case 'completed':
+          _pendingPlay = false;
           onState(_stateFrom(args));
           onCompleted();
         case 'pip':
@@ -155,6 +166,7 @@ class IosVideoController implements VideoPlatformController {
           mimeType: _pendingMimeType,
           omitCookies: _pendingOmitCookies,
           startPosition: _pendingStartPosition,
+          play: _pendingPlay,
           title: _pendingTitle,
         ).catchError((Object error) => onError('打开视频失败：$error')),
       );
@@ -186,6 +198,7 @@ class IosVideoController implements VideoPlatformController {
       duration: Duration(milliseconds: number('durationMs')),
       bufferedPosition: Duration(milliseconds: number('bufferedPositionMs')),
       playing: args['playing'] == true,
+      videoHeight: number('videoHeight'),
       mediaVolume: args.containsKey('mediaVolume')
           ? MediaVolumeState.fromMap(args)
           : null,
@@ -200,6 +213,7 @@ class IosVideoController implements VideoPlatformController {
     String? mimeType,
     bool omitCookies = false,
     Duration startPosition = Duration.zero,
+    bool play = true,
     String title = 'Triomi',
   }) async {
     if (_disposed) return;
@@ -209,6 +223,7 @@ class IosVideoController implements VideoPlatformController {
     _pendingMimeType = mimeType;
     _pendingOmitCookies = omitCookies;
     _pendingStartPosition = startPosition;
+    _pendingPlay = play;
     _pendingTitle = title;
     final channel = _channel;
     if (channel == null) return;
@@ -219,16 +234,23 @@ class IosVideoController implements VideoPlatformController {
       'omitCookies': omitCookies,
       'autoPip': _autoPip,
       'startMs': startPosition.inMilliseconds,
+      'play': play,
       'title': title,
       'mediaId': _mediaId,
     });
   }
 
   @override
-  Future<void> play() => _invoke('play');
+  Future<void> play() {
+    _pendingPlay = true;
+    return _invoke('play');
+  }
 
   @override
-  Future<void> pause() => _invoke('pause');
+  Future<void> pause() {
+    _pendingPlay = false;
+    return _invoke('pause');
+  }
 
   @override
   Future<void> seek(Duration position) =>

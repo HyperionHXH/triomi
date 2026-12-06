@@ -393,7 +393,7 @@ void main() {
   );
 
   testWidgets(
-    'saved legacy AGE remains selectable while fresh candidates contain only canonical AGE',
+    'source picker suppresses legacy shortcuts without deleting saved AGE identity',
     (tester) async {
       await installLegacy();
       await installCanonical();
@@ -441,7 +441,6 @@ void main() {
         ),
         hasLength(1),
       );
-      MediaItem? selected;
       final container = ProviderContainer(
         overrides: [
           databaseProvider.overrideWithValue(db),
@@ -462,10 +461,7 @@ void main() {
                 body: Builder(
                   builder: (context) => TextButton(
                     onPressed: () async {
-                      selected = await showModalBottomSheet<MediaItem>(
-                        context: context,
-                        builder: (_) => const AnimeSourceSheet(item: subject),
-                      );
+                      await showAnimeSources(context, subject);
                     },
                     child: const Text('选择播放来源'),
                   ),
@@ -477,28 +473,18 @@ void main() {
         await tester.tap(find.text('选择播放来源'));
         await _waitIdentityUntil(
           tester,
-          () =>
-              find
-                  .widgetWithText(ListTile, '最近使用 · 旧版已选作品')
-                  .evaluate()
-                  .isNotEmpty &&
-              find.byType(CircularProgressIndicator).evaluate().isEmpty,
+          () => find.text('无结果').evaluate().isNotEmpty,
         );
         expect(find.text('AGE'), findsOneWidget);
         expect(find.text('AGE 番剧'), findsNothing);
-        final saved = find.widgetWithText(ListTile, '最近使用 · 旧版已选作品');
-        expect(tester.widget<ListTile>(saved).onTap, isNotNull);
-        expect(find.text('来源已停用或移除，可选择其他来源'), findsNothing);
+        expect(find.textContaining('旧版已选作品'), findsNothing);
+        expect(find.byType(TextField), findsNothing);
         expect(http.requests, hasLength(1));
         expect(http.requests.single.url, contains('/search?query='));
         expect(
           http.requests.single.headers.keys.map((key) => key.toLowerCase()),
           isNot(contains('authorization')),
         );
-        await tester.tap(saved);
-        await _waitIdentityUntil(tester, () => selected != null);
-        expect(selected?.sourceId, 'age-anime');
-        expect(selected?.remoteId, '123');
         expect(
           (await AnimeIdentityRepository(db).links(subject)).single.sourceId,
           'age-anime',

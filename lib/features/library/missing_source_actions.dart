@@ -306,7 +306,7 @@ Future<bool> showMissingSourceAction(
   if (item.type == MediaType.anime) {
     final selected = await showAnimeSources(context, item);
     if (selected != null && context.mounted) {
-      context.pushReplacement(AppRoutes.detailFor(selected), extra: selected);
+      await context.push<void>(AppRoutes.player, extra: selected);
     }
     return selected != null;
   }

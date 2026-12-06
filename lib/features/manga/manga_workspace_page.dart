@@ -243,7 +243,15 @@ class _MangaSourcesState extends ConsumerState<_MangaSources> {
                               ),
                         title: Text(entry.descriptor.name),
                         subtitle: Text(
-                          '${entry.descriptor.lang} · ${entry.enabled ? '已启用' : '已停用'} · ${entry.source is SearchProvider ? '在线搜索 / 浏览' : '在线目录'}',
+                          [
+                            if (entry.descriptor.lang.isNotEmpty)
+                              entry.descriptor.lang,
+                            if (!entry.enabled) '已停用',
+                            if (entry.enabled)
+                              entry.source is SearchProvider
+                                  ? '在线搜索 / 浏览'
+                                  : '在线目录',
+                          ].join(' · '),
                         ),
                         trailing: IconButton(
                           tooltip: '${entry.descriptor.name} 来源操作',
@@ -251,13 +259,16 @@ class _MangaSourcesState extends ConsumerState<_MangaSources> {
                           onPressed: () => unawaited(_sourceActions(entry)),
                         ),
                         onLongPress: () => unawaited(_sourceActions(entry)),
-                        onTap: () => context.push(
-                          MangaSourcePage.location(
-                            entry.descriptor.id,
-                            listing:
-                                defaultMangaFeed(entry.source)?.id ?? 'popular',
-                          ),
-                        ),
+                        onTap: !entry.enabled
+                            ? () => unawaited(_sourceActions(entry))
+                            : () => context.push(
+                                MangaSourcePage.location(
+                                  entry.descriptor.id,
+                                  listing:
+                                      defaultMangaFeed(entry.source)?.id ??
+                                      'popular',
+                                ),
+                              ),
                       ),
                     for (final failure in failures)
                       ListTile(

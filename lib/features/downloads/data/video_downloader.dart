@@ -7,9 +7,11 @@ import 'package:crypto/crypto.dart';
 
 import '../../../core/models/media_type.dart';
 import '../../../core/models/source_exception.dart';
+import '../../../core/source/hls_manifest_client.dart';
+import '../../../core/source/hls_playlist.dart';
 import '../../../core/source/http_client.dart';
 import '../../../core/storage/storage_paths.dart';
-import 'hls_playlist.dart';
+import 'mp4_video_height.dart';
 
 class DownloadPaused implements Exception {
   const DownloadPaused();
@@ -27,6 +29,8 @@ class VideoDownloader {
     this.availableBytes,
     this.cookieForUrl,
     this.onBytes,
+    this.preferredHeight,
+    this.onVideoHeight,
     this.onTotalBytes,
   });
   final SourceHttpClient http;
@@ -37,6 +41,8 @@ class VideoDownloader {
   final Future<int?> Function(String directory)? availableBytes;
   final void Function(int bytes)? onBytes;
   final void Function(int? bytes)? onTotalBytes;
+  final int? preferredHeight;
+  final void Function(int? height)? onVideoHeight;
 
   /// Exact URL lookup preserves native cookie domain/path/secure scoping.
   final Future<String?> Function(String url)? cookieForUrl;
@@ -51,25 +57,18 @@ class VideoDownloader {
     final uri = _uri(url);
     final dir = Directory(storageFilePath(directory));
     await dir.create(recursive: true);
-    return _isHlsMime(mimeType) || isHlsUrl(url)
+    return isHlsMime(mimeType) || isHlsUri(uri)
         ? _hls(uri, dir, onProgress)
         : _progressive(uri, dir, onProgress);
   }
 
   static bool isHlsUrl(String url) {
-    final path = (Uri.tryParse(url)?.path ?? url).toLowerCase();
-    return path.endsWith('.m3u8') || path.endsWith('.m3u');
+    final uri = Uri.tryParse(url);
+    return uri != null && isHlsUri(uri);
   }
 
   static String _mediaType(String? value) =>
       (value ?? '').split(';').first.trim().toLowerCase();
-
-  static bool _isHlsMime(String? value) => const {
-    'application/vnd.apple.mpegurl',
-    'application/x-mpegurl',
-    'audio/mpegurl',
-    'audio/x-mpegurl',
-  }.contains(_mediaType(value));
 
   Future<void> _check() async {
     if (shouldContinue != null && !shouldContinue!()) {
@@ -302,7 +301,7 @@ class VideoDownloader {
     try {
       // A signed endpoint (or its redirect) need not have a .m3u8 suffix.
       // Reuse the observed response so expiring URLs are not requested twice.
-      if (_isHlsMime(response.headers['content-type'])) {
+      if (isHlsMime(response.headers['content-type'])) {
         if (response.statusCode != 200) {
           await response.close();
           throw _error('视频地址已变为 HLS，请重新解析后下载');
@@ -377,6 +376,9 @@ class VideoDownloader {
       await _check();
       await _replace(partial, destination);
       await journal.delete();
+      if (suffix == '.mp4' || suffix == '.m4v' || suffix == '.mov') {
+        await _reportMp4Height(destination);
+      }
       if (progress != null) await progress(1);
       return destination.path;
     } finally {
@@ -384,27 +386,36 @@ class VideoDownloader {
     }
   }
 
-  Future<HlsPlaylist> _playlist(
-    Uri uri,
-    Uri origin,
-    Set<Uri> visited, {
+  Future<({HlsPlaylist playlist, int? height})> _playlist(
+    Uri uri, {
     SourceResponse? initialResponse,
   }) async {
-    await _check();
-    if (visited.length >= 8 || !visited.add(uri)) throw _error('HLS 列表循环或层级过深');
-    final response =
-        initialResponse ?? await _readPlaylist(await _bytes(uri, origin));
-    final base = response.url.isEmpty ? uri : _uri(response.url, base: uri);
-    final playlist = HlsPlaylist.parse(response.body, base, sourceId: sourceId);
-    if (playlist.encrypted) throw _error('这条线路是加密流（EXT-X-KEY），不提供下载');
-    if (playlist.isMaster) {
-      if (playlist.externalRenditions) {
-        throw _error('此HLS需要外置音轨/字幕，不能下载为无声或不完整视频');
+    final origin = uri;
+    final visited = <Uri>{};
+    int? height;
+    while (visited.length < 8 && visited.add(uri)) {
+      await _check();
+      final response = initialResponse ?? await _readPlaylist(await _bytes(uri, origin));
+      final playlist = HlsPlaylist.parse(
+        response.body,
+        response.url.isEmpty ? uri : resolveHlsUri(uri, response.url, sourceId),
+        sourceId: sourceId,
+      );
+      initialResponse = null;
+      if (playlist.encrypted) throw _error('这条线路是加密流（EXT-X-KEY），不提供下载');
+      if (playlist.isMaster) {
+        if (playlist.externalRenditions) {
+          throw _error('此HLS需要外置音轨/字幕，不能下载为无声或不完整视频');
+        }
+        final variant = playlist.selectVariant(preferredHeight)!;
+        height = variant.height ?? height;
+        uri = variant.uri;
+        continue;
       }
-      return _playlist(playlist.bestVariant!, origin, visited);
+      if (!playlist.complete) throw _error('此HLS仍是直播/未结束列表，不能标为完整离线视频');
+      return (playlist: playlist, height: height);
     }
-    if (!playlist.complete) throw _error('此HLS仍是直播/未结束列表，不能标为完整离线视频');
-    return playlist;
+    throw _error('HLS 列表循环或层级过深');
   }
 
   Future<String> _hls(
@@ -413,10 +424,8 @@ class VideoDownloader {
     FutureOr<void> Function(double)? progress, {
     SourceResponse? initialResponse,
   }) async {
-    final playlist = await _playlist(
+    final (:playlist, :height) = await _playlist(
       url,
-      url,
-      <Uri>{},
       initialResponse: initialResponse,
     );
     final unique = {
@@ -512,8 +521,34 @@ class VideoDownloader {
     final temporary = File(storageFilePath('${output.path}.part'));
     await temporary.writeAsString(playlist.offline(names), flush: true);
     await _replace(temporary, output);
+    final report = onVideoHeight;
+    if (report != null) {
+      final init = playlist.initSegment;
+      if (height == null && init != null) {
+        final resource = playlist.resources.firstWhere(
+          (resource) => resource.uri == init,
+        );
+        await _reportMp4Height(
+          File(
+            storageFilePath('${directory.path}/${names[resource.identity]}'),
+          ),
+        );
+      } else {
+        report(height);
+      }
+    }
     if (progress != null) await progress(1);
     return output.path;
+  }
+
+  Future<void> _reportMp4Height(File file) async {
+    final report = onVideoHeight;
+    if (report == null) return;
+    try {
+      report(await readMp4VideoHeight(file));
+    } on FileSystemException {
+      // Optional dimensions do not change whether the download completed.
+    }
   }
 
   static Future<int> occupiedBytes(String path) async {

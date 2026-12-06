@@ -1334,7 +1334,7 @@ class LibraryPageState extends ConsumerState<LibraryPage> {
         chapters: chapters,
       );
       if (!mounted || selected == null) return;
-      if (selected.isNotEmpty) plans.add((item, selected));
+      if (selected.ids.isNotEmpty) plans.add((item, selected.ids));
     }
     if (plans.isEmpty) {
       if (mounted) {

@@ -87,6 +87,7 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
   final _scroll = ScrollController();
   int _page = 0, _epoch = 0;
   bool _busy = false, _more = true, _sessionBusy = false;
+  bool _pullRefreshing = false, _retryReset = false;
   MangaSourceLayout _layout = MangaSourceLayout.comfortable;
   late bool _submitted = !_searchOnly;
   late bool _showSearch =
@@ -195,6 +196,8 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
 
   Future<void> _load({
     bool reset = false,
+    bool keepItems = false,
+    bool pull = false,
     bool persistValidatedFilters = false,
   }) async {
     if ((_busy || !_more) && !reset) return;
@@ -213,12 +216,15 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
     setState(() {
       _submitted = true;
       _busy = true;
+      _pullRefreshing = pull;
       _error = null;
       if (reset) {
         _page = 0;
         _more = true;
-        _items.clear();
-        _filterDefaults = [];
+        if (!keepItems) {
+          _items.clear();
+          _filterDefaults = [];
+        }
       }
     });
     try {
@@ -306,6 +312,7 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
       final result = loaded.result, source = loaded.source;
       if (!mounted || epoch != _epoch) return;
       setState(() {
+        if (reset) _items.clear();
         final ids = _items.map((item) => item.remoteId).toSet();
         final added = result.items
             .where(
@@ -327,7 +334,12 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
         }
       });
     } on Object catch (error) {
-      if (mounted && epoch == _epoch) setState(() => _error = '$error');
+      if (mounted && epoch == _epoch) {
+        setState(() {
+          _error = '$error';
+          _retryReset = reset;
+        });
+      }
     } finally {
       if (mounted && epoch == _epoch) setState(() => _busy = false);
       if (identical(_request, owner)) _request = null;
@@ -913,10 +925,9 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
                 ),
               ),
             ),
-          if (_busy || _sessionBusy) const LinearProgressIndicator(),
           Expanded(
             child: RefreshIndicator(
-              onRefresh: () => _load(reset: true),
+              onRefresh: () => _load(reset: true, keepItems: true, pull: true),
               child: LoadMoreOnScroll(
                 onLoadMore: () {
                   if (_error == null && _page > 0) unawaited(_load());
@@ -926,6 +937,19 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
                   controller: _scroll,
                   physics: const AlwaysScrollableScrollPhysics(),
                   slivers: [
+                    if (_items.isEmpty &&
+                        ((_busy && !_pullRefreshing) || _sessionBusy))
+                      const SliverToBoxAdapter(
+                        child: Padding(
+                          padding: EdgeInsets.all(24),
+                          child: Center(
+                            child: SizedBox.square(
+                              dimension: 24,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                          ),
+                        ),
+                      ),
                     if (_error != null)
                       SliverToBoxAdapter(
                         child: Padding(
@@ -938,8 +962,10 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
                                 spacing: 12,
                                 children: [
                                   TextButton(
-                                    onPressed: () =>
-                                        _load(reset: _items.isEmpty),
+                                    onPressed: () => _load(
+                                      reset: _retryReset,
+                                      keepItems: _retryReset,
+                                    ),
                                     child: const Text('重试当前来源'),
                                   ),
                                   if (source is FilterCatalogueProvider)
@@ -1064,7 +1090,9 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
                     if (_error == null)
                       SliverToBoxAdapter(
                         child: PageTail(
-                          loading: _busy && _items.isNotEmpty,
+                          loading:
+                              ((_busy && !_pullRefreshing) || _sessionBusy) &&
+                              _items.isNotEmpty,
                           ended: !_more && _items.isNotEmpty,
                         ),
                       ),

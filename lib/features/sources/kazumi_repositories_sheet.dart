@@ -50,9 +50,9 @@ class _KazumiRepositoriesSheetState
             for (final entry in saved.entries)
               '${entry.key}': entry.value == true,
           };
-    _selected = _repositories.keys
-        .where((url) => _repositories[url] == true)
-        .firstOrNull;
+    _selected = KazumiRepository.preferredEnabled(
+      _repositories.keys.where((url) => _repositories[url] == true),
+    );
     unawaited(_load());
   }
 
@@ -73,7 +73,9 @@ class _KazumiRepositoriesSheetState
         _repositories = value;
         if (select != null) _selected = select;
         if (_repositories[_selected] != true) {
-          _selected = value.keys.where((url) => value[url] == true).firstOrNull;
+          _selected = KazumiRepository.preferredEnabled(
+            value.keys.where((url) => value[url] == true),
+          );
         }
         if (_selected != KazumiRepository.defaultRepository) _archived = false;
       });

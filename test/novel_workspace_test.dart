@@ -148,18 +148,22 @@ class _NovelSource
 class _Sources extends SourceRegistryController {
   _Sources(this.sources);
   final List<_NovelSource> sources;
+  Future<SourceRegistrySnapshot>? pending;
   @override
-  Future<SourceRegistrySnapshot> build() async => SourceRegistrySnapshot(
-    entries: [
-      for (final source in sources)
-        SourceEntry(
-          descriptor: source.descriptor,
-          source: source,
-          enabled: true,
-        ),
-    ],
-    failures: const [],
-  );
+  Future<SourceRegistrySnapshot> build() async {
+    if (pending case final replacement?) return replacement;
+    return SourceRegistrySnapshot(
+      entries: [
+        for (final source in sources)
+          SourceEntry(
+            descriptor: source.descriptor,
+            source: source,
+            enabled: true,
+          ),
+      ],
+      failures: const [],
+    );
+  }
 }
 
 void main() {
@@ -772,13 +776,15 @@ void main() {
     },
   );
   testWidgets(
-    'discovery reloads retained channels after registry replacement',
+    'discovery waits for the refreshed registry before loading a channel',
     (tester) async {
-      final source = _NovelSource('lk');
+      final old = _NovelSource('lk');
+      final replacement = _NovelSource('lns');
+      final registry = _Sources([old]);
       final container = ProviderContainer(
         overrides: [
           preferencesProvider.overrideWithValue(memoryPreferences()),
-          sourcesProvider.overrideWith(() => _Sources([source])),
+          sourcesProvider.overrideWith(() => registry),
         ],
       );
       try {
@@ -791,11 +797,19 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(source.listingCalls, ['hot/1']);
-        container.invalidate(sourcesProvider);
-        await tester.pumpAndSettle();
-        expect(source.listingCalls, ['hot/1', 'hot/1']);
         expect(find.text('lk hot book'), findsOneWidget);
+        final refreshed = Completer<SourceRegistrySnapshot>();
+        registry.pending = refreshed.future;
+        container.invalidate(sourcesProvider);
+        await tester.pump();
+        await tester.pump();
+        expect(find.text('lk hot book'), findsNothing);
+        expect(old.listingCalls, ['hot/1']);
+        refreshed.complete(await _Sources([replacement]).build());
+        await tester.pumpAndSettle();
+        expect(find.text('lk hot book'), findsNothing);
+        expect(find.text('lns hot book'), findsOneWidget);
+        expect(replacement.listingCalls, ['hot/1']);
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         container.dispose();

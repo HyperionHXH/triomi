@@ -273,6 +273,12 @@ class Downloads extends Table {
   RealColumn get speedBytesPerSecond =>
       real().withDefault(const Constant<double>(0))();
 
+  /// 目标分辨率高度（p）；null 表示来源默认线路。
+  IntColumn get preferredHeight => integer().nullable()();
+
+  /// 实际下载分辨率高度（p）；null 表示未知，绝不回填偏好值。
+  IntColumn get videoHeight => integer().nullable()();
+
   TextColumn get path => text().nullable()();
 
   TextColumn get errorMessage => text().nullable()();

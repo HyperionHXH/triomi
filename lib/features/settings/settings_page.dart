@@ -93,7 +93,7 @@ class SettingsPage extends ConsumerWidget {
                 key: const ValueKey('public-network-acceleration'),
                 secondary: const Icon(Icons.public_rounded),
                 title: const Text('公共网络加速'),
-                subtitle: const Text('公开资料镜像与评论 ECH'),
+                subtitle: const Text('公开资料镜像、搜索与评论加速'),
                 value: ref.watch(bangumiMirrorEnabledProvider),
                 onChanged: (enabled) async {
                   try {

@@ -31,6 +31,7 @@ import 'package:triomi/features/novel/data/lns/lns_gateway.dart';
 import 'package:triomi/features/novel/data/lns/lns_hub_connection.dart';
 import 'package:triomi/features/novel/data/lns/lns_source.dart';
 import 'package:triomi/features/novel/reader/novel_reader_page.dart';
+import 'package:triomi/features/player/player_page.dart';
 import 'package:triomi/features/reader/manga_reader_page.dart';
 import 'package:triomi/features/search/search_page.dart';
 
@@ -83,6 +84,17 @@ class _Site implements DetailProvider, ContentProvider {
     contentCalls++;
     throw StateError('opening a picker or menu must not resolve media');
   }
+}
+
+class _QualitySite extends _Site {
+  _QualitySite() : super(MediaType.anime);
+
+  @override
+  Future<ChapterContent> content(Chapter chapter) async => ChapterContent(
+    playSources: [
+      PlaySource(name: 'HLS', url: 'https://cdn.test/${chapter.remoteId}.m3u8'),
+    ],
+  );
 }
 
 class _VolumeSite extends _Site {
@@ -173,7 +185,14 @@ class _Sources extends SourceRegistryController {
 
 class _Queue extends DownloadController {
   final submissions =
-      <({MediaItem item, List<Chapter> chapters, Set<String>? ids})>[];
+      <
+        ({
+          MediaItem item,
+          List<Chapter> chapters,
+          Set<String>? ids,
+          int? preferredHeight,
+        })
+      >[];
   final paused = <int>[];
   final resumed = <int>[];
   Completer<void>? submissionGate;
@@ -194,8 +213,14 @@ class _Queue extends DownloadController {
     required MediaItem item,
     required List<Chapter> chapters,
     Set<String>? selectedChapterIds,
+    int? preferredHeight,
   }) async {
-    submissions.add((item: item, chapters: chapters, ids: selectedChapterIds));
+    submissions.add((
+      item: item,
+      chapters: chapters,
+      ids: selectedChapterIds,
+      preferredHeight: preferredHeight,
+    ));
     await submissionGate?.future;
     return selectedChapterIds?.length ?? chapters.length;
   }
@@ -209,11 +234,13 @@ class _DelayedCommitQueue extends DownloadController {
     required MediaItem item,
     required List<Chapter> chapters,
     Set<String>? selectedChapterIds,
+    int? preferredHeight,
   }) async {
     final added = await super.enqueue(
       item: item,
       chapters: chapters,
       selectedChapterIds: selectedChapterIds,
+      preferredHeight: preferredHeight,
     );
     final pending = gate;
     if (pending != null) {
@@ -328,6 +355,18 @@ class _MigrationDestination
       throw StateError('migration navigation must not resolve content');
 }
 
+class _LocalPlayback extends DownloadRepository {
+  _LocalPlayback(super.db);
+
+  @override
+  Future<String?> localVideoPath(
+    String sourceId,
+    String chapterRemoteId, {
+    String? workId,
+    String? chapterSourceId,
+  }) async => 'D:/fixture.mp4';
+}
+
 void main() {
   Future<
     ({
@@ -347,6 +386,8 @@ void main() {
     Chapter? resumeChapter,
     List<ContentSource> additionalSources = const [],
     TextScaler? textScaler,
+    Preferences? preferences,
+    SourceHttpClient? http,
   }) async {
     final db = openTestDatabase();
     if (resumeChapter != null) {
@@ -359,18 +400,52 @@ void main() {
       );
     }
     final sources = _Sources(source, additionalSources: additionalSources);
+    final anime = item.type == MediaType.anime;
+    if (anime) {
+      await tester.binding.setSurfaceSize(const Size(800, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const platform = MethodChannel('triomi/platform');
+      final channels = <MethodChannel>[];
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+        call,
+      ) async {
+        if (call.method == 'create') {
+          final channel = MethodChannel(
+            'triomi/native-video/${(call.arguments as Map)['id']}',
+          );
+          channels.add(channel);
+          messenger.setMockMethodCallHandler(channel, (_) async => null);
+        }
+        return null;
+      });
+      messenger.setMockMethodCallHandler(platform, (_) async => null);
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+        messenger.setMockMethodCallHandler(platform, null);
+        for (final channel in channels) {
+          messenger.setMockMethodCallHandler(channel, null);
+        }
+      });
+    }
     final queue = _Queue();
     final container = ProviderContainer(
       overrides: [
         databaseProvider.overrideWithValue(db),
-        preferencesProvider.overrideWithValue(memoryPreferences()),
+        preferencesProvider.overrideWithValue(
+          preferences ?? memoryPreferences(),
+        ),
         secureStoreProvider.overrideWithValue(MemorySecureStore()),
         sourceHttpClientProvider.overrideWithValue(
-          FakeHttpClient(
-            (_) async => const SourceResponse(statusCode: 200, body: '{}'),
-          ),
+          http ??
+              FakeHttpClient(
+                (_) async => const SourceResponse(statusCode: 200, body: '{}'),
+              ),
         ),
         sourcesProvider.overrideWith(() => sources),
+        if (anime)
+          downloadRepositoryProvider.overrideWithValue(_LocalPlayback(db)),
         if (!realQueue) downloadsProvider.overrideWith(() => queue),
         if (realQueue && realController != null)
           downloadsProvider.overrideWith(() => realController),
@@ -417,12 +492,24 @@ void main() {
 
     addTearDown(close);
     if (realQueue) await container.read(downloadsProvider.future);
+    final args = anime
+        ? PlayerArgs(
+            item: item,
+            chapters: await (source as DetailProvider).chapters(item),
+            initialIndex: 0,
+            catalogSource: (await container.read(sourcesProvider.future))
+                .enabledEntries
+                .first,
+          )
+        : null;
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
         child: router == null
             ? MaterialApp(
-                home: DetailPage(item: item),
+                home: args == null
+                    ? DetailPage(item: item)
+                    : PlayerPage(args: args),
                 builder: textScaler == null
                     ? null
                     : (context, child) => MediaQuery(
@@ -439,7 +526,7 @@ void main() {
   }
 
   Future<void> openDownloads(WidgetTester tester) async {
-    final button = find.byKey(const ValueKey('detail-chapter-download'));
+    final button = find.byTooltip('缓存当前列表');
     await tester.ensureVisible(button);
     await tester.tap(button);
     await tester.pumpAndSettle();
@@ -452,12 +539,18 @@ void main() {
     );
     await tester.tap(find.byKey(const ValueKey('download-chapter:1')));
     await tester.pumpAndSettle();
-    await tester.tap(
-      find.descendant(
-        of: find.byType(ChapterDownloadPicker),
-        matching: find.byType(FilledButton),
-      ),
-    );
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> chooseBoth(WidgetTester tester) async {
+    for (final index in [0, 1]) {
+      final tile = find.byKey(ValueKey('download-chapter:$index'));
+      await tester.ensureVisible(tile);
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+    }
+    await tester.pump(const Duration(milliseconds: 250));
     await tester.pumpAndSettle();
   }
 
@@ -467,6 +560,17 @@ void main() {
     await tester.tap(button);
     await tester.pumpAndSettle();
     expect(find.byType(ChapterDownloadPicker), findsNothing);
+  }
+
+  final qualityControl = find.byType(DropdownButtonFormField<int>);
+  int? chosenQuality(WidgetTester tester) =>
+      tester.widget<DropdownButtonFormField<int>>(qualityControl).initialValue;
+
+  Future<void> chooseQuality(WidgetTester tester, String label) async {
+    await tester.tap(qualityControl);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(label).last);
+    await tester.pumpAndSettle();
   }
 
   Future<void> revealCatalog(WidgetTester tester, Finder target) async {
@@ -1068,13 +1172,15 @@ void main() {
     },
   );
 
+  final android = TargetPlatformVariant({TargetPlatform.android});
   for (final type in [MediaType.anime]) {
     testWidgets(
-      '$type detail queues only chosen chapters; either cancellation queues zero',
+      '$type player queues only chosen episodes; cancellation queues zero',
       (tester) async {
         final source = _Site(type);
         final harness = await pumpDetail(tester, source, source.item);
         await openDownloads(tester);
+        expect(source.contentCalls, 0);
         await tester.tap(find.text('取消'));
         await tester.pumpAndSettle();
         expect(harness.queue.submissions, isEmpty);
@@ -1093,6 +1199,7 @@ void main() {
         expect(harness.queue.submissions, isEmpty);
         await openDownloads(tester);
         await chooseSecond(tester);
+        expect(qualityControl, findsNothing);
         await tester.tap(find.byKey(const ValueKey('detail-download-start')));
         await tester.pumpAndSettle();
         final submission = harness.queue.submissions.single;
@@ -1100,14 +1207,16 @@ void main() {
         expect(submission.item.sourceId, source.item.sourceId);
         expect(submission.item.remoteId, source.item.remoteId);
         expect(submission.ids, {'two'});
+        expect(submission.preferredHeight, isNull);
         expect(submission.chapters.map((chapter) => chapter.remoteId), [
           'one',
           'two',
           'locked',
         ]);
-        expect(source.contentCalls, 0);
+        expect(source.contentCalls, 2);
         await harness.close();
       },
+      variant: android,
     );
 
     testWidgets('$type source disabled after selection rejects submission', (
@@ -1123,9 +1232,9 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('detail-download-start')));
       await tester.pumpAndSettle();
       expect(harness.queue.submissions, isEmpty);
-      expect(source.contentCalls, 0);
+      expect(source.contentCalls, 1);
       await harness.close();
-    });
+    }, variant: android);
 
     testWidgets(
       '$type same-id source replacement after selection rejects stale catalog',
@@ -1140,11 +1249,129 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('detail-download-start')));
         await tester.pumpAndSettle();
         expect(harness.queue.submissions, isEmpty);
-        expect(source.contentCalls, 0);
+        expect(source.contentCalls, 1);
         await harness.close();
       },
+      variant: android,
     );
   }
+
+  testWidgets(
+    'anime batch download picks one quality and remembers it only after confirm',
+    (tester) async {
+      final preferences = memoryPreferences();
+      final source = _QualitySite();
+      final http = FakeHttpClient(
+        (request) async => SourceResponse(
+          statusCode: 200,
+          body:
+              '#EXTM3U\n'
+              '#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080\n1080.m3u8\n'
+              '#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\n720.m3u8\n'
+              '${request.url.endsWith('/two.m3u8') ? '' : '#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=854x480\n480.m3u8\n'}',
+        ),
+      );
+      final first = await pumpDetail(
+        tester,
+        source,
+        source.item,
+        preferences: preferences,
+        http: http,
+      );
+      // Default 1080p; cancelling keeps neither the choice nor a preference.
+      await openDownloads(tester);
+      await chooseSecond(tester);
+      expect(chosenQuality(tester), 1080);
+      await chooseQuality(tester, '720p');
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(first.queue.submissions, isEmpty);
+
+      await openDownloads(tester);
+      await chooseBoth(tester);
+      expect(chosenQuality(tester), 1080);
+      await tester.tap(qualityControl);
+      await tester.pumpAndSettle();
+      expect(find.text('480p').hitTestable(), findsNothing);
+      await tester.tap(find.text('720p').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('detail-download-start')));
+      await tester.pumpAndSettle();
+      expect(first.queue.submissions.single.ids, {'one', 'two'});
+      expect(first.queue.submissions.single.preferredHeight, 720);
+      await first.close();
+
+      // Another work starts from the confirmed quality.
+      const secondItem = MediaItem(
+        sourceId: 'site',
+        remoteId: 'second',
+        type: MediaType.anime,
+        title: 'Second',
+      );
+      final second = await pumpDetail(
+        tester,
+        source,
+        secondItem,
+        preferences: preferences,
+        http: http,
+      );
+      await openDownloads(tester);
+      await chooseBoth(tester);
+      expect(chosenQuality(tester), 720);
+      await chooseQuality(tester, '自动（来源默认）');
+      await tester.tap(find.byKey(const ValueKey('detail-download-start')));
+      await tester.pumpAndSettle();
+      expect(second.queue.submissions.single.preferredHeight, isNull);
+      expect(second.queue.submissions.single.ids, {'one', 'two'});
+      await second.close();
+
+      // Auto stays remembered for the next work.
+      const thirdItem = MediaItem(
+        sourceId: 'site',
+        remoteId: 'third',
+        type: MediaType.anime,
+        title: 'Third',
+      );
+      final third = await pumpDetail(
+        tester,
+        source,
+        thirdItem,
+        preferences: preferences,
+        http: http,
+      );
+      await openDownloads(tester);
+      await chooseSecond(tester);
+      expect(chosenQuality(tester), 0);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(third.queue.submissions, isEmpty);
+      await third.close();
+    },
+    variant: android,
+  );
+
+  testWidgets(
+    'single rendition uses source default from the same episode picker',
+    (tester) async {
+      final source = _QualitySite();
+      final http = FakeHttpClient(
+        (request) async => const SourceResponse(
+          statusCode: 200,
+          body: '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080\n1080.m3u8\n',
+        ),
+      );
+      final harness = await pumpDetail(tester, source, source.item, http: http);
+      await openDownloads(tester);
+      await chooseSecond(tester);
+      expect(qualityControl, findsNothing);
+      await tester.tap(find.byKey(const ValueKey('detail-download-start')));
+      await tester.pumpAndSettle();
+      expect(find.byType(ChapterDownloadPicker), findsNothing);
+      expect(harness.queue.submissions.single.preferredHeight, isNull);
+      await harness.close();
+    },
+    variant: android,
+  );
 
   testWidgets(
     'novel chapter cache never enters official whole-book permission flow',

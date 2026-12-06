@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -26,6 +27,7 @@ import 'package:triomi/features/detail/anime_info_sheet.dart';
 import 'package:triomi/features/detail/anime_review_dialog.dart';
 import 'package:triomi/features/detail/detail_page.dart';
 import 'package:triomi/features/library/data/anime_identity_repository.dart';
+import 'package:triomi/features/library/data/library_repository.dart';
 import 'package:triomi/features/player/player_page.dart';
 import 'package:triomi/features/search/search_page.dart';
 import 'package:triomi/features/tracking/data/bangumi_client.dart';
@@ -70,30 +72,44 @@ class _Site implements SearchProvider, DetailProvider, ContentProvider {
   @override
   Future<MediaItem> detail(MediaItem item) async => item;
   @override
-  Future<List<Chapter>> chapters(MediaItem item) async => const [
-    Chapter(
-      sourceId: 'playable-site',
-      remoteId: 'one',
-      title: '第一集',
-      volumeTitle: '主线路',
-    ),
-    Chapter(
-      sourceId: 'playable-site',
-      remoteId: 'two',
-      title: '第二集',
-      volumeTitle: '主线路',
-    ),
-    Chapter(
-      sourceId: 'playable-site',
-      remoteId: 'other',
-      title: '备用第一集',
-      volumeTitle: '备用线路',
-    ),
-  ];
+  Future<List<Chapter>> chapters(MediaItem item) async {
+    directoryRequests++;
+    final pending = directoryGate;
+    if (pending != null) {
+      directoryOwner = SourceRequestCancellation.current;
+      await pending.future;
+    }
+    return const [
+      Chapter(
+        sourceId: 'playable-site',
+        remoteId: 'one',
+        title: '第一集',
+        volumeTitle: '主线路',
+      ),
+      Chapter(
+        sourceId: 'playable-site',
+        remoteId: 'two',
+        title: '第二集',
+        volumeTitle: '主线路',
+      ),
+      Chapter(
+        sourceId: 'playable-site',
+        remoteId: 'other',
+        title: '备用第一集',
+        volumeTitle: '备用线路',
+      ),
+    ];
+  }
+
+  int directoryRequests = 0;
+  Completer<void>? directoryGate;
+  SourceRequestCancellation? directoryOwner;
+  Chapter? requestedChapter;
   int contentRequests = 0;
   @override
   Future<ChapterContent> content(Chapter chapter) {
     contentRequests++;
+    requestedChapter = chapter;
     throw StateError('must only resolve after selecting a player episode');
   }
 }
@@ -101,20 +117,62 @@ class _Site implements SearchProvider, DetailProvider, ContentProvider {
 class _Sources extends SourceRegistryController {
   _Sources(this.site);
   final _Site site;
+  bool removed = false;
+
+  void removeSite() {
+    removed = true;
+    state = AsyncData(const SourceRegistrySnapshot(entries: [], failures: []));
+  }
+
   @override
   Future<SourceRegistrySnapshot> build() async => SourceRegistrySnapshot(
     entries: [
-      SourceEntry(descriptor: site.descriptor, source: site, enabled: true),
+      if (!removed)
+        SourceEntry(descriptor: site.descriptor, source: site, enabled: true),
     ],
     failures: const [],
   );
 }
 
 void main() {
-  testWidgets('详情选择真实站点结果后先选集再进入播放器，保留公开资料身份', (tester) async {
+  testWidgets('选站直接进入播放器并恢复本站剧集，返回原资料', (tester) async {
     final db = openTestDatabase();
     final site = _Site();
-    PlayerArgs? opened;
+    final sources = _Sources(site);
+    final identity = AnimeIdentityRepository(db);
+    final library = LibraryRepository(db);
+    final cached = await site.chapters(site.item);
+    await identity.confirm(subject, site.item);
+    await library.saveChapters(
+      itemSourceId: site.item.sourceId,
+      itemRemoteId: site.item.remoteId,
+      chapters: cached,
+    );
+    await identity.recordSelection(site.item, cached.first);
+    await library.recordHistory(
+      sourceId: site.item.sourceId,
+      remoteId: site.item.remoteId,
+      chapter: cached[1],
+      position: 45,
+    );
+    site.directoryRequests = 0;
+    site.directoryGate = Completer<void>();
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const platform = MethodChannel('triomi/platform');
+    messenger.setMockMethodCallHandler(platform, (_) async => null);
+    final nativeChannels = <MethodChannel>[];
+    messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+      call,
+    ) async {
+      if (call.method == 'create') {
+        final id = (call.arguments as Map)['id'];
+        final channel = MethodChannel('triomi/native-video/$id');
+        nativeChannels.add(channel);
+        messenger.setMockMethodCallHandler(channel, (_) async => null);
+      }
+      return null;
+    });
     final http = FakeHttpClient(
       (request) async => SourceResponse(
         statusCode: 200,
@@ -134,10 +192,7 @@ void main() {
         ),
         GoRoute(
           path: AppRoutes.player,
-          builder: (_, state) {
-            opened = state.extra! as PlayerArgs;
-            return const Scaffold(body: Text('消费选定剧集'));
-          },
+          builder: (_, state) => PlayerPage(args: state.extra! as PlayerArgs),
         ),
       ],
     );
@@ -147,11 +202,19 @@ void main() {
         preferencesProvider.overrideWithValue(memoryPreferences()),
         secureStoreProvider.overrideWithValue(MemorySecureStore()),
         sourceHttpClientProvider.overrideWithValue(http),
-        sourcesProvider.overrideWith(() => _Sources(site)),
+        sourcesProvider.overrideWith(() => sources),
       ],
     );
     addTearDown(() async {
+      if (site.directoryGate case final gate? when !gate.isCompleted) {
+        gate.complete();
+      }
       await tester.pumpWidget(const SizedBox());
+      messenger.setMockMethodCallHandler(platform, null);
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+      for (final channel in nativeChannels) {
+        messenger.setMockMethodCallHandler(channel, null);
+      }
       router.dispose();
       container.dispose();
       await db.close();
@@ -163,22 +226,76 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('开始 / 继续观看'));
+    expect(site.directoryRequests, 0);
+    expect(find.text('第二集'), findsNothing);
+    expect(find.byTooltip('缓存当前列表'), findsNothing);
+    await tester.tap(find.text('开始观看'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('本站作品'));
+    await tester.tap(find.text('本站作品').last);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(PlayerPage), findsOneWidget);
+    expect(find.text('正在准备播放…'), findsNothing);
+    expect(find.byType(BackButton), findsOneWidget);
+    expect(site.directoryRequests, 1);
+    expect(site.contentRequests, 0);
+
+    site.directoryGate!.completeError(StateError('目录请求失败'));
     await tester.pumpAndSettle();
-    expect(opened, isNull);
-    await tester.tap(find.text('第二集').last);
+    expect(find.text('暂时无法获取剧集'), findsOneWidget);
+    expect(find.text('目录请求失败'), findsOneWidget);
+    expect(find.text('更换来源'), findsOneWidget);
+
+    site.directoryGate = Completer<void>();
+    await tester.tap(find.text('重新加载'));
+    await tester.pump();
+    expect(site.directoryRequests, 2);
+    final cancelled = site.directoryOwner!;
+    await tester.tap(find.byType(BackButton));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(cancelled.cancelled, isTrue);
+    site.directoryGate!.complete();
     await tester.pumpAndSettle();
-    expect(opened!.item.sourceId, 'playable-site');
-    expect(opened!.item.remoteId, 'site-work');
-    expect(opened!.chapters[opened!.initialIndex].remoteId, 'two');
+    expect(site.contentRequests, 0);
+
+    site.directoryGate = null;
+    await tester.tap(find.text('开始观看'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('本站作品').last);
+    for (var i = 0; i < 40 && site.requestedChapter == null; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+      );
+    }
+    await tester.pumpAndSettle();
+    expect(site.directoryRequests, 3);
+    expect(site.requestedChapter?.remoteId, 'two');
     expect(
       (await AnimeIdentityRepository(db).subjectFor(site.item))!.remoteId,
       '42',
     );
-    expect(find.text('消费选定剧集'), findsOneWidget);
-  });
+    expect(find.text('本站作品 · 第二集'), findsOneWidget);
+    router.pop();
+    await tester.pumpAndSettle();
+    sources.removeSite();
+    await tester.pumpAndSettle();
+    expect(find.text('开始观看'), findsOneWidget);
+    expect(find.text('目录更新失败'), findsNothing);
+    expect(find.text('第二集'), findsNothing);
+    expect(
+      (await library.loadChapters(
+        site.item.sourceId,
+        site.item.remoteId,
+      )).first.remoteId,
+      'one',
+    );
+    expect(
+      (await identity.lastSelection(subject))!.item.sourceId,
+      site.item.sourceId,
+    );
+  }, variant: const TargetPlatformVariant({TargetPlatform.android}));
 
   testWidgets('吐槽失败可独立重试，角色详情与关联导航不触发播放', (tester) async {
     final db = openTestDatabase();
@@ -865,7 +982,7 @@ void main() {
         greaterThanOrEqualTo(header.geometry!.layoutExtent),
       );
       final viewport = tester.getRect(find.byType(CustomScrollView).first);
-      final heroButton = find.widgetWithText(FilledButton, '开始 / 继续观看');
+      final heroButton = find.widgetWithText(FilledButton, '开始观看');
       expect(heroButton.hitTestable(), findsOneWidget);
       expect(tester.getRect(heroButton).overlaps(viewport), isTrue);
       expect(
@@ -882,11 +999,17 @@ void main() {
       expect(http.requests.every((request) => request.method == 'GET'), isTrue);
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
-      expect(find.text('播放来源'), findsNothing);
+      final source = find.widgetWithText(FilledButton, '开始观看');
+      expect(source, findsNothing);
       expect(site.contentRequests, 0);
       await tester.tap(find.byKey(const ValueKey('anime-detail-tab:info')));
       await tester.pumpAndSettle();
+      await tester.ensureVisible(source);
+      await tester.pumpAndSettle();
+      await tester.tap(source.hitTestable());
+      await tester.pumpAndSettle();
       expect(find.text('播放来源'), findsOneWidget);
+      expect(site.contentRequests, 0);
     },
   );
 

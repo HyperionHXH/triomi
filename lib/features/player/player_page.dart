@@ -7,21 +7,29 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../../core/db/app_database.dart' show DownloadRow;
 import '../../core/models/chapter.dart';
 import '../../core/models/media_item.dart';
 import '../../core/models/media_type.dart';
+import '../../core/models/source_descriptor.dart';
 import '../../core/models/source_exception.dart';
 import '../../core/models/video_resolve_cancellation.dart';
 import '../../core/platform/platform_channel.dart';
+import '../../core/router/app_router.dart';
+import '../../core/source/hls_manifest_client.dart';
+import '../../core/source/hls_playlist.dart';
+import '../../core/source/http_client.dart';
 import '../../core/source/source_api.dart';
 import '../../core/source/source_providers.dart';
 import '../../core/source/source_registry.dart';
 import '../../core/storage/preferences.dart';
 import '../../core/storage/storage_paths.dart';
 import '../detail/anime_source_sheet.dart';
+import '../detail/chapter_download_picker.dart';
 import '../downloads/data/download_providers.dart';
 import '../library/data/anime_identity_repository.dart';
 import '../library/data/library_providers.dart';
@@ -29,6 +37,7 @@ import '../library/data/library_repository.dart';
 import '../tracking/data/tracking_providers.dart';
 import 'danmaku_settings_page.dart';
 import 'danmaku_sources_panel.dart';
+import 'data/anime_playback_catalog.dart';
 import 'data/danmaku_density.dart';
 import 'data/danmaku_overlay.dart';
 import 'data/danmaku_session.dart';
@@ -47,19 +56,31 @@ import 'player_interaction_surface.dart';
 import 'player_menu.dart';
 import 'windows_video_resolver.dart';
 
-/// 播放器入参：作品 + 目录 + 从第几集开始。
+/// Playback input: an existing catalog, or a site work whose catalog is pending.
 class PlayerArgs {
   const PlayerArgs({
     required this.item,
     required this.chapters,
     required this.initialIndex,
+    this.catalogSource,
     this.offlineOnly = false,
-  });
+  }) : _needsCatalog = false,
+       _subject = null;
+
+  const PlayerArgs.site({required this.item, this._subject})
+    : chapters = const [],
+      initialIndex = -1,
+      catalogSource = null,
+      offlineOnly = false,
+      _needsCatalog = true;
 
   final MediaItem item;
   final List<Chapter> chapters;
   final int initialIndex;
+  final SourceEntry? catalogSource;
   final bool offlineOnly;
+  final bool _needsCatalog;
+  final MediaItem? _subject;
 }
 
 /// 番剧播放器：Android/iOS 原生内核、桌面 media_kit + 共用控件与弹幕层。
@@ -92,7 +113,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   /// 同上：dispose 里不能用 ref，进度上报器也提前握住。
   ProgressReporter? _trackingReporter;
   AnimeIdentityRepository? _animeIdentity;
-  bool _resetCrossSitePosition = false;
   bool _progressSaveFailureShown = false;
 
   late final Preferences _preferences;
@@ -137,10 +157,21 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   VideoResolveCancellation? _desktopResolve;
   bool _loading = true;
   String? _error;
+  bool _sourceUnavailable = false;
+  late PlayerArgs _args = widget.args;
+  late SourceEntry? _catalogSource = _args.catalogSource;
+  SourceRequestCancellation? _catalogOwner;
+  bool _episodeDownloadOpen = false;
+  bool _sourcePickerOpen = false;
   bool _awaitingPlaybackStart = true;
 
   List<PlaySource> _lines = const <PlaySource>[];
   int _lineIndex = 0;
+  SourceRequestCancellation? _qualityProbe;
+  PlaySource? _qualityMaster;
+  Map<int, HlsVariant> _qualities = const {};
+  DownloadRow? _localVideoRow;
+  int _qualityHeight = 0;
 
   bool _chromeVisible = true;
   bool _danmakuOn = true;
@@ -193,7 +224,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         if (_panelSection == 1) _commentsVisited = true;
       });
     });
-    _chapterIndex = widget.args.initialIndex;
+    _chapterIndex = _args.initialIndex;
 
     // dispose() 里不能用 ref（Riverpod 3 会在卸载时封禁），
     // 退出播放器时还要写最后一次进度，所以提前把仓储握在手里。
@@ -234,6 +265,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       _,
       next,
     ) {
+      if (_args._needsCatalog &&
+          widget.args._subject?.sourceId == 'bangumi-anime') {
+        _danmakuSubject = widget.args._subject;
+        return;
+      }
       _danmakuSubject = next.asData?.value;
       _danmakuAssociationError = next.hasError
           ? 'Bangumi 条目关联读取失败，请重新查找关联'
@@ -333,7 +369,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     if (_useNativeVideo) unawaited(_readBrightness());
 
     _readyForSetState = true;
-    unawaited(_load());
+    unawaited(_startPlayback());
   }
 
   @override
@@ -370,18 +406,21 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     return KeyEventResult.handled;
   }
 
-  MediaItem get _item => widget.args.item;
-  List<Chapter> get _chapters => widget.args.chapters;
+  MediaItem get _item => _args.item;
+  List<Chapter> get _chapters => _args.chapters;
   Chapter get _chapter => _chapters[_chapterIndex];
   bool get _validSelection =>
       _item.type == MediaType.anime &&
       _chapterIndex >= 0 &&
       _chapterIndex < _chapters.length &&
       !_chapters[_chapterIndex].locked &&
-      (widget.args.offlineOnly || _chapters[_chapterIndex].sourceId == _item.sourceId);
+      (_args.offlineOnly || _chapters[_chapterIndex].sourceId == _item.sourceId);
 
   void _onPosition(Duration position) {
     if (_awaitingPlaybackStart || _scrubbing) return;
+    if (!_useNativeVideo && _localVideoRow != null) {
+      _recordLocalHeight(_player.state.videoParams.h);
+    }
     _position = position;
     if (_chapterCompleted &&
         _playing &&
@@ -395,6 +434,26 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       rate: _holdingSpeed ? _settings.holdSpeed : _speed,
     );
     if (mounted) setState(() {});
+  }
+
+  void _recordLocalHeight(int? height) {
+    final row = _localVideoRow;
+    if (row == null || height == null || height <= 0 || height > 16384) return;
+    _localVideoRow = null;
+    unawaited(
+      ref
+          .read(downloadRepositoryProvider)
+          .recordLocalVideoHeight(row.id, height)
+          .catchError((Object error, StackTrace stack) {
+            FlutterError.reportError(
+              FlutterErrorDetails(
+                exception: error,
+                stack: stack,
+                library: 'offline video metadata',
+              ),
+            );
+          }),
+    );
   }
 
   void _onMediaVolume(MediaVolumeState state) {
@@ -411,6 +470,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     _duration = state.duration;
     _bufferedPosition = state.bufferedPosition;
     _playing = state.playing;
+    _recordLocalHeight(state.videoHeight);
     _syncDanmakuDensity();
     // Notification/Bluetooth replay seeks the native player without using the
     // in-app seek controls. Resume normal progress once replay actually starts.
@@ -448,6 +508,46 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
 
   // ---------------------------------------------------------------- 加载
 
+  Future<void> _startPlayback() async {
+    if (!_args._needsCatalog) return _load();
+    if (_catalogOwner != null) return;
+    final owner = _catalogOwner = SourceRequestCancellation();
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final args = await loadAnimePlayback(
+        ref,
+        _item,
+        owner: owner,
+        subject: widget.args._subject,
+      );
+      if (!mounted || !identical(_catalogOwner, owner) || owner.cancelled) {
+        return;
+      }
+      setState(() {
+        _args = args;
+        _catalogSource = args.catalogSource;
+        _chapterIndex = args.initialIndex;
+      });
+    } catch (error) {
+      if (mounted && identical(_catalogOwner, owner)) {
+        setState(() {
+          _loading = false;
+          _error = error is SourceException
+              ? error.userMessage
+              : SourceException.sanitizeMessage('$error')
+                    .replaceFirst('Bad state: ', '');
+        });
+      }
+      return;
+    } finally {
+      _catalogOwner = null;
+    }
+    await _load();
+  }
+
   Future<void> _load() async {
     _clearTransientInput();
     _windowsSystemMedia?.replace();
@@ -483,12 +583,15 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     final previousOffline = _offlineHls;
     _offlineHls = null;
     _desktopResolve?.cancel('已切换剧集或重新加载');
+    _clearQualities();
+    _localVideoRow = null;
     _desktopErrors?.reset();
     final chapter = _chapter;
     _awaitingPlaybackStart = true;
     setState(() {
       _loading = true;
       _error = null;
+      _sourceUnavailable = false;
       _lines = const <PlaySource>[];
       _lineIndex = 0;
     });
@@ -508,15 +611,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         chapter.remoteId,
       );
       if (!mounted || seq != _loadSeq) return;
-      final resetCrossSite =
-          await _animeIdentity?.shouldResetPosition(_item) ?? false;
-      _resetCrossSitePosition = _resetCrossSitePosition || resetCrossSite;
-      if (!mounted || seq != _loadSeq) return;
       final startPosition =
-          !_resetCrossSitePosition &&
-              savedSeconds != null &&
-              savedSeconds.isFinite &&
-              savedSeconds > 0
+          savedSeconds != null && savedSeconds.isFinite && savedSeconds > 0
           ? Duration(milliseconds: (savedSeconds * 1000).round())
           : Duration.zero;
       // 离线优先：已下载到本地就直接播文件，不依赖来源与网络。
@@ -528,6 +624,21 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           );
       if (!mounted || seq != _loadSeq) return;
       if (localPath != null) {
+        final row = await ref
+            .read(downloadRepositoryProvider)
+            .findRow(
+              sourceId: _item.sourceId,
+              remoteId: _item.remoteId,
+              chapterRemoteId: chapter.remoteId,
+            );
+        if (!mounted || seq != _loadSeq) return;
+        if (row != null &&
+            row.status == 'done' &&
+            row.chapterSourceId == chapter.sourceId &&
+            row.videoHeight == null &&
+            row.path == localPath) {
+          _localVideoRow = row;
+        }
         _lines = const <PlaySource>[];
         var url = Uri.file(storagePathIdentity(localPath)).toString();
         if (_isIOS && localPath.toLowerCase().endsWith('.m3u8')) {
@@ -541,6 +652,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         }
         await _openLine(url, startPosition: startPosition);
         if (mounted && seq == _loadSeq) {
+          if (!_useNativeVideo) {
+            _recordLocalHeight(_player.state.videoParams.h);
+          }
           setState(() {
             _loading = false;
             _chromeVisible = true;
@@ -549,21 +663,28 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         }
         return;
       }
-
-      if (widget.args.offlineOnly) {
+      if (_args.offlineOnly) {
         throw StateError('已下载的视频文件缺失或不可读，请重新下载');
       }
 
       final snapshot = await ref.read(sourcesProvider.future);
-      final entry = snapshot.entries
-          .where((candidate) => candidate.descriptor.id == _item.sourceId)
+      final entry = snapshot.enabledEntries
+          .where(
+            (candidate) =>
+                candidate.descriptor.id == _item.sourceId &&
+                candidate.descriptor.type == MediaType.anime &&
+                candidate.supports(SourceCapability.content),
+          )
           .firstOrNull;
       if (!mounted || seq != _loadSeq) return;
-      if (entry == null || !entry.enabled) {
+      final catalog = _catalogSource;
+      if (entry == null ||
+          (catalog != null && !matchesPlaybackSource(entry, catalog))) {
+        _sourceUnavailable = true;
         throw SourceException(
           sourceId: _item.sourceId,
           type: SourceErrorType.permission,
-          message: '播放来源已停用或移除，请更换来源',
+          message: '播放来源已停用、移除或更新，请更换来源',
         );
       }
       final provider = entry.source;
@@ -575,6 +696,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         );
       }
 
+      _catalogSource ??= entry;
       final content = await provider.content(chapter);
       if (!mounted || seq != _loadSeq) return;
       if (content.playSources.isEmpty) {
@@ -805,8 +927,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     String url, {
     PlaySource? line,
     Duration startPosition = Duration.zero,
+    bool play = true,
+    bool qualitySwitch = false,
   }) async {
     _clearTransientInput();
+    if (!qualitySwitch) _clearQualities();
     _windowsSystemMedia?.replace();
     _windowsMediaStopped = false;
     _prepareTimer?.cancel();
@@ -893,6 +1018,22 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             mediaUri.host.isEmpty)) {
       throw StateError('播放来源没有返回有效的视频地址，请更换来源或剧集');
     }
+    final hls = isHlsUri(mediaUri) || isHlsMime(mimeType);
+    if (hls) mimeType = 'application/vnd.apple.mpegurl';
+    if (!qualitySwitch &&
+        line != null &&
+        (mediaUri.scheme == 'http' || mediaUri.scheme == 'https') &&
+        mediaUri.userInfo.isEmpty &&
+        hls) {
+      final master = PlaySource(
+        name: line.name,
+        url: url,
+        headers: headers,
+        mimeType: 'application/vnd.apple.mpegurl',
+        omitCookies: omitCookies,
+      );
+      unawaited(_probeQualities(master, mediaUri, seq));
+    }
     _position = startPosition;
     _chapterCompleted = false;
     _resumeStart = startPosition;
@@ -915,6 +1056,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         mimeType: mimeType,
         omitCookies: omitCookies,
         startPosition: startPosition,
+        play: play,
         title: '${_item.title} · ${_chapter.title}',
       );
     } else {
@@ -924,11 +1066,56 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       await _desktopErrors!.open(
         Media(url, httpHeaders: headers, start: startPosition),
         mimeType: mimeType,
+        play: play,
       );
       if (!mounted || seq != _resolveSeq) return;
       _awaitingPlaybackStart = false;
     }
     await _applyControls();
+  }
+
+  void _clearQualities() {
+    _qualityProbe?.cancel();
+    _qualityProbe = null;
+    _qualityMaster = null;
+    _qualities = const {};
+    _qualityHeight = 0;
+  }
+
+  Future<void> _probeQualities(PlaySource master, Uri uri, int seq) async {
+    final owner = _qualityProbe = SourceRequestCancellation();
+    try {
+      final playlist =
+          await fetchHlsManifest(
+            http: ref.read(sourceHttpClientProvider),
+            sourceId: _item.sourceId,
+            uri: uri,
+            cancellation: owner,
+            headersFor: (target) async =>
+                mediaHeadersForOrigin(master.headers, uri, target),
+          ).timeout(
+            const Duration(seconds: 5),
+            onTimeout: () {
+              owner.cancel();
+              throw TimeoutException('读取画质超时');
+            },
+          );
+      if (!mounted || seq != _resolveSeq || owner.cancelled) return;
+      final variants = playlist.independentVideoVariants;
+      if (variants.length < 2) return;
+      setState(() {
+        _qualityMaster = master;
+        _qualities = variants;
+      });
+    } on SourceException {
+      // Stream playback remains independent of optional manifest discovery.
+    } on FormatException {
+      // The decoder may accept playlists that are outside our offline parser.
+    } on TimeoutException {
+      // Never block playback while discovering optional quality choices.
+    } finally {
+      if (identical(_qualityProbe, owner)) _qualityProbe = null;
+    }
   }
 
   void _configureDanmaku({bool force = false}) {
@@ -959,7 +1146,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
 
   Duration get _effectiveDuration =>
       _duration == Duration.zero &&
-          !_useNativeAndroidVideo &&
+          !_useNativeVideo &&
           _videoController != null
       ? _player.state.duration
       : _duration;
@@ -1084,7 +1271,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         );
         return subject;
       });
-      _resetCrossSitePosition = false;
       _progressSaveFailureShown = false;
       // 进度上报（追踪服务）：尽力而为，失败不影响播放。
       unawaited(
@@ -1182,7 +1368,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
 
   @override
   Widget build(BuildContext context) {
-    if (!_validSelection) {
+    if (!_validSelection && !_args._needsCatalog) {
       return Scaffold(
         appBar: AppBar(title: const Text('选择剧集')),
         body: Center(
@@ -1193,10 +1379,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
               children: [
                 const Text('尚未选择有效的本站剧集'),
                 TextButton.icon(
-                  onPressed: () =>
-                      showAnimeSources(context, _item, replacePlayer: true),
+                  onPressed: _changeSource,
                   icon: const Icon(Icons.travel_explore),
-                  label: const Text('选择播放来源与剧集'),
+                  label: const Text('选择播放来源'),
                 ),
               ],
             ),
@@ -1259,8 +1444,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             backgroundAudio: _settings.backgroundAudio,
             loading: _loading || _awaitingPlaybackStart,
             error: _error,
-            onRetry: _load,
+            onRetry: _startPlayback,
             onEpisodes: _showEpisodes,
+            onChangeSource: _sourceUnavailable || _args._needsCatalog
+                ? _changeSource
+                : null,
+            errorTitle: _args._needsCatalog ? '暂时无法获取剧集' : '这一集暂时无法播放',
           ),
           if (danmakuFeatureEnabled &&
               !_loading &&
@@ -1285,19 +1474,24 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                 ),
-                TextButton.icon(
-                  onPressed: _changeSource,
-                  icon: const Icon(Icons.travel_explore),
-                  label: const Text('更换来源'),
-                ),
+                if (!_args.offlineOnly)
+                  IconButton(
+                    tooltip: '更换来源',
+                    onPressed: _changeSource,
+                    icon: const Icon(Icons.travel_explore),
+                  ),
               ],
             ),
-            Text('正在选择：${_chapter.title}'),
-            EpisodeSelector(
-              chapters: _chapters,
-              currentIndex: _chapterIndex,
-              onSelected: _selectEpisode,
-            ),
+            if (_validSelection && !_sourceUnavailable) ...[
+              EpisodeSelector(
+                chapters: _chapters,
+                currentIndex: _chapterIndex,
+                onSelected: _selectEpisode,
+                onDownload: !_args.offlineOnly && _catalogSource != null
+                    ? _downloadEpisodes
+                    : null,
+              ),
+            ],
           ],
         ),
       ),
@@ -1308,7 +1502,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         return PopScope(
           canPop: !_fullscreen && !_episodesOpen && !_menuOpen,
           onPopInvokedWithResult: (didPop, _) async {
-            if (didPop) return;
+            if (didPop) {
+              final owner = _catalogOwner;
+              _catalogOwner = null;
+              owner?.cancel('播放器已关闭');
+              return;
+            }
             if (_menuOpen) {
               _menuController.close();
               return;
@@ -1411,7 +1610,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             index: _panelSection,
             children: [
               episodes,
-              if (_commentsVisited)
+              if (_commentsVisited && _validSelection)
                 EpisodeCommentsPanel(item: _item, chapter: _chapter)
               else
                 const SizedBox.shrink(),
@@ -1424,11 +1623,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
 
   Future<void> _selectEpisode(int index) async {
     _scaffoldKey.currentState?.closeEndDrawer();
-    if (index == _chapterIndex ||
+    if (_sourceUnavailable ||
+        index == _chapterIndex ||
         index < 0 ||
         index >= _chapters.length ||
         _chapters[index].locked ||
-        _chapters[index].sourceId != _item.sourceId) {
+        (!_args.offlineOnly && _chapters[index].sourceId != _item.sourceId)) {
       return;
     }
     final generation = _loadSeq;
@@ -1440,17 +1640,85 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   }
 
   Future<void> _changeSource() async {
-    _danmakuSession.restart(fetch: false);
-    await _persistProgress();
-    if (_useNativeVideo) {
-      await _activeNativeController.pause();
-    } else {
-      await _player.pause();
+    if (_sourcePickerOpen) return;
+    _sourcePickerOpen = true;
+    try {
+      await _persistProgress();
+      if (!mounted) return;
+      final selected = await showAnimeSources(
+        context,
+        _danmakuSubject ?? widget.args._subject ?? _item,
+      );
+      if (!mounted || selected == null) return;
+      await _persistProgress();
+      if (!mounted) return;
+      if (_useNativeVideo) {
+        await _activeNativeController.pause();
+      } else {
+        await _player.pause();
+      }
+      if (!mounted) return;
+      _scaffoldKey.currentState?.closeEndDrawer();
+      if (_fullscreen) await _setFullscreen(false);
+      if (!mounted) return;
+      _danmakuSession.restart(fetch: false);
+      context.pushReplacement(AppRoutes.player, extra: selected);
+    } finally {
+      _sourcePickerOpen = false;
     }
-    if (_fullscreen) await _setFullscreen(false);
-    if (!mounted) return;
-    setState(() => _playing = false);
-    await showAnimeSources(context, _item, replacePlayer: true);
+  }
+
+  Future<void> _downloadEpisodes(String road) async {
+    final catalog = _catalogSource;
+    if (_episodeDownloadOpen || _sourceUnavailable || catalog == null) return;
+    _episodeDownloadOpen = true;
+    try {
+      SourceEntry? activeSource() => ref
+          .read(sourcesProvider)
+          .asData
+          ?.value
+          .enabledEntries
+          .where((entry) => matchesPlaybackSource(entry, catalog))
+          .firstOrNull;
+      final source = activeSource()?.source;
+      if (source is! ContentProvider) {
+        _toast('播放来源已停用或更新，请更换来源');
+        return;
+      }
+      final probe = ref.read(downloadQualityProbeProvider);
+      const key = 'downloads.animeQuality';
+      final picked = await showChapterDownloadPicker(
+        context,
+        item: _item,
+        chapters: _chapters,
+        initialPlaybackList: road,
+        preferredHeight: _preferences.get<int>(key) ?? 1080,
+        probeQuality: (chapter, owner) => probe(source, chapter, owner),
+      );
+      if (!mounted || picked == null) return;
+      if (activeSource() == null) {
+        _toast('播放来源已停用或更新，请更换来源');
+        return;
+      }
+      final queued = await ref
+          .read(downloadsProvider.notifier)
+          .enqueue(
+            item: _item,
+            chapters: _chapters,
+            selectedChapterIds: picked.ids,
+            preferredHeight: picked.height == 0 ? null : picked.height,
+          );
+      if (picked.height case final height?) await _preferences.set(key, height);
+      if (mounted) {
+        _toast(queued == 0 ? '所选剧集已下载或已在队列中' : '已加入下载队列：$queued 集');
+      }
+    } catch (error) {
+      if (mounted) {
+        _toast('无法加入下载队列：${SourceException.sanitizeMessage('$error')}');
+      }
+    } finally {
+      _episodeDownloadOpen = false;
+    }
   }
 
   void _beginScrub() {
@@ -1687,7 +1955,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                           ),
                           Expanded(
                             child: Text(
-                              '${_item.title} · ${_chapter.title}',
+                              _validSelection
+                                  ? '${_item.title} · ${_chapter.title}'
+                                  : _item.title,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: theme.textTheme.titleSmall?.copyWith(
@@ -1736,6 +2006,28 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                               ),
                             ),
                           ),
+                          if (_qualities.isNotEmpty &&
+                              !_loading &&
+                              !_awaitingPlaybackStart &&
+                              _error == null)
+                            TextButton(
+                              key: const ValueKey('player-quality'),
+                              style: TextButton.styleFrom(
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                ),
+                                minimumSize: const Size(0, 44),
+                              ),
+                              onPressed: () => unawaited(
+                                _runMenuAction(PlayerMenuAction.quality),
+                              ),
+                              child: Text(
+                                _qualityHeight == 0
+                                    ? '画质'
+                                    : '${_qualityHeight}p',
+                              ),
+                            ),
                           button(
                             _settings.autoNext ? '关闭自动连播' : '开启自动连播',
                             _settings.autoNext
@@ -2103,6 +2395,59 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     }
   }
 
+  Future<void> _pickQuality() async {
+    final master = _qualityMaster;
+    if (master == null) return;
+    final generation = _loadSeq;
+    final heights = _qualities.keys.toList()..sort((a, b) => b.compareTo(a));
+    final selected = await _pickPlayerOption('画质', _qualityHeight, [
+      0,
+      ...heights,
+    ], (height) => height == 0 ? '自动' : '${height}p');
+    if (!mounted ||
+        generation != _loadSeq ||
+        selected == null ||
+        selected == _qualityHeight ||
+        _error != null) {
+      return;
+    }
+    final origin = Uri.parse(master.url);
+    final target = selected == 0 ? origin : _qualities[selected]!.uri;
+    final position = _position;
+    final play = _useNativeVideo
+        ? _activeNativeController.playWhenReady
+        : _player.state.playing;
+    final seq = ++_loadSeq;
+    setState(() {
+      _qualityHeight = selected;
+      _loading = true;
+    });
+    try {
+      await _openLine(
+        target.toString(),
+        line: PlaySource(
+          name: master.name,
+          url: target.toString(),
+          mimeType: master.mimeType,
+          headers: mediaHeadersForOrigin(master.headers, origin, target),
+          omitCookies: master.omitCookies || target.origin != origin.origin,
+        ),
+        startPosition: position,
+        play: play,
+        qualitySwitch: true,
+      );
+    } catch (error) {
+      if (mounted && seq == _loadSeq) {
+        setState(() => _error = SourceException.sanitizeMessage('$error'));
+      }
+    } finally {
+      if (mounted && seq == _loadSeq) {
+        setState(() => _loading = false);
+        _updateSystemMedia();
+      }
+    }
+  }
+
   bool get _usesSidePanel => !_inPip && _sidePanelLayout;
 
   Future<void> _showEpisodes() async {
@@ -2301,8 +2646,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           await _enterPip();
         case PlayerMenuAction.line:
           await _pickLine();
+        case PlayerMenuAction.quality:
+          await _pickQuality();
         case PlayerMenuAction.retry:
-          await _load();
+          await _startPlayback();
         case PlayerMenuAction.danmakuSettings:
           await _showDanmakuSettings();
         case PlayerMenuAction.toggleDanmaku:
@@ -2390,6 +2737,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
 
   @override
   void dispose() {
+    _catalogOwner?.cancel('播放器已关闭');
     _windowsSystemMedia?.dispose();
     _danmakuAssociation?.close();
     _danmakuClient?.close();
@@ -2402,6 +2750,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     if (_holdingSpeed) unawaited(_holdSpeed(false));
     ++_brightnessRevision;
     _desktopResolve?.cancel('播放器已关闭');
+    _qualityProbe?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     FocusManager.instance.removeEarlyKeyEventHandler(_onWindowsKey);
     unawaited(_setWindowsKeepAwake(false));
@@ -2475,8 +2824,10 @@ class _VideoArea extends StatelessWidget {
     required this.backgroundAudio,
     required this.loading,
     required this.error,
+    required this.errorTitle,
     required this.onRetry,
     required this.onEpisodes,
+    required this.onChangeSource,
   });
 
   final VideoController? controller;
@@ -2486,8 +2837,10 @@ class _VideoArea extends StatelessWidget {
   final double? aspectRatio;
   final bool backgroundAudio;
   final String? error;
+  final String errorTitle;
   final VoidCallback onRetry;
   final VoidCallback onEpisodes;
+  final VoidCallback? onChangeSource;
 
   @override
   Widget build(BuildContext context) => Stack(
@@ -2568,7 +2921,7 @@ class _VideoArea extends StatelessWidget {
                             ),
                             const SizedBox(height: 18),
                             Text(
-                              '这一集暂时无法播放',
+                              errorTitle,
                               textAlign: TextAlign.center,
                               style: Theme.of(context).textTheme.titleLarge
                                   ?.copyWith(
@@ -2578,7 +2931,9 @@ class _VideoArea extends StatelessWidget {
                             ),
                             const SizedBox(height: 8),
                             Text(
-                              '请查看下方具体原因，重试或切换其他线路与剧集。',
+                              onChangeSource == null
+                                  ? '请查看下方具体原因，重试或切换其他线路与剧集。'
+                                  : '请选择仍可用的播放来源。',
                               textAlign: TextAlign.center,
                               style: Theme.of(context).textTheme.bodyMedium
                                   ?.copyWith(color: Colors.white70),
@@ -2610,7 +2965,7 @@ class _VideoArea extends StatelessWidget {
                                   label: const Text('重新加载'),
                                 ),
                                 OutlinedButton.icon(
-                                  onPressed: onEpisodes,
+                                  onPressed: onChangeSource ?? onEpisodes,
                                   style: OutlinedButton.styleFrom(
                                     foregroundColor: Colors.white,
                                     side: BorderSide(
@@ -2622,7 +2977,11 @@ class _VideoArea extends StatelessWidget {
                                   icon: const Icon(
                                     Icons.video_library_outlined,
                                   ),
-                                  label: const Text('选择其他集数 / 线路'),
+                                  label: Text(
+                                    onChangeSource == null
+                                        ? '选择其他集数 / 线路'
+                                        : '更换来源',
+                                  ),
                                 ),
                               ],
                             ),
@@ -2676,6 +3035,9 @@ class _NativeAndroidVideoController implements VideoPlatformController {
   String? _pendingMimeType;
   Map<String, String> _pendingHeaders = const {};
   Duration _pendingStartPosition = Duration.zero;
+  bool _pendingPlay = true;
+  @override
+  bool get playWhenReady => _pendingPlay;
   bool _disposed = false;
 
   void attach(int id) {
@@ -2690,12 +3052,15 @@ class _NativeAndroidVideoController implements VideoPlatformController {
           ? Map<Object?, Object?>.from(call.arguments as Map)
           : const <Object?, Object?>{};
       switch (call.method) {
-        case 'state':
-          onState(_stateFrom(args));
-          _pendingStartPosition = _stateFrom(args).position;
-        case 'prepared':
-          onPrepared(_stateFrom(args));
-          _pendingStartPosition = _stateFrom(args).position;
+        case 'state' || 'prepared':
+          final state = _stateFrom(args);
+          _pendingStartPosition = state.position;
+          _pendingPlay = args['playWhenReady'] as bool? ?? state.playing;
+          if (call.method == 'prepared') {
+            onPrepared(state);
+          } else {
+            onState(state);
+          }
         case 'completed':
           onState(_stateFrom(args));
           onCompleted();
@@ -2720,6 +3085,7 @@ class _NativeAndroidVideoController implements VideoPlatformController {
           headers: _pendingHeaders,
           mimeType: _pendingMimeType,
           startPosition: _pendingStartPosition,
+          play: _pendingPlay,
           title: _pendingTitle,
         ).catchError((Object error) => onError('打开视频失败：$error')),
       );
@@ -2751,6 +3117,7 @@ class _NativeAndroidVideoController implements VideoPlatformController {
       duration: Duration(milliseconds: number('duration')),
       bufferedPosition: Duration(milliseconds: number('bufferedPosition')),
       playing: args['playing'] == true,
+      videoHeight: number('videoHeight'),
       mediaVolume: args.containsKey('mediaVolume')
           ? MediaVolumeState.fromMap(args)
           : null,
@@ -2764,6 +3131,7 @@ class _NativeAndroidVideoController implements VideoPlatformController {
     String? mimeType,
     bool omitCookies = false,
     Duration startPosition = Duration.zero,
+    bool play = true,
     String title = 'Triomi',
   }) async {
     if (_disposed) return;
@@ -2776,6 +3144,7 @@ class _NativeAndroidVideoController implements VideoPlatformController {
         : headers;
     _pendingMimeType = mimeType;
     _pendingStartPosition = startPosition;
+    _pendingPlay = play;
     _pendingTitle = title;
     final channel = _channel;
     if (channel == null) return;
@@ -2784,14 +3153,22 @@ class _NativeAndroidVideoController implements VideoPlatformController {
       'headers': _pendingHeaders,
       'mimeType': ?mimeType,
       'startMilliseconds': startPosition.inMilliseconds,
+      'play': play,
       'title': title,
     });
   }
 
   @override
-  Future<void> play() async => _invoke('play');
+  Future<void> play() {
+    _pendingPlay = true;
+    return _invoke('play');
+  }
+
   @override
-  Future<void> pause() async => _invoke('pause');
+  Future<void> pause() {
+    _pendingPlay = false;
+    return _invoke('pause');
+  }
 
   @override
   Future<void> seek(Duration position) => _invoke('seek', <String, Object?>{

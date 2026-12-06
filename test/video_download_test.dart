@@ -339,11 +339,12 @@ seg-1.ts
   });
 
   group('下载服务：番剧分支', () {
-    Future<DownloadRow> enqueue(AppDatabase db) async {
+    Future<DownloadRow> enqueue(AppDatabase db, {int? preferredHeight}) async {
       final repository = DownloadRepository(db);
       final id = await repository.enqueue(
         sourceId: 'fake-anime',
         remoteId: '1',
+        preferredHeight: preferredHeight,
         chapter: const Chapter(
           sourceId: 'fake-anime',
           remoteId: 'ep1',
@@ -383,7 +384,83 @@ seg-1.ts
       ).findRow(sourceId: 'fake-anime', remoteId: '1', chapterRemoteId: 'ep1');
       expect(after!.status, 'done');
       expect(File(after.path!).lengthSync(), 4096);
+      expect(after.videoHeight, isNull);
     });
+
+    test(
+      'single MP4 reports the video track size, not the requested height',
+      () async {
+        mockDocumentsDirectory(tempDir);
+        final db = openTestDatabase();
+        addTearDown(db.close);
+        const url = 'https://cdn.example.com/sample.mp4';
+        final sample = await File('tools/fixture_media/sample.mp4')
+            .readAsBytes();
+        final repository = DownloadRepository(db);
+        final pending = await enqueue(db, preferredHeight: 1080);
+        await DownloadService(
+          repository: repository,
+          http: byteHttp({url: sample}),
+          preferences: memoryPreferences(),
+        ).run(
+          row: pending,
+          provider: FakeAnimeSource(
+            sources: const [PlaySource(name: 'MP4', url: url)],
+          ),
+        );
+        expect((await repository.rowById(pending.id))!.videoHeight, 360);
+      },
+    );
+
+    test(
+      'batch preference selects one HLS variant and persists its actual height',
+      () async {
+        mockDocumentsDirectory(tempDir);
+        final db = openTestDatabase();
+        addTearDown(db.close);
+        const base = 'https://cdn.example.com/hls/';
+        const master = '${base}master.m3u8';
+        final http = byteHttp({
+          master: utf8.encode('''
+#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080
+high.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720
+low.m3u8
+'''),
+          '${base}low.m3u8': utf8.encode('''
+#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXTINF:2,
+low.ts
+#EXT-X-ENDLIST
+'''),
+          '${base}low.ts': [1, 2, 3],
+        });
+        final repository = DownloadRepository(db);
+        final pending = await enqueue(db, preferredHeight: 900);
+        await DownloadService(
+          repository: repository,
+          http: http,
+          preferences: memoryPreferences(),
+        ).run(
+          row: pending,
+          provider: FakeAnimeSource(
+            sources: const [PlaySource(name: 'HLS', url: master)],
+          ),
+        );
+        final row = (await repository.rowById(pending.id))!;
+        expect(row.status, 'done');
+        expect(row.preferredHeight, 900);
+        expect(row.videoHeight, 720);
+        expect(http.requests.map((r) => r.url), [
+          master,
+          '${base}low.m3u8',
+          '${base}low.ts',
+        ]);
+        expect(File(row.path!).readAsStringSync(), isNot(contains('https://')));
+      },
+    );
 
     test('无后缀 HLS 解析结果下载分片并发布纯本地清单', () async {
       mockDocumentsDirectory(tempDir);

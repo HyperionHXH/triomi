@@ -199,13 +199,15 @@ abstract final class AppRouter {
             parentNavigatorKey: _rootNavigatorKey,
             builder: (context, state) {
               final extra = state.extra;
-              if (extra is PlayerArgs) return PlayerPage(args: extra);
+              if (extra is PlayerArgs) {
+                return PlayerPage(key: ObjectKey(extra), args: extra);
+              }
               return const PageScaffold(
                 title: '播放',
                 child: EmptyStateView(
                   icon: Icons.link_off,
                   title: '缺少剧集信息',
-                  message: '请从作品详情页的目录进入播放器。',
+                  message: '请从作品页选择播放来源。',
                 ),
               );
             },

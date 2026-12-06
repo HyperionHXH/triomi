@@ -1,0 +1,9 @@
+{
+  "id": "mux-open-movie-acceptance",
+  "name": "Mux Open Movie",
+  "type": "anime",
+  "baseUrl": "https://test-streams.mux.dev/",
+  "version": "1.0.0",
+  "engine": "js",
+  "script": "function search(q,p){const title='Big Buck Bunny';return p===1&&title.toLowerCase().includes(q.trim().toLowerCase())?[{remoteId:'bbb',title,url:'/x36xhzz/'}]:[];}function detail(url,item){return {item:{description:'Big Buck Bunny (c) 2008 Blender Foundation / www.bigbuckbunny.org (CC BY 3.0)'},chapters:[{remoteId:'bbb-master',title:'Episode 1 - Adaptive',number:1,url:'/x36xhzz/x36xhzz.m3u8'},{remoteId:'bbb-single',title:'Episode 2 - Single',number:2,url:'/x36xhzz/url_6/193039199_mp4_h264_aac_hq_7.m3u8'}]};}function content(url){return {playSources:[{name:'Mux',url}]};}"
+}

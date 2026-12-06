@@ -51,15 +51,25 @@ class BangumiSource implements SearchProvider, DetailProvider {
     filter: filter,
   )).items;
 
-  Future<({List<MediaItem> items, int nextOffset, bool hasMore})> searchPage(
+  Future<
+    ({
+      List<MediaItem> items,
+      int nextOffset,
+      bool hasMore,
+      BangumiSearchRoute route,
+    })
+  >
+  searchPage(
     String keyword, {
     required int offset,
     AnimePublicFilter filter = const AnimePublicFilter(),
+    BangumiSearchRoute? route,
   }) async {
     final result = await client.search(
       keyword: keyword,
       filter: filter,
       offset: offset,
+      route: route,
     );
     return (
       items: [
@@ -68,6 +78,7 @@ class BangumiSource implements SearchProvider, DetailProvider {
       ],
       nextOffset: result.nextOffset,
       hasMore: result.hasMore,
+      route: result.searchRoute!,
     );
   }
 

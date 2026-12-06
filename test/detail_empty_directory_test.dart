@@ -121,7 +121,7 @@ void main() {
           .first,
     );
     expect(find.text('本地缓存章节'), findsOneWidget);
-    expect(find.textContaining('显示本机缓存'), findsOneWidget);
+    expect(find.text('目录更新失败'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 1));
     await tester.runAsync(db.close);
@@ -227,7 +227,8 @@ void main() {
     try {
       expect(source.chapterRequests, 0);
       expect(find.text('暂无可读章节'), findsNothing);
-      expect(find.text('正在读取章节'), findsOneWidget);
+      expect(find.text('开始阅读'), findsOneWidget);
+      expect(find.text('获取目录'), findsNothing);
       expect(
         find.byKey(const ValueKey('detail-directory-empty')),
         findsNothing,
@@ -345,7 +346,7 @@ void main() {
               .first,
         );
         expect(find.text('Cached chapter'), findsOneWidget);
-        expect(find.textContaining('显示本机缓存'), findsOneWidget);
+        expect(find.text('目录更新失败'), findsOneWidget);
         final directory = await LibraryRepository(db)
             .loadChapters(item.sourceId, item.remoteId);
         expect(directory.map((chapter) => chapter.remoteId), ['cached']);

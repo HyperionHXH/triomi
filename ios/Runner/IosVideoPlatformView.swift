@@ -143,7 +143,8 @@ final class IosVideoPlatformView: NSObject, FlutterPlatformView, AVPictureInPict
         clearNowPlaying()
         open(url, headers: args["headers"] as? [String: String] ?? [:],
              mimeType: mimeType, omitCookies: args["omitCookies"] as? Bool == true,
-             start: max(0, (args["startMs"] as? NSNumber)?.int64Value ?? 0))
+             start: max(0, (args["startMs"] as? NSNumber)?.int64Value ?? 0),
+             play: args["play"] as? Bool ?? true)
         result(nil)
       } catch { result(FlutterError(code: "audio_session", message: error.localizedDescription, details: nil)) }
     case "play":
@@ -227,12 +228,12 @@ final class IosVideoPlatformView: NSObject, FlutterPlatformView, AVPictureInPict
     }
   }
 
-  private func open(_ url: URL, headers: [String: String], mimeType: String?, omitCookies: Bool, start: Int64) {
+  private func open(_ url: URL, headers: [String: String], mimeType: String?, omitCookies: Bool, start: Int64, play: Bool) {
     generation += 1
     let currentGeneration = generation
     statusObservation?.invalidate()
     if let token = itemEndToken { NotificationCenter.default.removeObserver(token) }
-    prepared = false; pendingStartMs = start; desiredPlaying = true
+    prepared = false; pendingStartMs = start; desiredPlaying = play
     player.pause()
     // This string option matches Flutter's AVFoundation video plugin convention;
     // Apple does not expose a public Swift HTTP-header constant. Headers remain
@@ -271,7 +272,10 @@ final class IosVideoPlatformView: NSObject, FlutterPlatformView, AVPictureInPict
           }
         case .failed:
           self.desiredPlaying = false
-          self.channel.invokeMethod("error", arguments: ["message": next.error?.localizedDescription ?? "Media could not be prepared"])
+          self.channel.invokeMethod("error", arguments: [
+            "mediaId": self.mediaId,
+            "message": next.error?.localizedDescription ?? "Media could not be prepared"
+          ])
         default: break
         }
       }
@@ -501,10 +505,16 @@ final class IosVideoPlatformView: NSObject, FlutterPlatformView, AVPictureInPict
       }
     }
     var result = mediaVolumeState()
+    result["mediaId"] = mediaId
     result["positionMs"] = position.triomiMilliseconds
     result["durationMs"] = item?.duration.triomiMilliseconds ?? 0
     result["bufferedPositionMs"] = buffered.triomiMilliseconds
     result["playing"] = player.rate > 0
+    result["playWhenReady"] = desiredPlaying
+    if prepared, let height = item?.presentationSize.height,
+       height.isFinite, height >= 1, height <= 16384 {
+      result["videoHeight"] = Int(height.rounded())
+    }
     // No controller means no automatic entry, not an unknown policy.
     result["autoPip"] = pipController?.canStartPictureInPictureAutomaticallyFromInline ?? false
     return result

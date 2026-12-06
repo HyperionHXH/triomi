@@ -257,6 +257,81 @@ void main() {
     );
     expect(http.requests, hasLength(requestsBeforeReopen));
   });
+  testWidgets(
+    'legacy mirror-first settings keep the mirror but default to the official catalog',
+    (tester) async {
+      const legacyMirror =
+          'https://raw.gitcode.com/gh_mirrors/ka/KazumiRules/raw/main/index.json';
+      final preferences = memoryPreferences();
+      await preferences.set('network.bangumiMirrorEnabled', false);
+      await preferences.set('kazumi.repositories', <String, bool>{
+        legacyMirror: true,
+        KazumiRepository.defaultRepository: true,
+      });
+      final db = openTestDatabase();
+      final http = SecureFake((request) async {
+        final uri = Uri.parse(request.url);
+        final name = uri.pathSegments.last.replaceFirst('.json', '');
+        return SourceResponse(
+          statusCode: 200,
+          url: request.url,
+          body: jsonEncode(
+            uri.pathSegments.last == 'index.json'
+                ? [
+                    {
+                      'name': uri.host == 'raw.gitcode.com'
+                          ? 'Mirror rule'
+                          : 'Official rule',
+                      'version': '1.0',
+                    },
+                  ]
+                : {...rule(version: '1.0'), 'name': name},
+          ),
+        );
+      });
+      final registry = SourceRegistry(
+        repository: SourceRepository(db),
+        http: http,
+      );
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        registry.dispose();
+        await db.close();
+      });
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            preferencesProvider.overrideWithValue(preferences),
+            sourceRegistryProvider.overrideWithValue(registry),
+            sourcesProvider.overrideWith(_EmptySources.new),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(body: KazumiRepositoriesSheet()),
+          ),
+        ),
+      );
+      for (var attempt = 0; attempt < 20; attempt++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(find.text('Official rule'), findsOneWidget);
+      expect(find.text('Mirror rule'), findsNothing);
+      expect(find.text('当前规则'), findsOneWidget);
+      expect(find.text('已归档规则'), findsOneWidget);
+      expect(
+        http.requests.where(
+          (request) => Uri.parse(request.url).host == 'raw.gitcode.com',
+        ),
+        isEmpty,
+      );
+      expect(preferences.get<Map<dynamic, dynamic>>('kazumi.repositories'), {
+        legacyMirror: true,
+        KazumiRepository.defaultRepository: true,
+      });
+    },
+  );
   test('公开推荐分页始终保持同一排行榜及正确偏移', () async {
     final http = FakeHttpClient((r) async {
       return SourceResponse(
@@ -277,9 +352,8 @@ void main() {
   });
   test('Kazumi 子树 XPath 保留不同作品及独立播放列表', () async {
     final http = routingHttpClient({
-      '/search':
-          '<ul><li><a href="/a">甲</a></li><li><a href="/b">乙</a></li></ul>',
-      '/a': '<ul><li><a href="/p1">第1集</a></li><li><a href="/p2">第2集</a></li></ul><ul><li><a href="/q1">第1集</a></li></ul>',
+      '/search': '<ul><li><a href="http://anime.test/a">甲</a></li><li><a href="/b">乙</a></li></ul>',
+      '/a': '<ul><li><a href="http://anime.test/p1">第1集</a></li><li><a href="/p2">第2集</a></li></ul><ul><li><a href="/q1">第1集</a></li></ul>',
     });
     final source = KazumiSource(
       rule: KazumiRule.parse(jsonEncode(rule())),
@@ -296,10 +370,27 @@ void main() {
     expect(episodes.map((c) => c.remoteId).toSet(), hasLength(3));
     expect(adjacentEpisodeIndex(episodes, 1, 1), isNull);
     expect(adjacentEpisodeIndex(episodes, 0, 1), 1);
+    expect(episodes.first.url, 'https://anime.test/p1');
+    expect(
+      http.requests.every((r) => Uri.parse(r.url).scheme == 'https'),
+      isTrue,
+    );
     expect(
       (await source.content(episodes.first)).playSources.single.webPage,
       true,
     );
+  });
+
+  test('Kazumi rejects HTTP catalogue links on another host or port', () async {
+    for (final address in ['http://other.test/a', 'http://anime.test:8080/a']) {
+      final source = KazumiSource(
+        rule: KazumiRule.parse(jsonEncode(rule())),
+        http: routingHttpClient({
+          '/search': '<li><a href="$address">甲</a></li>',
+        }),
+      );
+      await expectLater(source.search('甲'), throwsA(isA<SourceException>()));
+    }
   });
 
   test(
@@ -518,8 +609,10 @@ void main() {
     expect(selected, isNull);
     await tester.tap(find.text('第51集'));
     expect(selected, 50);
+    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('列表乙 · 10'));
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(find.text('选集 · 10 集'), findsOneWidget);
     expect(find.text('第51集'), findsNothing);
   });

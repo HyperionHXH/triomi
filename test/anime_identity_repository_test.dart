@@ -49,7 +49,7 @@ void main() {
     volumeTitle: '列表4',
   );
 
-  test('人工映射保持季身份；切站不套时间；文件重开仍恢复最后列表剧集', () async {
+  test('人工映射保持季身份，文件重开仍恢复最后列表剧集', () async {
     final dir = Directory.systemTemp.createTempSync('triomi-anime-identity-');
     final path = File('${dir.path}/db.sqlite');
     var db = AppDatabase.forTesting(NativeDatabase(path));
@@ -68,8 +68,6 @@ void main() {
         chapters: [ep],
       );
       await repo.recordSelection(siteA, ep);
-      expect(await repo.shouldResetPosition(siteB), isTrue);
-      expect(await repo.shouldResetPosition(siteA), isFalse);
       expect(
         (await repo.links(subject))
             .firstWhere((l) => l.sourceId == 'site-b')

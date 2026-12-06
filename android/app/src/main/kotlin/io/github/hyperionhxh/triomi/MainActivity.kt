@@ -22,6 +22,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 class MainActivity : FlutterActivity() {
     private var videoResolver: WebVideoResolver? = null
     private var downloadVideoResolver: WebVideoResolver? = null
+    private var downloadQualityResolver: WebVideoResolver? = null
     private var mihonWebSession: MihonWebSession? = null
     private var mihonSessionPending = false
     private lateinit var mihonHost: MihonHost
@@ -457,7 +458,20 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                     "cancelDownloadVideoResolve" -> {
-                        downloadVideoResolver?.cancel()
+                        downloadVideoResolver?.cancel(call.argument<String>("requestId"))
+                        result.success(null)
+                    }
+                    "resolveDownloadQualityVideo" -> {
+                        if (!nativeForeground) {
+                            result.error("activity_inactive", "读取下载画质需要前台", null)
+                        } else {
+                            downloadQualityResolver?.cancel()
+                            downloadQualityResolver = WebVideoResolver(this)
+                            downloadQualityResolver?.resolve(call, result)
+                        }
+                    }
+                    "cancelDownloadQualityVideo" -> {
+                        downloadQualityResolver?.cancel(call.argument<String>("requestId"))
                         result.success(null)
                     }
                     "cancelVideoResolve" -> {
@@ -539,6 +553,7 @@ class MainActivity : FlutterActivity() {
         NativeVideoLifecycle.active?.onBackground(videoBackgroundAudio || pip, visiblePip = pip)
         mihonWebSession?.close()
         videoResolver?.cancel()
+        downloadQualityResolver?.cancel()
         // Download-only resolver work remains authorized under the active FGS.
         // Interactive source browsers above still close on pause.
         if (!::downloadQueueHost.isInitialized || !downloadQueueHost.active) downloadVideoResolver?.cancel()
@@ -572,6 +587,7 @@ class MainActivity : FlutterActivity() {
         takeMihonSettingsResult()?.success(false)
         videoResolver?.cancel()
         downloadVideoResolver?.cancel()
+        downloadQualityResolver?.cancel()
         mihonExecutor.shutdownNow()
         exportExecutor.shutdownNow()
         MangaUpdatesRuntime.end(this)

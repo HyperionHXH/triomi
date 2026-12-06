@@ -248,11 +248,14 @@ class DownloadService {
         }
         final directory = await _chapterDirectory(row, MediaType.anime);
         await repository.markPath(row.id, directory);
+        int? videoHeight;
         final file =
             await VideoDownloader(
               http: http,
               sourceId: row.sourceId,
               headers: source.headers,
+              preferredHeight: row.preferredHeight,
+              onVideoHeight: (height) => videoHeight = height,
               cookieForUrl:
                   resolvedFromPage &&
                       !source.omitCookies &&
@@ -281,7 +284,12 @@ class DownloadService {
             );
         check();
         await meter.flush();
-        await repository.markDone(row.id, path: file, onlyRunning: true);
+        await repository.markDone(
+          row.id,
+          path: file,
+          videoHeight: videoHeight,
+          onlyRunning: true,
+        );
         return;
       }
 
