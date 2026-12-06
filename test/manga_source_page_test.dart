@@ -29,6 +29,7 @@ class _CatalogSource
   final Completer<List<MediaItem>>? pending;
   SourceRequestCancellation? tagOwner;
   final requests = <(String, List<String>, int)>[];
+  Future<List<MediaItem>>? discoveryResponse;
   @override
   SourceDescriptor get descriptor => const SourceDescriptor(
     id: 'catalog',
@@ -75,7 +76,7 @@ class _CatalogSource
 
   @override
   Future<List<MediaItem>> discover(DiscoverFeed feed, {int page = 1}) =>
-      search(feed.id, page: page);
+      discoveryResponse ?? search(feed.id, page: page);
 }
 
 class _SnapshotController extends SourceRegistryController {
@@ -123,6 +124,73 @@ class _FilterSource extends MihonSource {
 }
 
 void main() {
+  testWidgets('下拉刷新保留旧目录，失败后重试替换第一页', (tester) async {
+    const old = MediaItem(
+      sourceId: 'catalog',
+      remoteId: 'old',
+      type: MediaType.manga,
+      title: '旧目录作品',
+    );
+    const updated = MediaItem(
+      sourceId: 'catalog',
+      remoteId: 'new',
+      type: MediaType.manga,
+      title: '新目录作品',
+    );
+    final db = openTestDatabase();
+    final source = _CatalogSource()..discoveryResponse = Future.value([old]);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+          preferencesProvider.overrideWithValue(memoryPreferences()),
+          sourcesProvider.overrideWith(
+            () => _SnapshotController(
+              SourceRegistrySnapshot(
+                entries: [
+                  SourceEntry(
+                    descriptor: source.descriptor,
+                    source: source,
+                    enabled: true,
+                  ),
+                ],
+                failures: const [],
+              ),
+            ),
+          ),
+        ],
+        child: const MaterialApp(home: MangaSourcePage(sourceId: 'catalog')),
+      ),
+    );
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox());
+      await db.close();
+    });
+    await tester.pumpAndSettle();
+    expect(find.text(old.title), findsOneWidget);
+    final pending = Completer<List<MediaItem>>();
+    source.discoveryResponse = pending.future;
+    final refresh = tester
+        .state<RefreshIndicatorState>(find.byType(RefreshIndicator))
+        .show();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text(old.title), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    pending.completeError(StateError('刷新失败'));
+    await tester.pumpAndSettle();
+    await refresh;
+    expect(find.text(old.title), findsOneWidget);
+    await tester.ensureVisible(find.text('重试当前来源'));
+    source.discoveryResponse = Future.value([updated]);
+    await tester.tap(find.text('重试当前来源'));
+    await tester.pumpAndSettle();
+    expect(find.text(old.title), findsNothing);
+    expect(find.text(updated.title), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 1));
+  });
+
   testWidgets('incompatible saved search cannot replace valid source filters', (
     tester,
   ) async {
@@ -491,12 +559,12 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(seconds: 21));
-      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
       expect(find.textContaining('来源目录请求超时'), findsNothing);
       expect(find.text('此来源没有返回作品'), findsNothing);
       pending.complete(const []);
       await tester.pumpAndSettle();
-      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
       expect(find.text('此来源没有返回作品'), findsOneWidget);
     },
   );
@@ -643,7 +711,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Late tagged result'), findsNothing);
       expect(find.byType(InputChip), findsNothing);
-      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
       await close();
     },
   );

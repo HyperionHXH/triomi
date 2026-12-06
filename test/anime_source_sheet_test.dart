@@ -9,14 +9,12 @@ import 'package:triomi/core/models/chapter.dart';
 import 'package:triomi/core/models/media_item.dart';
 import 'package:triomi/core/models/media_type.dart';
 import 'package:triomi/core/models/source_descriptor.dart';
-import 'package:triomi/core/source/http_client.dart';
 import 'package:triomi/core/source/kazumi_source.dart';
 import 'package:triomi/core/source/source_api.dart';
 import 'package:triomi/core/source/source_providers.dart';
 import 'package:triomi/core/source/source_registry.dart';
 import 'package:triomi/features/detail/anime_source_sheet.dart';
 import 'package:triomi/features/library/data/anime_identity_repository.dart';
-import 'package:triomi/features/library/data/library_repository.dart';
 import 'package:triomi/features/player/player_page.dart';
 
 import 'fixtures/test_database.dart';
@@ -217,57 +215,36 @@ void main() {
     expect(find.text('有结果站'), findsOneWidget);
   });
 
-  testWidgets('选择站点作品由加载器保存恢复身份并返回播放参数', (tester) async {
-    late TestSource source;
-    source = TestSource('站点', (_) async => [source.result('第二季候选')]);
-    final repo = AnimeIdentityRepository(testDb);
-    expect(await repo.subjectFor(source.result('第二季候选')), isNull);
-    PlayerArgs? selected;
-    await tester.pumpWidget(
-      pickerHarness([(source, true)], onSelected: (value) => selected = value),
-    );
-    await openSheet(tester);
-    await pumpUntil(tester, () => find.text('第二季候选').evaluate().isNotEmpty);
-    await tester.tap(find.text('第二季候选'));
-    await pumpUntil(tester, () => selected != null);
-    expect(selected!.item.sourceId, source.id);
-    expect(selected!.item.remoteId, '第二季候选');
-    expect(selected!.chapters, isNotEmpty);
-    expect(selected!.initialIndex, 0);
-    expect(
-      (await repo.subjectFor(source.result('第二季候选')))!.remoteId,
-      item.remoteId,
-    );
-  });
-
-  testWidgets('继续上次播放的剧集', (tester) async {
-    final chapters = [
-      for (var index = 1; index <= 3; index++)
-        Chapter(
-          sourceId: '站点',
-          remoteId: '$index',
-          title: '第$index话',
-          sortIndex: index,
-        ),
-    ];
+  testWidgets('点击站点结果立即交接作品，不在选源面板读取目录', (tester) async {
+    var requests = 0;
     late TestSource source;
     source = TestSource(
       '站点',
-      (_) async => [source.result('候选')],
-      chapterList: chapters,
+      (_) async => [source.result('第二季候选')],
+      detailAction: () async {
+        requests++;
+      },
     );
-    await LibraryRepository(
-      testDb,
-    ).recordHistory(sourceId: source.id, remoteId: '候选', chapter: chapters[1]);
-    PlayerArgs? selected;
+    final selections = <PlayerArgs>[];
     await tester.pumpWidget(
-      pickerHarness([(source, true)], onSelected: (value) => selected = value),
+      pickerHarness(
+        [(source, true)],
+        onSelected: (value) {
+          if (value != null) selections.add(value);
+        },
+      ),
     );
     await openSheet(tester);
-    await pumpUntil(tester, () => find.text('候选').evaluate().isNotEmpty);
-    await tester.tap(find.text('候选'));
-    await pumpUntil(tester, () => selected != null);
-    expect(selected!.initialIndex, 1);
+    await pumpUntil(tester, () => find.text('第二季候选').evaluate().isNotEmpty);
+    final result = find.text('第二季候选');
+    await tester.tap(result);
+    await tester.tap(result, warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(selections.single.item.remoteId, '第二季候选');
+    expect(selections.single.item.sourceId, source.id);
+    expect(requests, 0);
+    expect(find.byType(AnimeSourceSheet), findsNothing);
+    expect(await AnimeIdentityRepository(testDb).links(item), isEmpty);
   });
 
   testWidgets('每个来源只预览首条，展开后可见全部并可收起', (tester) async {
@@ -310,33 +287,6 @@ void main() {
       (await repo.links(item)).map((link) => link.sourceId),
       containsAll([available.id, other.id]),
     );
-  });
-
-  testWidgets('选择前来源已停用时不返回参数也不写入关联', (tester) async {
-    late TestSource source;
-    source = TestSource('站点', (_) async => [source.result('候选')]);
-    final controller = StubSources(_snapshot([(source, true)]));
-    PlayerArgs? selected;
-    await tester.pumpWidget(
-      pickerHarness(
-        [(source, true)],
-        controller: controller,
-        onSelected: (value) => selected = value,
-      ),
-    );
-    await openSheet(tester);
-    await pumpUntil(tester, () => find.text('候选').evaluate().isNotEmpty);
-    controller.replace(_snapshot([(source, false)]));
-    await tester.tap(find.text('候选'));
-    await pumpUntil(
-      tester,
-      () => find.textContaining('播放来源已停用或移除').evaluate().isNotEmpty,
-    );
-    expect(selected, isNull);
-    expect(find.text('播放来源'), findsOneWidget);
-    await tester.pumpAndSettle();
-    expect(selected, isNull);
-    expect(await AnimeIdentityRepository(testDb).links(item), isEmpty);
   });
 
   testWidgets('慢站不阻塞已返回结果，完成后清除搜索状态', (tester) async {
@@ -491,115 +441,5 @@ void main() {
     expect(find.text('保存本站别名'), findsOneWidget);
     expect(find.text('重试'), findsOneWidget);
     expect(find.text('打开站点验证'), findsOneWidget);
-  });
-  testWidgets('不可播放目录在面板内显示错误，不返回参数', (tester) async {
-    late TestSource source;
-    source = TestSource(
-      '站点',
-      (_) async => [source.result('候选')],
-      chapterList: const [],
-    );
-    PlayerArgs? selected;
-    await tester.pumpWidget(
-      pickerHarness([(source, true)], onSelected: (value) => selected = value),
-    );
-    await openSheet(tester);
-    await pumpUntil(tester, () => find.text('候选').evaluate().isNotEmpty);
-    await tester.tap(find.text('候选'));
-    await pumpUntil(
-      tester,
-      () => find.textContaining('没有可播放的剧集').evaluate().isNotEmpty,
-    );
-    expect(selected, isNull);
-    expect(find.text('播放来源'), findsOneWidget);
-    await tester.pumpAndSettle();
-  });
-
-  testWidgets('关闭面板取消正在准备播放的请求', (tester) async {
-    final gate = Completer<void>();
-    SourceRequestCancellation? owner;
-    late TestSource source;
-    source = TestSource(
-      '站点',
-      (_) async => [source.result('候选')],
-      detailAction: () async {
-        owner = SourceRequestCancellation.current;
-        await gate.future;
-      },
-    );
-    await tester.pumpWidget(
-      pickerHarness([(source, true)], onSelected: (_) {}),
-    );
-    await openSheet(tester);
-    await pumpUntil(tester, () => find.text('候选').evaluate().isNotEmpty);
-    await tester.tap(find.text('候选'));
-    await pumpUntil(
-      tester,
-      () => owner != null && find.text('正在准备播放…').evaluate().isNotEmpty,
-    );
-    expect(find.text('正在准备播放…'), findsOneWidget);
-    await tester.tap(find.byTooltip('关闭'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(owner!.cancelled, isTrue);
-    gate.complete();
-    await tester.pumpAndSettle();
-  });
-
-  testWidgets('取消准备播放保持面板并清除加载状态', (tester) async {
-    final gate = Completer<void>();
-    SourceRequestCancellation? owner;
-    late TestSource source;
-    source = TestSource(
-      '站点',
-      (_) async => [source.result('候选')],
-      detailAction: () async {
-        owner = SourceRequestCancellation.current;
-        await gate.future;
-      },
-    );
-    await tester.pumpWidget(
-      pickerHarness([(source, true)], onSelected: (_) {}),
-    );
-    await openSheet(tester);
-    await pumpUntil(tester, () => find.text('候选').evaluate().isNotEmpty);
-    await tester.tap(find.text('候选'));
-    await pumpUntil(
-      tester,
-      () =>
-          owner != null && find.text('取消').hitTestable().evaluate().isNotEmpty,
-    );
-    await tester.tap(find.text('取消'));
-    await tester.pump();
-    expect(owner!.cancelled, isTrue);
-    expect(find.text('正在准备播放…'), findsNothing);
-    expect(find.text('播放来源'), findsOneWidget);
-    gate.complete();
-    await tester.pumpAndSettle();
-  });
-
-  testWidgets('重复点击只准备一次播放', (tester) async {
-    var details = 0;
-    PlayerArgs? selected;
-    late TestSource source;
-    source = TestSource(
-      '站点',
-      (_) async => [source.result('候选')],
-      detailAction: () async {
-        details++;
-        await Future<void>.delayed(const Duration(milliseconds: 100));
-      },
-    );
-    await tester.pumpWidget(
-      pickerHarness([(source, true)], onSelected: (value) => selected = value),
-    );
-    await openSheet(tester);
-    await pumpUntil(tester, () => find.text('候选').evaluate().isNotEmpty);
-    await tester.tap(find.text('候选'));
-    await tester.pump();
-    await tester.tap(find.text('候选'));
-    await pumpUntil(tester, () => selected != null);
-    await tester.pumpAndSettle();
-    expect(details, 1);
   });
 }

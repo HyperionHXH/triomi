@@ -17,10 +17,9 @@ import '../../core/source/source_providers.dart';
 import '../../core/source/source_registry.dart';
 import '../../core/theme/app_tokens.dart';
 import '../library/data/anime_identity_repository.dart';
-import '../player/data/anime_playback_catalog.dart';
 import '../player/player_page.dart';
 
-/// Opens the playback-source picker and returns a prepared player catalog.
+/// Returns the selected work immediately; the player owns catalog loading.
 Future<PlayerArgs?> showAnimeSources(BuildContext context, MediaItem item) =>
     showModalBottomSheet<PlayerArgs>(
       context: context,
@@ -64,8 +63,7 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
   bool _autoExpanded = false;
   String? _loadError;
   String? _actionError;
-  SourceRequestCancellation? _openOwner;
-  bool _opening = false;
+  bool _selected = false;
 
   String? _aliasFor(List<AnimeSourceLinkRow> saved, String sourceId) {
     final alias = saved
@@ -88,13 +86,6 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
     _pending.clear();
   }
 
-  void _cancelOpen() {
-    final owner = _openOwner;
-    _openOwner = null;
-    owner?.cancel('已取消准备播放');
-    if (mounted) setState(() => _opening = false);
-  }
-
   @override
   void initState() {
     super.initState();
@@ -105,8 +96,6 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
   void dispose() {
     _generation++;
     _cancelSearches();
-    _openOwner?.cancel('已关闭来源面板');
-    _openOwner = null;
     super.dispose();
   }
 
@@ -285,51 +274,14 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
     }
   }
 
-  Future<void> _open(MediaItem candidate) async {
-    if (_opening) return;
-    final generation = _generation;
-    final owner = SourceRequestCancellation();
-    final route = ModalRoute.of(context);
-    _openOwner?.cancel('播放请求已替换');
-    _openOwner = owner;
-    setState(() {
-      _opening = true;
-      _actionError = null;
-    });
-    try {
-      final args = await loadAnimePlayback(
-        ref,
-        candidate,
-        owner: owner,
-        subject: _subject ?? widget.item,
-      );
-      if (!mounted ||
-          route?.isCurrent == false ||
-          generation != _generation ||
-          !identical(_openOwner, owner)) {
-        return;
-      }
-      _openOwner = null;
-      Navigator.pop(context, args);
-    } catch (error) {
-      if (!mounted ||
-          generation != _generation ||
-          !identical(_openOwner, owner)) {
-        return;
-      }
-      setState(
-        () => _actionError = error is SourceException
-            ? error.userMessage
-            : SourceException.sanitizeMessage('$error'),
-      );
-    } finally {
-      if (mounted &&
-          generation == _generation &&
-          identical(_openOwner, owner)) {
-        _openOwner = null;
-        setState(() => _opening = false);
-      }
-    }
+  void _open(MediaItem candidate) {
+    if (_selected || ModalRoute.isCurrentOf(context) == false) return;
+    _selected = true;
+    _cancelSearches();
+    Navigator.pop(
+      context,
+      PlayerArgs.site(item: candidate, subject: _subject ?? widget.item),
+    );
   }
 
   Future<void> _alias(SourceEntry entry) async {
@@ -474,7 +426,6 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
                 ),
               ),
               PopupMenuButton<_SourceAction>(
-                enabled: !_opening,
                 tooltip: '${entry.descriptor.name} 的更多操作',
                 icon: const Icon(Icons.more_horiz_rounded, size: 20),
                 onSelected: (action) {
@@ -574,7 +525,7 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
               borderRadius: AppRadius.controlRadius,
               clipBehavior: Clip.antiAlias,
               child: InkWell(
-                onTap: _opening ? null : () => _open(result),
+                onTap: () => _open(result),
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(minHeight: 44),
                   child: Padding(
@@ -661,10 +612,7 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
                   ),
                   IconButton(
                     tooltip: '关闭',
-                    onPressed: () {
-                      _openOwner?.cancel('已关闭来源面板');
-                      Navigator.pop(context);
-                    },
+                    onPressed: () => Navigator.pop(context),
                     icon: const Icon(Icons.close),
                   ),
                 ],
@@ -684,7 +632,7 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
                 padding: EdgeInsets.only(top: AppSpacing.xs),
                 child: LinearProgressIndicator(minHeight: 2),
               ),
-            if (_opening || _actionError != null)
+            if (_actionError != null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(
                   AppSpacing.lg,
@@ -694,31 +642,19 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
                 ),
                 child: Row(
                   children: [
-                    if (_opening) ...[
-                      const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                      const SizedBox(width: AppSpacing.xs),
-                    ],
                     Expanded(
                       child: Text(
-                        _opening ? '正在准备播放…' : _actionError!,
+                        _actionError!,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodySmall?.copyWith(
-                          color: _opening
-                              ? colors.onSurfaceVariant
-                              : colors.error,
+                          color: colors.error,
                         ),
                       ),
                     ),
                     TextButton(
-                      onPressed: _opening
-                          ? _cancelOpen
-                          : () => setState(() => _actionError = null),
-                      child: Text(_opening ? '取消' : '关闭'),
+                      onPressed: () => setState(() => _actionError = null),
+                      child: const Text('关闭'),
                     ),
                   ],
                 ),

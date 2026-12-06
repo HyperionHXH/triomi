@@ -46,6 +46,7 @@ class AnimeInfoSheet extends ConsumerStatefulWidget {
     required this.id,
     this.item,
     this.overview,
+    this.overviewPending = false,
     this.embedded = false,
     this.initialSection = 'info',
     this.showSectionSelector = true,
@@ -54,6 +55,7 @@ class AnimeInfoSheet extends ConsumerStatefulWidget {
   final String id;
   final MediaItem? item;
   final Map<String, Object?>? overview;
+  final bool overviewPending;
   final bool embedded;
   final String initialSection;
   final bool showSectionSelector;
@@ -99,7 +101,7 @@ class _AnimeInfoSheetState extends ConsumerState<AnimeInfoSheet> {
       previous,
       next,
     ) {
-      if (!mounted || identical(previous, next)) return;
+      if (!mounted || identical(previous, next) || _parentOwnsOverview) return;
       for (final partition in _partitions.values) {
         partition.owner?.cancel();
         partition.busy = false;
@@ -112,6 +114,9 @@ class _AnimeInfoSheetState extends ConsumerState<AnimeInfoSheet> {
       unawaited(_load(reset: true));
     }
   }
+
+  bool get _parentOwnsOverview =>
+      widget.embedded && _section == 'info' && widget.item != null;
 
   @override
   void didChangeDependencies() {
@@ -360,7 +365,7 @@ class _AnimeInfoSheetState extends ConsumerState<AnimeInfoSheet> {
               onPressed: () => setState(() => _fullSummary = !_fullSummary),
               child: Text(_fullSummary ? '收起简介' : '展开简介'),
             ),
-        ] else if (!partition.busy)
+        ] else if (!partition.busy && !widget.overviewPending)
           const Text('Bangumi 尚未提供简介'),
         if (tags.isNotEmpty) ...[
           const SizedBox(height: 16),

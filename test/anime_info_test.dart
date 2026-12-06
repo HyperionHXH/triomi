@@ -23,6 +23,7 @@ import 'package:triomi/core/storage/secure_store.dart';
 import 'package:triomi/features/detail/anime_info_repository.dart';
 import 'package:triomi/features/detail/detail_page.dart';
 import 'package:triomi/features/discover/anime_recommendations.dart';
+import 'package:triomi/features/discover/widgets/media_item_card.dart';
 import 'package:triomi/features/library/data/library_repository.dart';
 import 'package:triomi/features/search/search_page.dart';
 
@@ -69,6 +70,7 @@ void main() {
     expect(find.text(item.title), findsWidgets);
     expect(find.text(item.description!), findsOneWidget);
     expect(find.text('开始观看'), findsOneWidget);
+    expect(find.text('补全资料'), findsNothing);
     expect(http.requests, hasLength(1));
     pending.completeError(StateError('metadata unavailable'));
     await tester.pumpAndSettle();
@@ -84,11 +86,81 @@ void main() {
     );
     expect(find.text(item.description!), findsOneWidget);
     expect(find.text('开始观看'), findsOneWidget);
-    expect(find.text('重试资料'), findsOneWidget);
+    expect(find.text('资料更新失败 · 下拉重试'), findsOneWidget);
+    expect(find.text('重试资料'), findsNothing);
+    await tester.fling(
+      find.byType(CustomScrollView).first,
+      const Offset(0, 500),
+      1200,
+    );
+    await tester.pumpAndSettle();
+    expect(
+      http.requests.where(
+        (request) => Uri.parse(request.url).path.startsWith('/p1/'),
+      ),
+      hasLength(2),
+    );
     await tester.tap(find.byTooltip('更多'));
     await tester.pumpAndSettle();
     expect(find.text('下载到本地'), findsNothing);
     expect(find.text('导出 EPUB'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 1));
+  });
+
+  testWidgets('番剧补全新资料不换首屏封面或移动简介', (tester) async {
+    final db = openTestDatabase();
+    final response = Completer<SourceResponse>();
+    const item = MediaItem(
+      sourceId: 'bangumi-anime',
+      remoteId: '42',
+      title: '作品名',
+      type: MediaType.anime,
+      coverUrl: 'https://lain.bgm.tv/pic/cover/l/initial.jpg',
+      description: '首屏简介',
+    );
+    final http = FakeHttpClient((_) => response.future)
+      ..bytesHandler = (_) => base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
+      );
+    addTearDown(() async {
+      if (!response.isCompleted) {
+        response.completeError(StateError('test closed'));
+      }
+      await tester.pumpWidget(const SizedBox());
+      await tester.runAsync(db.close);
+    });
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+          preferencesProvider.overrideWithValue(memoryPreferences()),
+          secureStoreProvider.overrideWithValue(MemorySecureStore()),
+          sourceHttpClientProvider.overrideWithValue(http),
+        ],
+        child: const MaterialApp(home: DetailPage(item: item)),
+      ),
+    );
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    final before = tester.getTopLeft(find.text('简介'));
+    final cover = tester.element(find.byType(MediaCover).first);
+    expect(find.text('补全资料'), findsNothing);
+    response.complete(
+      const SourceResponse(
+        statusCode: 200,
+        body: '{"id":42,"type":2,"name_cn":"作品名","summary":"在线简介","images":{"large":"https://lain.bgm.tv/pic/cover/l/enriched.jpg"}}',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('在线简介'), findsOneWidget);
+    expect(tester.getTopLeft(find.text('简介')), before);
+    expect(tester.element(find.byType(MediaCover).first), same(cover));
+    expect(
+      tester.widgetList<MediaCover>(find.byType(MediaCover)).map((w) => w.url),
+      everyElement(item.coverUrl),
+    );
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 1));
   });

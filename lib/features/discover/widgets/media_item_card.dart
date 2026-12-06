@@ -8,7 +8,7 @@ import 'package:go_router/go_router.dart';
 import '../../../core/models/media_item.dart';
 import '../../../core/models/media_type.dart';
 import '../../../core/router/app_router.dart';
-import '../../../core/source/http_client.dart';
+import '../../../core/source/bangumi_route_policy.dart';
 import '../../../core/source/source_providers.dart';
 import '../../../core/storage/cover_store.dart';
 import '../../../core/theme/app_theme.dart';
@@ -444,42 +444,50 @@ class MediaCover extends ConsumerStatefulWidget {
     required this.url,
     this.sourceId = 'images',
     this.fit = BoxFit.cover,
+    this.keepFrame = false,
   });
 
   final String? url;
   final String sourceId;
   final BoxFit fit;
+  final bool keepFrame;
   @override
   ConsumerState<MediaCover> createState() => _MediaCoverState();
 }
 
 class _MediaCoverState extends ConsumerState<MediaCover> {
   Uint8List? _localBytes;
+  String? _displayedUrl;
   bool _checkingLocal = false;
   int _localGeneration = 0;
 
   void _prepare() {
     final generation = ++_localGeneration;
-    _localBytes = null;
     final url = widget.url;
-    _checkingLocal = url != null && url.isNotEmpty;
-    if (url != null && url.isNotEmpty) {
-      unawaited(() async {
-        try {
-          final bytes = await (await CoverStore.open()).read(url);
-          if (mounted && _localGeneration == generation) {
-            setState(() {
-              _localBytes = bytes;
-              _checkingLocal = false;
-            });
-          }
-        } catch (_) {
-          if (mounted && _localGeneration == generation) {
-            setState(() => _checkingLocal = false);
-          }
-        }
-      }());
+    if (url == null ||
+        url.isEmpty ||
+        const BangumiRoutePolicy().isPublicCover(url)) {
+      // Public covers read disk through the shared image provider itself.
+      _displayedUrl = url == '' ? null : url;
+      _localBytes = null;
+      _checkingLocal = false;
+      return;
     }
+    _checkingLocal = true;
+    unawaited(() async {
+      Uint8List? bytes;
+      try {
+        bytes = await (await CoverStore.open()).read(url);
+      } catch (_) {
+        // Offline cache failure still permits a network image.
+      }
+      if (!mounted || _localGeneration != generation) return;
+      setState(() {
+        _localBytes = bytes;
+        _displayedUrl = url;
+        _checkingLocal = false;
+      });
+    }());
   }
 
   @override
@@ -506,30 +514,30 @@ class _MediaCoverState extends ConsumerState<MediaCover> {
       ),
     );
 
-    if (_checkingLocal) return placeholder;
-    if (widget.url == null || widget.url!.isEmpty) return placeholder;
+    final value = _displayedUrl;
+    if (value == null || (_checkingLocal && !widget.keepFrame)) {
+      return placeholder;
+    }
     final http = ref.watch(sourceHttpClientProvider);
     final local = _localBytes;
-    if (local != null) {
-      return Image.memory(
-        local,
-        fit: widget.fit,
-        errorBuilder: (_, error, stack) => _networkCover(placeholder, http),
-      );
-    }
-    return _networkCover(placeholder, http);
-  }
-
-  Widget _networkCover(Widget placeholder, SourceHttpClient http) {
-    final value = widget.url;
-    if (value == null || value.isEmpty) return placeholder;
-
-    return Image(
-      image: SourceNetworkImage(value, http: http, sourceId: widget.sourceId),
-      fit: widget.fit,
-      frameBuilder: (_, child, frame, synchronous) =>
-          frame != null || synchronous ? child : placeholder,
-      errorBuilder: (_, error, stack) => placeholder,
+    final network = SourceNetworkImage(
+      value,
+      http: http,
+      sourceId: widget.sourceId,
     );
+    Widget image(ImageProvider provider, {ImageErrorWidgetBuilder? onError}) =>
+        Image(
+          image: provider,
+          fit: widget.fit,
+          gaplessPlayback: widget.keepFrame,
+          frameBuilder: (_, child, frame, synchronous) =>
+              frame != null || synchronous
+              ? child
+              : Stack(fit: StackFit.expand, children: [placeholder, child]),
+          errorBuilder: onError ?? (_, _, _) => placeholder,
+        );
+    return local == null
+        ? image(network)
+        : image(MemoryImage(local), onError: (_, _, _) => image(network));
   }
 }

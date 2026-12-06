@@ -54,7 +54,7 @@ import 'player_interaction_surface.dart';
 import 'player_menu.dart';
 import 'windows_video_resolver.dart';
 
-/// 播放器入参：作品 + 目录 + 从第几集开始。
+/// Playback input: an existing catalog, or a site work whose catalog is pending.
 class PlayerArgs {
   const PlayerArgs({
     required this.item,
@@ -62,13 +62,23 @@ class PlayerArgs {
     required this.initialIndex,
     this.catalogSource,
     this.offlineOnly = false,
-  });
+  }) : _needsCatalog = false,
+       _subject = null;
+
+  const PlayerArgs.site({required this.item, this._subject})
+    : chapters = const [],
+      initialIndex = -1,
+      catalogSource = null,
+      offlineOnly = false,
+      _needsCatalog = true;
 
   final MediaItem item;
   final List<Chapter> chapters;
   final int initialIndex;
   final SourceEntry? catalogSource;
   final bool offlineOnly;
+  final bool _needsCatalog;
+  final MediaItem? _subject;
 }
 
 /// 番剧播放器：media_kit（libmpv）内核 + 自绘弹幕层。
@@ -140,7 +150,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   bool _loading = true;
   String? _error;
   bool _sourceUnavailable = false;
-  late SourceEntry? _catalogSource = widget.args.catalogSource;
+  late PlayerArgs _args = widget.args;
+  late SourceEntry? _catalogSource = _args.catalogSource;
+  SourceRequestCancellation? _catalogOwner;
   bool _episodeDownloadOpen = false;
   bool _sourcePickerOpen = false;
   bool _awaitingPlaybackStart = true;
@@ -203,7 +215,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         if (_panelSection == 1) _commentsVisited = true;
       });
     });
-    _chapterIndex = widget.args.initialIndex;
+    _chapterIndex = _args.initialIndex;
 
     // dispose() 里不能用 ref（Riverpod 3 会在卸载时封禁），
     // 退出播放器时还要写最后一次进度，所以提前把仓储握在手里。
@@ -244,6 +256,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       _,
       next,
     ) {
+      if (_args._needsCatalog &&
+          widget.args._subject?.sourceId == 'bangumi-anime') {
+        _danmakuSubject = widget.args._subject;
+        return;
+      }
       _danmakuSubject = next.asData?.value;
       _danmakuAssociationError = next.hasError
           ? 'Bangumi 条目关联读取失败，请重新查找关联'
@@ -324,7 +341,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     if (_useNativeAndroidVideo) unawaited(_readBrightness());
 
     _readyForSetState = true;
-    unawaited(_load());
+    unawaited(_startPlayback());
   }
 
   @override
@@ -357,8 +374,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     return KeyEventResult.handled;
   }
 
-  MediaItem get _item => widget.args.item;
-  List<Chapter> get _chapters => widget.args.chapters;
+  MediaItem get _item => _args.item;
+  List<Chapter> get _chapters => _args.chapters;
   Chapter get _chapter => _chapters[_chapterIndex];
   bool get _validSelection =>
       _item.type == MediaType.anime &&
@@ -455,6 +472,46 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   }
 
   // ---------------------------------------------------------------- 加载
+
+  Future<void> _startPlayback() async {
+    if (!_args._needsCatalog) return _load();
+    if (_catalogOwner != null) return;
+    final owner = _catalogOwner = SourceRequestCancellation();
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final args = await loadAnimePlayback(
+        ref,
+        _item,
+        owner: owner,
+        subject: widget.args._subject,
+      );
+      if (!mounted || !identical(_catalogOwner, owner) || owner.cancelled) {
+        return;
+      }
+      setState(() {
+        _args = args;
+        _catalogSource = args.catalogSource;
+        _chapterIndex = args.initialIndex;
+      });
+    } catch (error) {
+      if (mounted && identical(_catalogOwner, owner)) {
+        setState(() {
+          _loading = false;
+          _error = error is SourceException
+              ? error.userMessage
+              : SourceException.sanitizeMessage('$error')
+                    .replaceFirst('Bad state: ', '');
+        });
+      }
+      return;
+    } finally {
+      _catalogOwner = null;
+    }
+    await _load();
+  }
 
   Future<void> _load() async {
     _clearTransientInput();
@@ -555,7 +612,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         }
         return;
       }
-      if (widget.args.offlineOnly) {
+      if (_args.offlineOnly) {
         throw StateError('本地视频已移除');
       }
 
@@ -1217,7 +1274,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
 
   @override
   Widget build(BuildContext context) {
-    if (!_validSelection) {
+    if (!_validSelection && !_args._needsCatalog) {
       return Scaffold(
         appBar: AppBar(title: const Text('选择剧集')),
         body: Center(
@@ -1292,9 +1349,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             backgroundAudio: _settings.backgroundAudio,
             loading: _loading || _awaitingPlaybackStart,
             error: _error,
-            onRetry: _load,
+            onRetry: _startPlayback,
             onEpisodes: _showEpisodes,
-            onChangeSource: _sourceUnavailable ? _changeSource : null,
+            onChangeSource: _sourceUnavailable || _args._needsCatalog
+                ? _changeSource
+                : null,
+            errorTitle: _args._needsCatalog ? '暂时无法获取剧集' : '这一集暂时无法播放',
           ),
           if (danmakuFeatureEnabled &&
               !_loading &&
@@ -1319,7 +1379,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                 ),
-                if (!widget.args.offlineOnly)
+                if (!_args.offlineOnly)
                   IconButton(
                     tooltip: '更换来源',
                     onPressed: _changeSource,
@@ -1327,12 +1387,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                   ),
               ],
             ),
-            if (!_sourceUnavailable) ...[
+            if (_validSelection && !_sourceUnavailable) ...[
               EpisodeSelector(
                 chapters: _chapters,
                 currentIndex: _chapterIndex,
                 onSelected: _selectEpisode,
-                onDownload: !widget.args.offlineOnly && _catalogSource != null
+                onDownload: !_args.offlineOnly && _catalogSource != null
                     ? _downloadEpisodes
                     : null,
               ),
@@ -1347,7 +1407,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         return PopScope(
           canPop: !_fullscreen && !_episodesOpen && !_menuOpen,
           onPopInvokedWithResult: (didPop, _) async {
-            if (didPop) return;
+            if (didPop) {
+              final owner = _catalogOwner;
+              _catalogOwner = null;
+              owner?.cancel('播放器已关闭');
+              return;
+            }
             if (_menuOpen) {
               _menuController.close();
               return;
@@ -1450,7 +1515,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             index: _panelSection,
             children: [
               episodes,
-              if (_commentsVisited)
+              if (_commentsVisited && _validSelection)
                 EpisodeCommentsPanel(item: _item, chapter: _chapter)
               else
                 const SizedBox.shrink(),
@@ -1485,7 +1550,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     try {
       await _persistProgress();
       if (!mounted) return;
-      final selected = await showAnimeSources(context, _item);
+      final selected = await showAnimeSources(
+        context,
+        _danmakuSubject ?? widget.args._subject ?? _item,
+      );
       if (!mounted || selected == null) return;
       await _persistProgress();
       if (!mounted) return;
@@ -1792,7 +1860,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                           ),
                           Expanded(
                             child: Text(
-                              '${_item.title} · ${_chapter.title}',
+                              _validSelection
+                                  ? '${_item.title} · ${_chapter.title}'
+                                  : _item.title,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: theme.textTheme.titleSmall?.copyWith(
@@ -2481,7 +2551,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         case PlayerMenuAction.quality:
           await _pickQuality();
         case PlayerMenuAction.retry:
-          await _load();
+          await _startPlayback();
         case PlayerMenuAction.danmakuSettings:
           await _showDanmakuSettings();
         case PlayerMenuAction.toggleDanmaku:
@@ -2569,6 +2639,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
 
   @override
   void dispose() {
+    _catalogOwner?.cancel('播放器已关闭');
     _windowsSystemMedia?.dispose();
     _danmakuAssociation?.close();
     _danmakuClient?.close();
@@ -2651,6 +2722,7 @@ class _VideoArea extends StatelessWidget {
     required this.backgroundAudio,
     required this.loading,
     required this.error,
+    required this.errorTitle,
     required this.onRetry,
     required this.onEpisodes,
     required this.onChangeSource,
@@ -2662,6 +2734,7 @@ class _VideoArea extends StatelessWidget {
   final double? aspectRatio;
   final bool backgroundAudio;
   final String? error;
+  final String errorTitle;
   final VoidCallback onRetry;
   final VoidCallback onEpisodes;
   final VoidCallback? onChangeSource;
@@ -2743,7 +2816,7 @@ class _VideoArea extends StatelessWidget {
                             ),
                             const SizedBox(height: 18),
                             Text(
-                              '这一集暂时无法播放',
+                              errorTitle,
                               textAlign: TextAlign.center,
                               style: Theme.of(context).textTheme.titleLarge
                                   ?.copyWith(

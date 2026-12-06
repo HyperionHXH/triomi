@@ -39,7 +39,6 @@ import '../novel/export/novel_export_service.dart';
 import '../novel/lk/book_comments_section.dart';
 import '../novel/novel_collection_button.dart';
 import '../novel/reader/novel_reader_page.dart';
-import '../player/data/anime_playback_catalog.dart';
 import '../player/player_page.dart';
 import '../reader/manga_reader_page.dart';
 import '../reader/manga_reading_order.dart';
@@ -100,12 +99,13 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     item: widget.item,
     supportsContent: widget.item.sourceId != 'bangumi-anime',
   );
-  SourceRequestCancellation? _metadataOwner, _playbackOwner;
+  SourceRequestCancellation? _metadataOwner;
   int _generation = 0;
   int _readRevision = 0;
   bool _metadataBusy = false, _directoryBusy = false;
   String? _metadataError, _directoryError;
   Map<String, Object?>? _animeOverview;
+  late String? _animeHeroCover = widget.item.coverUrl;
   String _animeSection = 'info';
   int _novelSection = 2;
   int _refreshRevision = 0;
@@ -129,7 +129,6 @@ class _DetailPageState extends ConsumerState<DetailPage> {
   void dispose() {
     _generation++;
     _metadataOwner?.cancel();
-    _playbackOwner?.cancel();
     _scrollController.dispose();
     super.dispose();
   }
@@ -140,7 +139,12 @@ class _DetailPageState extends ConsumerState<DetailPage> {
 
   void _publish(_DetailData data, int generation) {
     if (!mounted || generation != _generation) return;
-    setState(() => _data = data);
+    setState(() {
+      _data = data;
+      if (_animeHeroCover?.isNotEmpty != true) {
+        _animeHeroCover = data.item?.coverUrl;
+      }
+    });
   }
 
   Future<void> _applyCanonical(
@@ -164,7 +168,6 @@ class _DetailPageState extends ConsumerState<DetailPage> {
           item: detail,
           sourceName: 'Bangumi · 公开兼容资料',
           chapters: _data.chapters,
-          offline: _data.offline,
           supportsContent: _data.supportsContent,
         ),
         generation,
@@ -185,11 +188,11 @@ class _DetailPageState extends ConsumerState<DetailPage> {
       _directoryBusy = true;
       _directoryError = null;
     }
-    final cached = await _loadFromCache(
-      fallbackItem: _data.item ?? widget.item,
-    );
-    if (!mounted || generation != _generation) return _data;
-    if (cached != null) _publish(cached, generation);
+    if (!refresh) {
+      final cached = await _loadFromCache();
+      if (!mounted || generation != _generation) return _data;
+      if (cached != null) _publish(cached, generation);
+    }
     final item = _data.item ?? widget.item;
     if (item.sourceId == 'local-comic') {
       setState(() {
@@ -240,7 +243,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
         );
       } catch (error) {
         if (mounted && generation == _generation && !owner.cancelled) {
-          setState(() => _metadataError = '资料暂不可用：$error');
+          setState(() => _metadataError = '$error');
         }
       } finally {
         if (mounted && generation == _generation) {
@@ -262,7 +265,6 @@ class _DetailPageState extends ConsumerState<DetailPage> {
           item: _data.item ?? item,
           sourceName: entry.descriptor.name,
           chapters: _data.chapters,
-          offline: _data.offline,
           supportsContent: _data.supportsContent,
         ),
         generation,
@@ -345,16 +347,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
       if (item.type == MediaType.novel &&
           chapters.isEmpty &&
           _data.chapters.any((chapter) => chapter.content != null)) {
-        setState(() {
-          _directoryError = '站点返回空目录，已保留本地章节';
-          _data = _DetailData(
-            item: _data.item,
-            sourceName: entry.descriptor.name,
-            chapters: _data.chapters,
-            offline: true,
-            supportsContent: _data.supportsContent,
-          );
-        });
+        setState(() => _directoryError = '站点返回空目录，已保留本地章节');
         return;
       }
       _readerCatalogSource = entry.source;
@@ -403,40 +396,13 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     }
   }
 
-  Future<void> _playSite() async {
-    if (_playbackOwner != null) return;
-    final owner = SourceRequestCancellation();
-    setState(() => _playbackOwner = owner);
-    final route = ModalRoute.of(context);
-    PlayerArgs? args;
-    try {
-      args = await loadAnimePlayback(
-        ref,
-        _data.item ?? widget.item,
-        owner: owner,
-      );
-    } catch (error) {
-      if (mounted && route?.isCurrent != false) {
-        _toast(
-          error is SourceException
-              ? error.userMessage
-              : SourceException.sanitizeMessage('$error')
-                    .replaceFirst('Bad state: ', ''),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _playbackOwner = null);
-    }
-    if (mounted && route?.isCurrent != false && args != null) {
-      await context.push<void>(AppRoutes.player, extra: args);
-    }
-  }
+  Future<void> _playSite() => context.push<void>(
+    AppRoutes.player,
+    extra: PlayerArgs.site(item: _data.item ?? widget.item),
+  );
 
-  Future<_DetailData?> _loadFromCache({
-    String sourceName = '',
-    MediaItem? fallbackItem,
-  }) async {
-    final item = fallbackItem ?? widget.item;
+  Future<_DetailData?> _loadFromCache() async {
+    final item = widget.item;
     try {
       final library = ref.read(libraryRepositoryProvider);
       final storedItem = await library.itemByKey(item.sourceId, item.remoteId);
@@ -445,10 +411,8 @@ class _DetailPageState extends ConsumerState<DetailPage> {
           ? const <Chapter>[]
           : await library.loadChapters(item.sourceId, item.remoteId);
       return _DetailData(
-        item: storedItem ?? fallbackItem ?? item,
-        sourceName: sourceName,
+        item: storedItem ?? item,
         chapters: chapters,
-        offline: storedItem != null || chapters.isNotEmpty,
         supportsContent: item.sourceId != 'bangumi-anime',
       );
     } catch (_) {
@@ -939,7 +903,6 @@ class _DetailPageState extends ConsumerState<DetailPage> {
       item: item,
       sourceName: _data.sourceName,
       chapters: _data.chapters,
-      offline: _data.offline,
       supportsContent: _data.supportsContent,
     );
     final sourceSnapshot = _isAnimeSite
@@ -1106,7 +1069,11 @@ class _DetailPageState extends ConsumerState<DetailPage> {
               if (item.type != MediaType.anime || _animeSection == 'info') ...[
                 for (final section in <Widget>[
                   if (item.type == MediaType.anime && !_isAnimeSite)
-                    _AnimeHero(item: item, onPlay: _chooseSource)
+                    _AnimeHero(
+                      item: item,
+                      coverUrl: _animeHeroCover,
+                      onPlay: _chooseSource,
+                    )
                   else if (_isAnimeSite)
                     Padding(
                       padding: const EdgeInsets.symmetric(
@@ -1117,19 +1084,13 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           FilledButton.icon(
-                            onPressed: _playbackOwner == null
-                                ? _playSite
-                                : null,
+                            onPressed: _playSite,
                             icon: const Icon(Icons.play_arrow),
-                            label: Text(
-                              _playbackOwner == null ? '开始观看' : '获取剧集…',
-                            ),
+                            label: const Text('开始观看'),
                           ),
                           IconButton(
                             tooltip: '更换来源',
-                            onPressed: _playbackOwner == null
-                                ? _chooseSource
-                                : null,
+                            onPressed: _chooseSource,
                             icon: const Icon(Icons.travel_explore),
                           ),
                           AnimeCollectionButton(item: associated ?? item),
@@ -1207,36 +1168,20 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                       item: item,
                       onSourceChanged: _refreshDetails,
                     ),
-                  if (_metadataBusy && item.type != MediaType.manga)
-                    const ListTile(
-                      leading: SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2),
+                  if (_metadataError != null && item.type == MediaType.anime)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+                      child: Text(
+                        '资料更新失败 · 下拉重试',
+                        style: Theme.of(context).textTheme.bodySmall,
                       ),
-                      title: Text('补全资料'),
                     ),
-                  if (_metadataError != null && item.type != MediaType.manga)
+                  if (_metadataError != null && item.type == MediaType.novel)
                     _DetailLoadFailure(
                       title: '资料暂不可用',
                       error: _metadataError!,
                       retryLabel: '重试资料',
-                      onRetry: () {
-                        final refreshed = _load(refresh: true);
-                        setState(() {
-                          _future = refreshed;
-                        });
-                      },
-                    ),
-                  if (_directoryBusy &&
-                      (item.type != MediaType.novel || _novelSection == 2))
-                    const ListTile(
-                      leading: SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                      title: Text('获取目录'),
+                      onRetry: _refreshDetails,
                     ),
                   if (_directoryError != null &&
                       (item.type != MediaType.novel || _novelSection == 2))
@@ -1244,17 +1189,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                       title: '目录更新失败',
                       error: _directoryError!,
                       retryLabel: '重试目录',
-                      onRetry: () {
-                        final refreshed = _load(refresh: true);
-                        setState(() {
-                          _future = refreshed;
-                        });
-                      },
-                    ),
-                  if (data.offline && !_metadataBusy)
-                    const ListTile(
-                      leading: Icon(Icons.offline_pin_outlined),
-                      title: Text('正在显示本机缓存'),
+                      onRetry: _refreshDetails,
                     ),
                 ])
                   SliverToBoxAdapter(child: section),
@@ -1295,7 +1230,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                       overview: _animeOverview,
                       embedded: true,
                       showSectionSelector: false,
-                      refreshRevision: _refreshRevision,
+                      overviewPending: _metadataBusy && _animeOverview == null,
                     )
                   else if (item.type == MediaType.anime &&
                       item.description?.isNotEmpty == true)
@@ -1320,7 +1255,6 @@ class _DetailData {
     this.item,
     this.sourceName = '',
     this.chapters = const <Chapter>[],
-    this.offline = false,
     this.supportsContent = true,
   });
 
@@ -1328,8 +1262,6 @@ class _DetailData {
   final String sourceName;
   final List<Chapter> chapters;
 
-  /// 来源取数失败、改用本地缓存渲染（下载过的作品断网仍可进入阅读）。
-  final bool offline;
   final bool supportsContent;
 }
 
@@ -1366,7 +1298,17 @@ class _ChapterSection extends StatelessWidget {
 
     if (chapters.isEmpty) {
       if (loading) {
-        return const SliverToBoxAdapter(child: SizedBox.shrink());
+        return const SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.all(24),
+            child: Center(
+              child: SizedBox.square(
+                dimension: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+          ),
+        );
       }
       // Only a successful directory request may offer an empty-state search.
       if (loadError == null) {

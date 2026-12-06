@@ -1,8 +1,13 @@
 part of 'detail_page.dart';
 
 class _AnimeHero extends StatelessWidget {
-  const _AnimeHero({required this.item, required this.onPlay});
+  const _AnimeHero({
+    required this.item,
+    required this.coverUrl,
+    required this.onPlay,
+  });
   final MediaItem item;
+  final String? coverUrl;
   final VoidCallback onPlay;
 
   @override
@@ -15,9 +20,11 @@ class _AnimeHero extends StatelessWidget {
         child: Stack(
           children: [
             Positioned.fill(
-              child: Opacity(
-                opacity: 0.12,
-                child: MediaCover(url: item.coverUrl),
+              child: RepaintBoundary(
+                child: Opacity(
+                  opacity: 0.12,
+                  child: MediaCover(url: coverUrl, sourceId: item.sourceId),
+                ),
               ),
             ),
             Padding(
@@ -33,7 +40,10 @@ class _AnimeHero extends StatelessWidget {
                         child: SizedBox(
                           width: 88,
                           height: 132,
-                          child: MediaCover(url: item.coverUrl),
+                          child: MediaCover(
+                            url: coverUrl,
+                            sourceId: item.sourceId,
+                          ),
                         ),
                       ),
                       const SizedBox(width: 16),
@@ -188,6 +198,7 @@ class _MangaHeader extends StatelessWidget {
                   child: MediaCover(
                     url: item.coverUrl,
                     sourceId: item.sourceId,
+                    keepFrame: true,
                   ),
                 ),
               ),
@@ -292,7 +303,11 @@ class _NovelBookHeader extends StatelessWidget {
                       .clamp(82, 144)
                       .toDouble() *
                   1.42,
-              child: MediaCover(url: item.coverUrl, sourceId: item.sourceId),
+              child: MediaCover(
+                url: item.coverUrl,
+                sourceId: item.sourceId,
+                keepFrame: true,
+              ),
             ),
           ),
           const SizedBox(width: 16),
@@ -432,7 +447,7 @@ class _ReadContinueButtonState extends ConsumerState<_ReadContinueButton> {
         label: Text(
           target < 0
               ? widget.loading
-                    ? '正在读取章节'
+                    ? '开始阅读'
                     : '暂无可读章节'
               : '${continuing ? '继续' : '开始'}阅读',
         ),

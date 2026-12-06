@@ -36,6 +36,7 @@ class _NovelChannel {
   bool started = false;
   bool ended = false;
   bool replaceOnSuccess = false;
+  bool pullRefreshing = false;
   String? error;
   SourceErrorType? errorType;
   bool needsLogin = false;
@@ -79,6 +80,7 @@ class _NovelDiscoveryViewState extends ConsumerState<NovelDiscoveryView> {
     DiscoverFeed feed,
     _NovelChannel channel, {
     bool reset = false,
+    bool pull = false,
   }) async {
     if (channel.loading && !reset) return;
     if (channel.ended && !reset) return;
@@ -94,6 +96,7 @@ class _NovelDiscoveryViewState extends ConsumerState<NovelDiscoveryView> {
     final replacing = channel.replaceOnSuccess;
     setState(() {
       channel.loading = true;
+      channel.pullRefreshing = pull;
       channel.started = true;
       channel.error = null;
       channel.errorType = null;
@@ -190,6 +193,7 @@ class _NovelDiscoveryViewState extends ConsumerState<NovelDiscoveryView> {
         channel.started = false;
         channel.ended = false;
         channel.replaceOnSuccess = false;
+        channel.pullRefreshing = false;
         channel.error = null;
         channel.errorType = null;
         channel.needsLogin = false;
@@ -321,7 +325,8 @@ class _NovelDiscoveryViewState extends ConsumerState<NovelDiscoveryView> {
         const Divider(),
         Expanded(
           child: RefreshIndicator(
-            onRefresh: () => _load(entry, feed, channel, reset: true),
+            onRefresh: () =>
+                _load(entry, feed, channel, reset: true, pull: true),
             child: LoadMoreOnScroll(
               onLoadMore: () {
                 if (channel.error == null &&
@@ -349,8 +354,11 @@ class _NovelDiscoveryViewState extends ConsumerState<NovelDiscoveryView> {
                     padding: const EdgeInsets.all(24),
                     child: Column(
                       children: [
-                        if (channel.loading)
-                          const CircularProgressIndicator()
+                        if (channel.loading && !channel.pullRefreshing)
+                          const SizedBox.square(
+                            dimension: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
                         else if (channel.error != null) ...[
                           const Icon(Icons.cloud_off_outlined, size: 32),
                           const SizedBox(height: 12),
