@@ -57,6 +57,34 @@ part 'detail_chapter_actions.dart';
 
 const _downloadQualityPreferenceKey = 'downloads.animeQuality';
 
+final _missingAnimeSiteProvider = FutureProvider.autoDispose
+    .family<MediaItem?, MediaItem>((ref, subject) async {
+      final identity = ref.watch(animeIdentityRepositoryProvider);
+      final sources = ref.watch(sourcesProvider);
+      final snapshot = sources.asData?.value;
+      if (sources.isLoading || snapshot == null) return null;
+      AnimeSourceLinkRow? last;
+      for (final link in await identity.links(subject)) {
+        final used = link.selectedAt;
+        if (link.remoteId != null &&
+            used != null &&
+            (last == null || used.isAfter(last.selectedAt!))) {
+          last = link;
+        }
+      }
+      final lastUsed = last;
+      if (lastUsed == null ||
+          snapshot.enabledEntries.any(
+            (entry) =>
+                entry.descriptor.id == lastUsed.sourceId &&
+                entry.descriptor.type == MediaType.anime &&
+                entry.supports(SourceCapability.content),
+          )) {
+        return null;
+      }
+      return identity.candidateFor(lastUsed);
+    });
+
 /// 详情页：作品信息 + 章节目录。
 ///
 /// 列表页带来的信息往往不全（封面尺寸、简介、标签常缺失），
@@ -462,9 +490,13 @@ class _DetailPageState extends ConsumerState<DetailPage> {
               return;
             }
             bool sourceStillActive() =>
-                ref.read(sourcesProvider).asData?.value.enabledEntries.any(
-                  (candidate) => _sameAnimeSource(candidate, entry),
-                ) == true;
+                ref
+                    .read(sourcesProvider)
+                    .asData
+                    ?.value
+                    .enabledEntries
+                    .any((candidate) => _sameAnimeSource(candidate, entry)) ==
+                true;
             if (!sourceStillActive()) {
               throw StateError('该播放来源已停用或更新，请重新加载');
             }
@@ -1092,6 +1124,9 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     final associated = item.sourceId == 'bangumi-anime'
         ? item
         : association?.asData?.value;
+    final missingAnimeSite = item.sourceId == 'bangumi-anime'
+        ? ref.watch(_missingAnimeSiteProvider(widget.item)).asData?.value
+        : null;
     final commentSubject =
         associated?.sourceId == 'bangumi-anime' &&
             associated?.type == MediaType.anime &&
@@ -1233,6 +1268,20 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                 for (final section in <Widget>[
                   if (item.type == MediaType.anime && !_isAnimeSite)
                     _AnimeHero(item: item, onPlay: _chooseSource)
+                  else if (_isAnimeSite)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.lg,
+                      ),
+                      child: Wrap(
+                        spacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          AnimeCollectionButton(item: associated ?? item),
+                          _AddRouteButton(item: associated ?? item),
+                        ],
+                      ),
+                    )
                   else if (item.type == MediaType.manga)
                     _MangaHeader(
                       data: data,
@@ -1289,7 +1338,11 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                       item: item,
                       refreshRevision: _refreshRevision,
                     ),
-                  if (item.type == MediaType.manga && _metadataError != null)
+                  if ((item.type == MediaType.manga &&
+                          _metadataError != null) ||
+                      (_isAnimeSite &&
+                          sourceSnapshot != null &&
+                          sourceEntry == null))
                     MissingSourceNotice(
                       key: ValueKey((
                         'missing-source',
@@ -1298,6 +1351,19 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                       )),
                       item: item,
                       onSourceChanged: _refreshDetails,
+                    ),
+                  if (missingAnimeSite case final missing?)
+                    MissingSourceNotice(
+                      key: ValueKey((
+                        'missing-playback-source',
+                        missing.sourceId,
+                        missing.remoteId,
+                      )),
+                      item: missing,
+                      replaceAnimeDetail: false,
+                      onSourceChanged: () => ref.invalidate(
+                        _missingAnimeSiteProvider(widget.item),
+                      ),
                     ),
                   if (_metadataBusy && item.type != MediaType.manga)
                     const ListTile(
