@@ -143,13 +143,11 @@ class MissingSourceNotice extends ConsumerStatefulWidget {
   const MissingSourceNotice({
     super.key,
     required this.item,
-    this.replaceAnimeDetail = true,
     this.onSourceChanged,
   });
 
   final MediaItem item;
   final VoidCallback? onSourceChanged;
-  final bool replaceAnimeDetail;
 
   @override
   ConsumerState<MissingSourceNotice> createState() =>
@@ -175,12 +173,7 @@ class _MissingSourceNoticeState extends ConsumerState<MissingSourceNotice> {
   }
 
   Future<void> _open() async {
-    final changed = await showMissingSourceAction(
-      context,
-      ref,
-      widget.item,
-      replaceAnimeDetail: widget.replaceAnimeDetail,
-    );
+    final changed = await showMissingSourceAction(context, ref, widget.item);
     if (!mounted) return;
     setState(() {
       _future = _missingSourceInfo(ref, widget.item);
@@ -226,9 +219,8 @@ class _MissingSourceNoticeState extends ConsumerState<MissingSourceNotice> {
 Future<bool> showMissingSourceAction(
   BuildContext context,
   WidgetRef ref,
-  MediaItem item, {
-  bool replaceAnimeDetail = true,
-}) async {
+  MediaItem item,
+) async {
   final info = await _missingSourceInfo(ref, item);
   if (!context.mounted || info == null) return false;
   final action = await showDialog<String>(
@@ -296,12 +288,7 @@ Future<bool> showMissingSourceAction(
   if (item.type == MediaType.anime) {
     final selected = await showAnimeSources(context, item);
     if (selected != null && context.mounted) {
-      final location = AppRoutes.detailFor(selected);
-      if (replaceAnimeDetail) {
-        context.pushReplacement(location, extra: selected);
-      } else {
-        await context.push<void>(location, extra: selected);
-      }
+      await context.push<void>(AppRoutes.player, extra: selected);
     }
     return selected != null;
   }

@@ -609,8 +609,10 @@ void main() {
     expect(selected, isNull);
     await tester.tap(find.text('第51集'));
     expect(selected, 50);
+    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('列表乙 · 10'));
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(find.text('选集 · 10 集'), findsOneWidget);
     expect(find.text('第51集'), findsNothing);
   });

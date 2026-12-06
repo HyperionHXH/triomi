@@ -125,7 +125,7 @@ class _Sources extends SourceRegistryController {
 }
 
 void main() {
-  testWidgets('详情选择真实站点结果后先选集再进入播放器，保留公开资料身份', (tester) async {
+  testWidgets('选站直接进入播放器并恢复本站剧集，返回原资料', (tester) async {
     final db = openTestDatabase();
     final site = _Site();
     final sources = _Sources(site);
@@ -139,6 +139,12 @@ void main() {
       chapters: cached,
     );
     await identity.recordSelection(site.item, cached.first);
+    await library.recordHistory(
+      sourceId: site.item.sourceId,
+      remoteId: site.item.remoteId,
+      chapter: cached[1],
+      position: 45,
+    );
     site.directoryRequests = 0;
     PlayerArgs? opened;
     final http = FakeHttpClient(
@@ -157,10 +163,6 @@ void main() {
         GoRoute(
           path: '/',
           builder: (_, _) => const DetailPage(item: subject),
-        ),
-        GoRoute(
-          path: '/anime/detail',
-          builder: (_, state) => DetailPage(item: state.extra! as MediaItem),
         ),
         GoRoute(
           path: AppRoutes.player,
@@ -195,16 +197,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(site.directoryRequests, 0);
     expect(find.text('第二集'), findsNothing);
-    expect(find.byTooltip('选择剧集下载'), findsNothing);
+    expect(find.byTooltip('缓存当前列表'), findsNothing);
     await tester.tap(find.text('开始观看'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('本站作品').last);
     await tester.pumpAndSettle();
-    expect(opened, isNull);
     expect(site.directoryRequests, 1);
-    expect(find.byTooltip('选择剧集下载'), findsOneWidget);
-    await tester.tap(find.text('第二集').last);
-    await tester.pumpAndSettle();
+    expect(opened, isNotNull);
+    expect(site.contentRequests, 0);
     expect(opened!.item.sourceId, 'playable-site');
     expect(opened!.item.remoteId, 'site-work');
     expect(opened!.chapters[opened!.initialIndex].remoteId, 'two');
@@ -216,11 +216,6 @@ void main() {
     router.pop();
     await tester.pumpAndSettle();
     sources.removeSite();
-    await tester.pumpAndSettle();
-    expect(find.text('第二集'), findsNothing);
-    expect(find.byTooltip('选择剧集下载'), findsNothing);
-    expect(find.byTooltip('更换来源'), findsOneWidget);
-    router.pop();
     await tester.pumpAndSettle();
     expect(find.text('开始观看'), findsOneWidget);
     expect(find.text('目录更新失败'), findsNothing);
@@ -935,7 +930,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(source.hitTestable());
       await tester.pumpAndSettle();
-      expect(find.text('选择播放来源'), findsOneWidget);
+      expect(find.text('播放来源'), findsOneWidget);
       expect(site.contentRequests, 0);
     },
   );

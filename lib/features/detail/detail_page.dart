@@ -18,7 +18,6 @@ import '../../core/source/kazumi_source.dart';
 import '../../core/source/source_api.dart';
 import '../../core/source/source_providers.dart';
 import '../../core/source/source_registry.dart';
-import '../../core/storage/preferences.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/app_card.dart';
@@ -40,7 +39,7 @@ import '../novel/export/novel_export_service.dart';
 import '../novel/lk/book_comments_section.dart';
 import '../novel/novel_collection_button.dart';
 import '../novel/reader/novel_reader_page.dart';
-import '../player/episode_selector.dart';
+import '../player/data/anime_playback_catalog.dart';
 import '../player/player_page.dart';
 import '../reader/manga_reader_page.dart';
 import '../reader/manga_reading_order.dart';
@@ -49,13 +48,10 @@ import '../tracking/bind_sheet.dart';
 import 'anime_info_repository.dart';
 import 'anime_info_sheet.dart';
 import 'anime_source_sheet.dart';
-import 'chapter_download_picker.dart';
 
 part 'detail_presentations.dart';
 part 'detail_catalog.dart';
 part 'detail_chapter_actions.dart';
-
-const _downloadQualityPreferenceKey = 'downloads.animeQuality';
 
 final _missingAnimeSiteProvider = FutureProvider.autoDispose
     .family<MediaItem?, MediaItem>((ref, subject) async {
@@ -104,12 +100,10 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     item: widget.item,
     supportsContent: widget.item.sourceId != 'bangumi-anime',
   );
-  _DetailData? _playback;
-  SourceRequestCancellation? _metadataOwner, _directoryOwner;
-  int _generation = 0, _directoryGeneration = 0;
+  SourceRequestCancellation? _metadataOwner, _playbackOwner;
+  int _generation = 0;
   int _readRevision = 0;
   bool _metadataBusy = false, _directoryBusy = false;
-  String? _selectedEpisodeId;
   String? _metadataError, _directoryError;
   Map<String, Object?>? _animeOverview;
   String _animeSection = 'info';
@@ -128,19 +122,14 @@ class _DetailPageState extends ConsumerState<DetailPage> {
   @override
   void initState() {
     super.initState();
-    if (_isAnimeSite) {
-      unawaited(_loadPlayback(widget.item));
-    } else {
-      _future = _load();
-    }
+    _future = _load();
   }
 
   @override
   void dispose() {
     _generation++;
-    _directoryGeneration++;
     _metadataOwner?.cancel();
-    _directoryOwner?.cancel();
+    _playbackOwner?.cancel();
     _scrollController.dispose();
     super.dispose();
   }
@@ -148,18 +137,6 @@ class _DetailPageState extends ConsumerState<DetailPage> {
   bool get _isAnimeSite =>
       widget.item.type == MediaType.anime &&
       widget.item.sourceId != 'bangumi-anime';
-
-  SourceEntry? _animeCatalogSource;
-
-  static bool _sameAnimeSource(SourceEntry a, SourceEntry b) =>
-      a.descriptor.id == b.descriptor.id &&
-      (identical(a.source, b.source) ||
-          a.ruleText != null && a.ruleText == b.ruleText);
-
-  bool _matchesAnimeCatalog(SourceEntry entry) {
-    final loaded = _animeCatalogSource;
-    return loaded != null && _sameAnimeSource(loaded, entry);
-  }
 
   void _publish(_DetailData data, int generation) {
     if (!mounted || generation != _generation) return;
@@ -331,7 +308,9 @@ class _DetailPageState extends ConsumerState<DetailPage> {
       if (!mounted || generation != _generation || owner.cancelled) {
         return _data;
       }
-      await _loadReaderDirectory(detail, entry, generation);
+      if (item.type != MediaType.anime) {
+        await _loadReaderDirectory(detail, entry, generation);
+      }
     } catch (error) {
       if (mounted && generation == _generation && !owner.cancelled) {
         setState(() {
@@ -412,137 +391,38 @@ class _DetailPageState extends ConsumerState<DetailPage> {
   Future<void> _chooseSource() async {
     final selected = await showAnimeSources(context, _data.item ?? widget.item);
     if (!mounted || selected == null) return;
-    final location = AppRoutes.detailFor(selected);
-    if (_isAnimeSite) {
-      if (selected.sourceId == widget.item.sourceId &&
-          selected.remoteId == widget.item.remoteId) {
-        await _loadPlayback(selected);
-      } else {
-        context.pushReplacement(location, extra: selected);
-      }
-    } else {
-      await context.push<void>(location, extra: selected);
+    await context.push<void>(AppRoutes.player, extra: selected);
+    if (mounted && widget.item.sourceId == 'bangumi-anime') {
+      ref.invalidate(_missingAnimeSiteProvider(widget.item));
     }
   }
 
-  Future<void> _loadPlayback(
-    MediaItem item, {
-    String? preferredChapterId,
-  }) async {
-    final generation = ++_directoryGeneration;
-    _directoryOwner?.cancel();
-    final owner = _directoryOwner = SourceRequestCancellation();
-    _animeCatalogSource = null;
-    setState(() {
-      _directoryBusy = true;
-      _directoryError = null;
-      _playback = _DetailData(item: item, sourceName: item.sourceId);
-      _selectedEpisodeId = preferredChapterId;
-    });
-    final library = ref.read(libraryRepositoryProvider);
+  Future<void> _playSite() async {
+    if (_playbackOwner != null) return;
+    final owner = SourceRequestCancellation();
+    setState(() => _playbackOwner = owner);
+    final route = ModalRoute.of(context);
+    PlayerArgs? args;
     try {
-      final cachedItem =
-          await library.itemByKey(item.sourceId, item.remoteId) ?? item;
-      // Cached directories are for history and offline downloads, not an online catalog.
-      final history = await library.lastReadOf(item.sourceId, item.remoteId);
-      if (!mounted || generation != _directoryGeneration) return;
-      setState(() {
-        _selectedEpisodeId = preferredChapterId ?? history?.chapterRemoteId;
-      });
-      await owner
-          .run(() async {
-            final snapshot = await ref.read(sourcesProvider.future);
-            final entry = snapshot.enabledEntries
-                .where((e) => e.descriptor.id == item.sourceId)
-                .firstOrNull;
-            if (entry == null ||
-                entry.descriptor.type != MediaType.anime ||
-                item.type != MediaType.anime ||
-                !entry.supports(SourceCapability.content) ||
-                entry.source is! DetailProvider) {
-              throw StateError('该播放来源已停用或不支持播放');
-            }
-            if (!mounted ||
-                owner.cancelled ||
-                generation != _directoryGeneration) {
-              return;
-            }
-            final source = entry.source as DetailProvider;
-            // A playable provider may need hidden playlist ids from its detail.
-            final detail = await source.detail(cachedItem.sourceSnapshot);
-            if (!mounted ||
-                owner.cancelled ||
-                generation != _directoryGeneration) {
-              return;
-            }
-            if (detail.sourceId != item.sourceId ||
-                detail.remoteId != item.remoteId ||
-                detail.type != MediaType.anime) {
-              throw StateError('播放来源返回的作品身份不一致');
-            }
-            final chapters = await source.chapters(detail.sourceSnapshot);
-            if (chapters.any((chapter) => chapter.sourceId != item.sourceId)) {
-              throw StateError('播放目录包含其他来源的剧集');
-            }
-            if (!mounted ||
-                owner.cancelled ||
-                generation != _directoryGeneration) {
-              return;
-            }
-            bool sourceStillActive() =>
-                ref
-                    .read(sourcesProvider)
-                    .asData
-                    ?.value
-                    .enabledEntries
-                    .any((candidate) => _sameAnimeSource(candidate, entry)) ==
-                true;
-            if (!sourceStillActive()) {
-              throw StateError('该播放来源已停用或更新，请重新加载');
-            }
-            await library.cacheItem(detail);
-            if (owner.cancelled || generation != _directoryGeneration) return;
-            await library.saveChapters(
-              itemSourceId: detail.sourceId,
-              itemRemoteId: detail.remoteId,
-              chapters: chapters,
-            );
-            if (!mounted ||
-                owner.cancelled ||
-                generation != _directoryGeneration) {
-              return;
-            }
-            if (!sourceStillActive()) {
-              throw StateError('该播放来源已停用或更新，请重新加载');
-            }
-            setState(() {
-              _animeCatalogSource = entry;
-              _playback = _DetailData(
-                item: detail,
-                sourceName: entry.descriptor.name,
-                chapters: chapters,
-              );
-              _data = _DetailData(item: detail, supportsContent: false);
-            });
-          })
-          .timeout(
-            const Duration(seconds: 15),
-            onTimeout: () => throw TimeoutException('播放目录请求超时'),
-          );
+      args = await loadAnimePlayback(
+        ref,
+        _data.item ?? widget.item,
+        owner: owner,
+      );
     } catch (error) {
-      if (mounted && generation == _directoryGeneration && !owner.cancelled) {
-        final message = error is SourceException
-            ? error.userMessage
-            : SourceException.sanitizeMessage('$error');
-        setState(
-          () => _directoryError = message.replaceFirst('Bad state: ', ''),
+      if (mounted && route?.isCurrent != false) {
+        _toast(
+          error is SourceException
+              ? error.userMessage
+              : SourceException.sanitizeMessage('$error')
+                    .replaceFirst('Bad state: ', ''),
         );
-        owner.cancel();
       }
     } finally {
-      if (mounted && generation == _directoryGeneration) {
-        setState(() => _directoryBusy = false);
-      }
+      if (mounted) setState(() => _playbackOwner = null);
+    }
+    if (mounted && route?.isCurrent != false && args != null) {
+      await context.push<void>(AppRoutes.player, extra: args);
     }
   }
 
@@ -571,9 +451,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
   }
 
   String _describe(Object error, SourceEntry entry) => error is SourceException
-      ? (widget.item.type == MediaType.anime
-            ? '${entry.descriptor.name}：${error.userMessage}，可以重试或选择其他播放来源'
-            : SourceRegistry.describeError(error, entry.descriptor.name))
+      ? SourceRegistry.describeError(error, entry.descriptor.name)
       : '${entry.descriptor.name}：$error';
 
   // Download selected readable chapters; whole-book file downloads remain a
@@ -583,9 +461,6 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     List<Chapter>? expectedChapters,
     int? expectedGeneration,
   }) {
-    if (widget.item.type == MediaType.anime) {
-      return _performDownloadOffline(selectedChapterIds: selectedChapterIds);
-    }
     final ids = selectedChapterIds == null
         ? null
         : Set<String>.of(selectedChapterIds);
@@ -632,9 +507,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
       _toast('本地漫画无需网络下载；图片缺失时请恢复包含媒体的备份或重新导入原始文件');
       return;
     }
-    final data = widget.item.type == MediaType.anime
-        ? _playback ?? _data
-        : await (_future ?? _load());
+    final data = await (_future ?? _load());
     if (!mounted) return;
     if (expectedChapters != null &&
         (!identical(expectedChapters, data.chapters) ||
@@ -647,9 +520,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
       _toast('还没有拿到章节目录，无法下载');
       return;
     }
-    final catalogGeneration = item.type == MediaType.anime
-        ? _directoryGeneration
-        : _generation;
+    final catalogGeneration = _generation;
     final origin = ref
         .read(sourcesProvider)
         .asData
@@ -664,33 +535,13 @@ class _DetailPageState extends ConsumerState<DetailPage> {
         .firstOrNull;
     if (origin == null ||
         !data.supportsContent ||
-        !(item.type == MediaType.anime
-            ? _matchesAnimeCatalog(origin)
-            : identical(origin.source, _readerCatalogSource))) {
+        !identical(origin.source, _readerCatalogSource)) {
       _toast('当前来源不可下载，请启用来源并刷新目录后再试');
       return;
     }
-    final unit = item.type == MediaType.anime ? '集' : '章';
     final eligible = _downloadableChapterIds(item, data.chapters);
     final Set<String>? selection;
-    int? quality;
-    if (item.type == MediaType.anime) {
-      final probe = ref.read(downloadQualityProbeProvider);
-      final prefs = ref.read(preferencesProvider);
-      final source = origin.source;
-      final picked = await showChapterDownloadPicker(
-        context,
-        item: item,
-        chapters: data.chapters,
-        supportsContent: data.supportsContent,
-        preferredHeight: prefs.get<int>(_downloadQualityPreferenceKey) ?? 1080,
-        probeQuality: source is ContentProvider
-            ? (chapter, owner) => probe(source, chapter, owner)
-            : null,
-      );
-      selection = picked?.ids;
-      quality = picked?.height;
-    } else if (selectedChapterIds != null) {
+    if (selectedChapterIds != null) {
       selection = selectedChapterIds;
     } else {
       final action = await showModalBottomSheet<String>(
@@ -739,7 +590,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
             chapter.remoteId,
       };
     }
-    if (!mounted || selection == null) return;
+    if (!mounted) return;
     if (selection.isEmpty) {
       _toast('没有未读章节需要下载');
       return;
@@ -761,7 +612,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
               .length
         : 0;
 
-    final confirmed = item.type == MediaType.anime || selectedChapterIds != null
+    final confirmed = selectedChapterIds != null
         ? true
         : await showDialog<bool>(
             context: context,
@@ -786,50 +637,42 @@ class _DetailPageState extends ConsumerState<DetailPage> {
             ),
           );
     if (confirmed != true || !mounted) return;
-    final preferredHeight = quality == 0 ? null : quality;
     // Keep active and completed queue entries untouched on repeated requests.
     final resumable = <int>[];
-    if (item.type != MediaType.anime) {
-      final existing = await ref
-          .read(downloadRepositoryProvider)
-          .listForItem(item.sourceId, item.remoteId);
-      downloadable.removeAll({
-        for (final row in existing)
-          if (row.status == 'done' ||
-              row.status == 'queued' ||
-              row.status == 'running')
-            row.chapterRemoteId,
-      });
-      resumable.addAll([
-        for (final row in existing)
-          if (row.chapterSourceId == item.sourceId &&
-              downloadable.contains(row.chapterRemoteId) &&
-              (row.status == 'paused' || row.status == 'failed'))
-            row.id,
-      ]);
-      if (downloadable.isEmpty) {
-        _toast('所选章节已下载或已在队列中');
-        return;
-      }
+    final existing = await ref
+        .read(downloadRepositoryProvider)
+        .listForItem(item.sourceId, item.remoteId);
+    downloadable.removeAll({
+      for (final row in existing)
+        if (row.status == 'done' ||
+            row.status == 'queued' ||
+            row.status == 'running')
+          row.chapterRemoteId,
+    });
+    resumable.addAll([
+      for (final row in existing)
+        if (row.chapterSourceId == item.sourceId &&
+            downloadable.contains(row.chapterRemoteId) &&
+            (row.status == 'paused' || row.status == 'failed'))
+          row.id,
+    ]);
+    if (downloadable.isEmpty) {
+      _toast('所选章节已下载或已在队列中');
+      return;
     }
     final snapshot = await ref.read(sourcesProvider.future);
     if (!mounted) return;
-    final current = item.type == MediaType.anime ? _playback : _data;
-    if (catalogGeneration !=
-            (item.type == MediaType.anime
-                ? _directoryGeneration
-                : _generation) ||
-        current?.item?.sourceId != item.sourceId ||
-        current?.item?.remoteId != item.remoteId ||
-        !identical(current?.chapters, data.chapters) ||
+    final current = _data;
+    if (catalogGeneration != _generation ||
+        current.item?.sourceId != item.sourceId ||
+        current.item?.remoteId != item.remoteId ||
+        !identical(current.chapters, data.chapters) ||
         !snapshot.enabledEntries.any(
           (entry) =>
               entry.descriptor.id == item.sourceId &&
               entry.descriptor.type == item.type &&
               entry.supports(SourceCapability.content) &&
-              (item.type == MediaType.anime
-                  ? _sameAnimeSource(entry, origin)
-                  : identical(entry.source, origin.source)),
+              identical(entry.source, origin.source),
         )) {
       _toast('来源或目录已改变，请重新选择下载章节');
       return;
@@ -839,20 +682,14 @@ class _DetailPageState extends ConsumerState<DetailPage> {
       item: item,
       chapters: data.chapters,
       selectedChapterIds: downloadable,
-      preferredHeight: preferredHeight,
     );
-    if (quality != null && mounted) {
-      await ref
-          .read(preferencesProvider)
-          .set(_downloadQualityPreferenceKey, quality);
-    }
     // Enqueue is committed after the guards above. Finish with this captured
     // controller even if the page leaves or refreshes while it awaits storage:
     // only resumeEntry clears a user pause's in-memory stop marker.
     for (final id in resumable) {
       await controller.resumeEntry(id);
     }
-    _toast('已加入下载队列：$queued $unit');
+    _toast('已加入下载队列：$queued 章');
   }
 
   Future<void> _export({required bool epub}) async {
@@ -1002,9 +839,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     try {
       final snapshot = await ref.read(sourcesProvider.future);
       final source = snapshot.enabledEntries
-          .where(
-            (e) => e.descriptor.id == (_playback?.item ?? widget.item).sourceId,
-          )
+          .where((entry) => entry.descriptor.id == widget.item.sourceId)
           .firstOrNull
           ?.source;
       if (source is! KazumiSource) {
@@ -1013,7 +848,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
       }
       final saved = await source.openWebSession();
       if (!mounted || !saved) return;
-      await _loadPlayback(_playback?.item ?? widget.item);
+      await _refreshDetails();
     } catch (_) {
       _toast('当前平台无法打开站点验证；未宣称验证成功');
     }
@@ -1068,10 +903,6 @@ class _DetailPageState extends ConsumerState<DetailPage> {
 
   Future<void> _refreshDetails() async {
     if (_metadataBusy || _directoryBusy) return;
-    if (_isAnimeSite) {
-      await _loadPlayback(widget.item, preferredChapterId: _selectedEpisodeId);
-      return;
-    }
     final refreshed = _load(refresh: true);
     setState(() {
       _future = refreshed;
@@ -1111,13 +942,6 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     final sourceEntry = sourceSnapshot?.enabledEntries
         .where((entry) => entry.descriptor.id == widget.item.sourceId)
         .firstOrNull;
-    final activeAnimeSource =
-        sourceEntry != null && _matchesAnimeCatalog(sourceEntry);
-    final playable = item.type != MediaType.anime
-        ? data
-        : activeAnimeSource
-        ? _playback
-        : null;
     final association = item.type == MediaType.anime
         ? ref.watch(animeSubjectProvider(item))
         : null;
@@ -1193,7 +1017,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
               const PopupMenuItem(value: 'copy', child: Text('更换来源')),
             if (item.type == MediaType.novel)
               const PopupMenuItem(value: 'tracking', child: Text('阅读追踪')),
-            if ((_playback?.item ?? item).sourceId.startsWith('kazumi:'))
+            if (item.sourceId.startsWith('kazumi:'))
               const PopupMenuItem(value: 'site', child: Text('打开站点人工验证')),
           ],
         ),
@@ -1277,6 +1101,22 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                         spacing: 8,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
+                          FilledButton.icon(
+                            onPressed: _playbackOwner == null
+                                ? _playSite
+                                : null,
+                            icon: const Icon(Icons.play_arrow),
+                            label: Text(
+                              _playbackOwner == null ? '开始观看' : '获取剧集…',
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: '更换来源',
+                            onPressed: _playbackOwner == null
+                                ? _chooseSource
+                                : null,
+                            icon: const Icon(Icons.travel_explore),
+                          ),
                           AnimeCollectionButton(item: associated ?? item),
                           _AddRouteButton(item: associated ?? item),
                         ],
@@ -1360,7 +1200,6 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                         missing.remoteId,
                       )),
                       item: missing,
-                      replaceAnimeDetail: false,
                       onSourceChanged: () => ref.invalidate(
                         _missingAnimeSiteProvider(widget.item),
                       ),
@@ -1386,47 +1225,6 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                         });
                       },
                     ),
-                  if (_isAnimeSite)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: AppSpacing.lg,
-                      ),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              sourceEntry?.descriptor.name ?? '播放来源',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: '更换来源',
-                            onPressed: _chooseSource,
-                            icon: const Icon(Icons.travel_explore),
-                          ),
-                          if (playable != null && playable.chapters.isNotEmpty)
-                            IconButton(
-                              key: const ValueKey('detail-chapter-download'),
-                              tooltip: '选择剧集下载',
-                              onPressed: _downloadOffline,
-                              icon: const Icon(Icons.download_outlined),
-                            ),
-                        ],
-                      ),
-                    ),
-                  if (_isAnimeSite &&
-                      !_directoryBusy &&
-                      _directoryError == null &&
-                      !activeAnimeSource &&
-                      _animeCatalogSource != null)
-                    ListTile(
-                      title: const Text('播放来源已停用、移除或更新'),
-                      trailing: TextButton(
-                        onPressed: () => _loadPlayback(widget.item),
-                        child: const Text('重新加载'),
-                      ),
-                    ),
                   if (_directoryBusy &&
                       (item.type != MediaType.novel || _novelSection == 2))
                     const ListTile(
@@ -1444,14 +1242,10 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                       error: _directoryError!,
                       retryLabel: '重试目录',
                       onRetry: () {
-                        if (_isAnimeSite) {
-                          unawaited(_loadPlayback(widget.item));
-                        } else {
-                          final refreshed = _load(refresh: true);
-                          setState(() {
-                            _future = refreshed;
-                          });
-                        }
+                        final refreshed = _load(refresh: true);
+                        setState(() {
+                          _future = refreshed;
+                        });
                       },
                     ),
                   if (data.offline && !_metadataBusy)
@@ -1461,49 +1255,28 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                     ),
                 ])
                   SliverToBoxAdapter(child: section),
-                if (playable != null &&
-                    (item.type != MediaType.novel || _novelSection == 2))
+                if (item.type == MediaType.manga ||
+                    (item.type == MediaType.novel && _novelSection == 2))
                   _ChapterSection(
-                    item: playable.item,
-                    chapters: playable.chapters,
-                    supportsContent: playable.supportsContent,
+                    item: item,
+                    chapters: data.chapters,
+                    supportsContent: data.supportsContent,
                     loading: _directoryBusy,
                     loadError: _directoryError,
-                    selectedChapterId: item.type == MediaType.anime
-                        ? _selectedEpisodeId
-                        : null,
-                    onSelected: _isAnimeSite
-                        ? (id) => setState(() => _selectedEpisodeId = id)
-                        : null,
-                    allowOpen: !_isAnimeSite
-                        ? null
-                        : () {
-                            final current = ref
-                                .read(sourcesProvider)
-                                .asData
-                                ?.value;
-                            final ready =
-                                current?.enabledEntries.any(
-                                  _matchesAnimeCatalog,
-                                ) ==
-                                true;
-                            if (!ready) _toast('播放来源已停用或更新');
-                            return ready;
-                          },
                     onDownload:
-                        playable.supportsContent &&
-                            playable.chapters.isNotEmpty &&
+                        data.supportsContent &&
+                            data.chapters.isNotEmpty &&
                             item.sourceId != 'local-comic' &&
                             item.type == MediaType.manga
                         ? _downloadOffline
                         : null,
                     onDownloadSelection:
-                        playable.supportsContent &&
-                            playable.chapters.isNotEmpty &&
+                        data.supportsContent &&
+                            data.chapters.isNotEmpty &&
                             item.sourceId != 'local-comic'
                         ? (ids) => _downloadOffline(
                             selectedChapterIds: ids,
-                            expectedChapters: playable.chapters,
+                            expectedChapters: data.chapters,
                             expectedGeneration: readerCatalogGeneration,
                           )
                         : null,
@@ -1564,13 +1337,10 @@ class _ChapterSection extends StatelessWidget {
     required this.supportsContent,
     this.loadError,
     this.loading = false,
-    this.selectedChapterId,
-    this.onSelected,
     this.onDownload,
     this.onDownloadSelection,
     this.onReturned,
     this.historyRevision = 0,
-    this.allowOpen,
   });
 
   final MediaItem? item;
@@ -1581,43 +1351,15 @@ class _ChapterSection extends StatelessWidget {
   /// 取决于它：成功但空 → 引导搜索；失败 → 不把失败伪装成空目录。
   final String? loadError;
   final bool loading;
-  final String? selectedChapterId;
-  final ValueChanged<String>? onSelected;
   final VoidCallback? onDownload;
   final ValueChanged<Set<String>>? onDownloadSelection;
   final VoidCallback? onReturned;
   final int historyRevision;
-  final bool Function()? allowOpen;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final palette = context.palette;
-
-    if (item?.type == MediaType.anime &&
-        supportsContent &&
-        chapters.isNotEmpty) {
-      return SliverToBoxAdapter(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              EpisodeSelector(
-                key: ValueKey(
-                  '${item?.sourceId}:${item?.remoteId}:$selectedChapterId',
-                ),
-                currentIndex: chapters.indexWhere(
-                  (chapter) => chapter.remoteId == selectedChapterId,
-                ),
-                chapters: chapters,
-                onSelected: (index) => _openChapter(context, index),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
 
     if (chapters.isEmpty) {
       if (loading) {
@@ -1717,25 +1459,10 @@ class _ChapterSection extends StatelessWidget {
         chapters[index].sourceId != target.sourceId) {
       return;
     }
-    if (allowOpen?.call() == false) return;
-    onSelected?.call(chapters[index].remoteId);
-
     if (target.type == MediaType.manga) {
       await context.push<void>(
         AppRoutes.reader,
         extra: MangaReaderArgs(
-          item: target,
-          chapters: chapters,
-          initialIndex: index,
-        ),
-      );
-      return;
-    }
-
-    if (target.type == MediaType.anime) {
-      await context.push<void>(
-        AppRoutes.player,
-        extra: PlayerArgs(
           item: target,
           chapters: chapters,
           initialIndex: index,

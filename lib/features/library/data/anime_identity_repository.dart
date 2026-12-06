@@ -166,15 +166,6 @@ class AnimeIdentityRepository {
     );
   }
 
-  Future<bool> shouldResetPosition(MediaItem item) async {
-    final subject = await subjectFor(item);
-    if (subject == null || subject.sourceId == item.sourceId) return false;
-    final previous = await lastSelection(subject);
-    return previous == null ||
-        previous.item.sourceId != item.sourceId ||
-        previous.item.remoteId != item.remoteId;
-  }
-
   Future<void> recordSelection(MediaItem item, Chapter chapter) async {
     final subject = await subjectFor(item);
     if (subject == null || subject.sourceId == item.sourceId) return;

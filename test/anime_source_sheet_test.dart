@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:drift/drift.dart' show BooleanExpressionOperators;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,11 +9,15 @@ import 'package:triomi/core/models/chapter.dart';
 import 'package:triomi/core/models/media_item.dart';
 import 'package:triomi/core/models/media_type.dart';
 import 'package:triomi/core/models/source_descriptor.dart';
+import 'package:triomi/core/source/http_client.dart';
+import 'package:triomi/core/source/kazumi_source.dart';
 import 'package:triomi/core/source/source_api.dart';
 import 'package:triomi/core/source/source_providers.dart';
 import 'package:triomi/core/source/source_registry.dart';
 import 'package:triomi/features/detail/anime_source_sheet.dart';
 import 'package:triomi/features/library/data/anime_identity_repository.dart';
+import 'package:triomi/features/library/data/library_repository.dart';
+import 'package:triomi/features/player/player_page.dart';
 
 import 'fixtures/test_database.dart';
 
@@ -27,10 +30,18 @@ const item = MediaItem(
 );
 
 class TestSource implements SearchProvider, DetailProvider, ContentProvider {
-  TestSource(this.id, this.searcher, {this.playable = true});
+  TestSource(
+    this.id,
+    this.searcher, {
+    this.playable = true,
+    this.chapterList,
+    this.detailAction,
+  });
   final String id;
   final Future<List<MediaItem>> Function(String) searcher;
   final bool playable;
+  final List<Chapter>? chapterList;
+  final Future<void> Function()? detailAction;
   @override
   SourceDescriptor get descriptor => SourceDescriptor(
     id: id,
@@ -49,9 +60,14 @@ class TestSource implements SearchProvider, DetailProvider, ContentProvider {
   Future<List<MediaItem>> search(String keyword, {int page = 1}) =>
       searcher(keyword);
   @override
-  Future<MediaItem> detail(MediaItem item) async => item;
+  Future<MediaItem> detail(MediaItem item) async {
+    await detailAction?.call();
+    return item;
+  }
+
   @override
-  Future<List<Chapter>> chapters(MediaItem item) async => [];
+  Future<List<Chapter>> chapters(MediaItem item) async =>
+      chapterList ?? [Chapter(sourceId: id, remoteId: '1', title: '第1话')];
   @override
   Future<ChapterContent> content(Chapter chapter) => throw UnimplementedError();
   MediaItem result(String title) => MediaItem(
@@ -104,17 +120,10 @@ Widget _app(
   child: MaterialApp(home: home),
 );
 
-Widget harness(List<(TestSource, bool)> sources, {StubSources? controller}) =>
-    _app(
-      sources,
-      const Scaffold(body: AnimeSourceSheet(item: item)),
-      controller: controller,
-    );
-
 Widget pickerHarness(
   List<(TestSource, bool)> sources, {
   StubSources? controller,
-  required ValueChanged<MediaItem?> onSelected,
+  required ValueChanged<PlayerArgs?> onSelected,
 }) => _app(
   sources,
   Scaffold(
@@ -144,12 +153,19 @@ Future<void> pumpUntil(
   expect(complete(), isTrue);
 }
 
+Future<void> openSheet(WidgetTester tester) async {
+  await tester.tap(find.text('打开来源'));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+  await tester.pump();
+}
+
 void main() {
   setUp(() => testDb = openTestDatabase());
   tearDown(() async {
     await testDb.close();
   });
-  testWidgets('只搜索已启用播放来源，单站失败不丢失其他站结果', (tester) async {
+  testWidgets('只搜索已启用且可播放的来源，单站失败不影响其他来源', (tester) async {
     late TestSource good;
     good = TestSource('可用站', (_) async => [good.result('匹配作品')]);
     var excludedRequests = 0;
@@ -163,122 +179,144 @@ void main() {
     }, playable: false);
     final failed = TestSource('失败站', (_) async => throw StateError('offline'));
     await tester.pumpWidget(
-      harness([
+      pickerHarness([
         (good, true),
         (failed, true),
         (disabled, false),
         (metadata, true),
-      ]),
+      ], onSelected: (_) {}),
     );
-    await tester.pumpAndSettle();
+    await openSheet(tester);
+    await pumpUntil(
+      tester,
+      () =>
+          find.text('匹配作品').evaluate().isNotEmpty &&
+          find.text('搜索失败').evaluate().isNotEmpty,
+    );
     expect(find.text('匹配作品'), findsOneWidget);
-    expect(find.textContaining('offline'), findsOneWidget);
+    expect(find.text('可用站'), findsOneWidget);
     expect(excludedRequests, 0);
     expect(find.text('停用站'), findsNothing);
     expect(find.text('资料站'), findsNothing);
+    await tester.tap(find.text('失败站'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('offline'), findsOneWidget);
   });
 
-  testWidgets('选择站点作品直接保存恢复身份，不再显示额外关联确认', (tester) async {
+  testWidgets('首个有结果的来源自动预览，其余来源保持收起', (tester) async {
+    final empty = TestSource('空站', (_) async => []);
+    late TestSource second;
+    second = TestSource('有结果站', (_) async => [second.result('第二条')]);
+    await tester.pumpWidget(
+      pickerHarness([(empty, true), (second, true)], onSelected: (_) {}),
+    );
+    await openSheet(tester);
+    await pumpUntil(tester, () => find.text('第二条').evaluate().isNotEmpty);
+    expect(find.text('第二条'), findsOneWidget);
+    expect(find.text('空站'), findsOneWidget);
+    expect(find.text('有结果站'), findsOneWidget);
+  });
+
+  testWidgets('选择站点作品由加载器保存恢复身份并返回播放参数', (tester) async {
     late TestSource source;
     source = TestSource('站点', (_) async => [source.result('第二季候选')]);
-    await tester.pumpWidget(harness([(source, true)]));
-    await tester.pumpAndSettle();
     final repo = AnimeIdentityRepository(testDb);
     expect(await repo.subjectFor(source.result('第二季候选')), isNull);
+    PlayerArgs? selected;
+    await tester.pumpWidget(
+      pickerHarness([(source, true)], onSelected: (value) => selected = value),
+    );
+    await openSheet(tester);
+    await pumpUntil(tester, () => find.text('第二季候选').evaluate().isNotEmpty);
     await tester.tap(find.text('第二季候选'));
-    await tester.pumpAndSettle();
+    await pumpUntil(tester, () => selected != null);
+    expect(selected!.item.sourceId, source.id);
+    expect(selected!.item.remoteId, '第二季候选');
+    expect(selected!.chapters, isNotEmpty);
+    expect(selected!.initialIndex, 0);
     expect(
       (await repo.subjectFor(source.result('第二季候选')))!.remoteId,
       item.remoteId,
     );
   });
 
-  testWidgets('改名搜索忽略旧请求的晚到结果', (tester) async {
-    final old = Completer<List<MediaItem>>();
+  testWidgets('继续上次播放的剧集', (tester) async {
+    final chapters = [
+      for (var index = 1; index <= 3; index++)
+        Chapter(
+          sourceId: '站点',
+          remoteId: '$index',
+          title: '第$index话',
+          sortIndex: index,
+        ),
+    ];
     late TestSource source;
     source = TestSource(
       '站点',
-      (query) =>
-          query == '原名' ? old.future : Future.value([source.result('新匹配')]),
+      (_) async => [source.result('候选')],
+      chapterList: chapters,
     );
-    await tester.pumpWidget(harness([(source, true)]));
-    await tester.pump();
-    await tester.enterText(find.byType(TextField), '别名');
-    await tester.testTextInput.receiveAction(TextInputAction.done);
-    await tester.pump();
-    expect(find.text('新匹配'), findsOneWidget);
-    old.complete([source.result('过期匹配')]);
-    await tester.pumpAndSettle();
-    expect(find.text('过期匹配'), findsNothing);
-    expect(find.text('新匹配'), findsOneWidget);
+    await LibraryRepository(
+      testDb,
+    ).recordHistory(sourceId: source.id, remoteId: '候选', chapter: chapters[1]);
+    PlayerArgs? selected;
+    await tester.pumpWidget(
+      pickerHarness([(source, true)], onSelected: (value) => selected = value),
+    );
+    await openSheet(tester);
+    await pumpUntil(tester, () => find.text('候选').evaluate().isNotEmpty);
+    await tester.tap(find.text('候选'));
+    await pumpUntil(tester, () => selected != null);
+    expect(selected!.initialIndex, 1);
   });
 
-  testWidgets('每站前三条和展开收起保留所有候选', (tester) async {
+  testWidgets('每个来源只预览首条，展开后可见全部并可收起', (tester) async {
     late TestSource source;
     source = TestSource(
       '站点',
       (_) async => [for (var i = 1; i <= 6; i++) source.result('候选$i')],
     );
-    await tester.pumpWidget(harness([(source, true)]));
-    await tester.pumpAndSettle();
+    await tester.pumpWidget(
+      pickerHarness([(source, true)], onSelected: (_) {}),
+    );
+    await openSheet(tester);
+    await pumpUntil(tester, () => find.text('候选1').evaluate().isNotEmpty);
     expect(find.text('候选1'), findsOneWidget);
-    expect(find.text('候选4'), findsNothing);
-    await tester.ensureVisible(find.text('展开全部 6 个结果'));
+    expect(find.text('候选2'), findsNothing);
     await tester.tap(find.text('展开全部 6 个结果'));
     await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(
-      find.text('候选6'),
-      100,
-      scrollable: find.byType(Scrollable).last,
-    );
     expect(find.text('候选6'), findsOneWidget);
-    await tester.scrollUntilVisible(
-      find.text('收起结果'),
-      100,
-      scrollable: find.byType(Scrollable).last,
-    );
-    await tester.tap(find.text('收起结果'));
+    await tester.ensureVisible(find.text('收起全部 6 个结果'));
+    await tester.tap(find.text('收起全部 6 个结果'));
     await tester.pumpAndSettle();
-    expect(find.text('候选4'), findsNothing);
+    expect(find.text('候选2'), findsNothing);
+    expect(find.text('候选1'), findsOneWidget);
   });
 
-  testWidgets('已移除、停用或已删除作品的最近候选不显示，身份记录保留', (tester) async {
-    late TestSource available;
-    available = TestSource('可用站', (_) async => [available.result('可用候选')]);
-    final removed = TestSource('移除站', (_) async => []);
-    final disabled = TestSource('停用站', (_) async => []);
-    final missing = TestSource('缺作品站', (_) async => []);
+  testWidgets('不再显示最近使用，但保留已存来源关联', (tester) async {
+    final available = TestSource('可用站', (_) async => []);
+    final other = TestSource('另一站', (_) async => []);
     final repo = AnimeIdentityRepository(testDb);
-    await repo.confirm(item, available.result('可用作品'));
-    await repo.confirm(item, missing.result('已删除作品'));
-    await repo.confirm(item, disabled.result('停用作品'));
-    await repo.confirm(item, removed.result('移除作品'));
-    await (testDb.delete(testDb.mediaItems)..where(
-          (t) => t.sourceId.equals(missing.id) & t.remoteId.equals('已删除作品'),
-        ))
-        .go();
+    await repo.confirm(item, available.result('旧作品'));
+    await repo.confirm(item, other.result('另一作品'));
     await tester.pumpWidget(
-      harness([(available, true), (missing, true), (disabled, false)]),
+      pickerHarness([(available, true)], onSelected: (_) {}),
     );
-    await tester.pumpAndSettle();
-    expect(find.text('最近使用 · 可用作品'), findsOneWidget);
-    expect(find.textContaining('已删除作品'), findsNothing);
-    expect(find.textContaining('停用作品'), findsNothing);
-    expect(find.textContaining('移除作品'), findsNothing);
-    expect(find.textContaining('来源已停用或移除'), findsNothing);
+    await openSheet(tester);
+    await pumpUntil(tester, () => find.text('可用站').evaluate().isNotEmpty);
+    expect(find.textContaining('最近使用'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
     expect(
       (await repo.links(item)).map((link) => link.sourceId),
-      containsAll([available.id, missing.id, disabled.id, removed.id]),
+      containsAll([available.id, other.id]),
     );
   });
 
-  testWidgets('选择前重新核对来源，停用后不返回也不写入关联', (tester) async {
+  testWidgets('选择前来源已停用时不返回参数也不写入关联', (tester) async {
     late TestSource source;
     source = TestSource('站点', (_) async => [source.result('候选')]);
-    final repo = AnimeIdentityRepository(testDb);
-    await repo.confirm(item, source.result('最近作品'));
     final controller = StubSources(_snapshot([(source, true)]));
-    MediaItem? selected;
+    PlayerArgs? selected;
     await tester.pumpWidget(
       pickerHarness(
         [(source, true)],
@@ -286,52 +324,40 @@ void main() {
         onSelected: (value) => selected = value,
       ),
     );
-    await tester.tap(find.text('打开来源'));
-    await tester.pumpAndSettle();
-    expect(find.text('最近使用 · 最近作品'), findsOneWidget);
+    await openSheet(tester);
+    await pumpUntil(tester, () => find.text('候选').evaluate().isNotEmpty);
     controller.replace(_snapshot([(source, false)]));
-    await tester.tap(find.text('最近使用 · 最近作品'));
-    await tester.pump();
-    expect(find.textContaining('此播放来源已停用'), findsOneWidget);
-    expect(selected, isNull);
-    await tester.pump(const Duration(seconds: 5));
-    await tester.pumpAndSettle();
-    expect(selected, isNull);
-  });
-
-  testWidgets('选择最近候选返回作品并保留来源关联', (tester) async {
-    late TestSource source;
-    source = TestSource('站点', (_) async => [source.result('候选')]);
-    final repo = AnimeIdentityRepository(testDb);
-    await repo.confirm(item, source.result('最近作品'));
-    MediaItem? selected;
-    await tester.pumpWidget(
-      pickerHarness([(source, true)], onSelected: (value) => selected = value),
+    await tester.tap(find.text('候选'));
+    await pumpUntil(
+      tester,
+      () => find.textContaining('播放来源已停用或移除').evaluate().isNotEmpty,
     );
-    await tester.tap(find.text('打开来源'));
+    expect(selected, isNull);
+    expect(find.text('播放来源'), findsOneWidget);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('最近使用 · 最近作品'));
-    await pumpUntil(tester, () => selected != null);
-    expect(selected?.sourceId, source.id);
-    expect(selected?.remoteId, '最近作品');
-    expect((await repo.links(item)).single.sourceId, source.id);
+    expect(selected, isNull);
+    expect(await AnimeIdentityRepository(testDb).links(item), isEmpty);
   });
 
-  testWidgets('已返回来源不等待慢站，慢站结束后清除等待状态', (tester) async {
+  testWidgets('慢站不阻塞已返回结果，完成后清除搜索状态', (tester) async {
     final slow = Completer<List<MediaItem>>();
     late TestSource fast;
     fast = TestSource('快站', (_) async => [fast.result('快匹配')]);
     final slowSource = TestSource('慢站', (_) => slow.future);
-    await tester.pumpWidget(harness([(fast, true), (slowSource, true)]));
+    await tester.pumpWidget(
+      pickerHarness([(fast, true), (slowSource, true)], onSelected: (_) {}),
+    );
+    await openSheet(tester);
     await pumpUntil(tester, () => find.text('快匹配').evaluate().isNotEmpty);
-    expect(find.text('正在搜索…'), findsOneWidget);
+    expect(find.text('搜索中'), findsOneWidget);
     slow.complete([slowSource.result('慢匹配')]);
+    await pumpUntil(tester, () => find.text('搜索中').evaluate().isEmpty);
+    await tester.tap(find.text('慢站'));
     await tester.pumpAndSettle();
     expect(find.text('慢匹配'), findsOneWidget);
-    expect(find.text('正在搜索…'), findsNothing);
   });
 
-  testWidgets('慢站占满并发时排队来源保持排队，慢站超时后仍会搜索', (tester) async {
+  testWidgets('慢站占满并发时排队来源保持排队，超时后继续搜索', (tester) async {
     tester.view.physicalSize = const Size(800, 1000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -346,49 +372,213 @@ void main() {
     late TestSource queued;
     queued = TestSource('排队站', (_) async => [queued.result('排队匹配')]);
     await tester.pumpWidget(
-      harness([for (final source in sources) (source, true), (queued, true)]),
+      pickerHarness([
+        for (final source in sources) (source, true),
+        (queued, true),
+      ], onSelected: (_) {}),
     );
-    await pumpUntil(tester, () => find.text('排队中…').evaluate().isNotEmpty);
-    expect(find.text('正在搜索…'), findsNWidgets(4));
+    await openSheet(tester);
+    await pumpUntil(tester, () => find.text('排队中').evaluate().isNotEmpty);
+    expect(find.text('搜索中'), findsNWidgets(4));
     await tester.pump(const Duration(seconds: 31));
     await pumpUntil(tester, () => find.text('排队匹配').evaluate().isNotEmpty);
-    expect(find.textContaining('搜索来源超时'), findsNWidgets(4));
-    expect(find.text('排队中…'), findsNothing);
+    expect(find.text('搜索失败'), findsNWidgets(4));
+    expect(find.text('排队中'), findsNothing);
     expect(find.byType(CircularProgressIndicator), findsNothing);
+    await tester.tap(find.text('慢站1'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('搜索来源超时'), findsOneWidget);
     for (final hang in hangs) {
       if (!hang.isCompleted) hang.complete([]);
     }
     await tester.pump();
   });
 
-  testWidgets('重试沿用有效关键词，显式全局搜索覆盖保存别名并忽略旧结果', (tester) async {
+  testWidgets('已保存的本站别名用于首次搜索和保存', (tester) async {
+    final queries = <String>[];
+    late TestSource source;
+    source = TestSource('站点', (query) {
+      queries.add(query);
+      return Future.value([source.result('匹配 $query')]);
+    });
+    final repo = AnimeIdentityRepository(testDb);
+    await repo.saveAlias(item, source.id, '旧别名');
+    await tester.pumpWidget(
+      pickerHarness([(source, true)], onSelected: (_) {}),
+    );
+    await openSheet(tester);
+    await pumpUntil(tester, () => find.text('匹配 旧别名').evaluate().isNotEmpty);
+    expect(queries, ['旧别名']);
+    await tester.tap(find.byTooltip('站点 的更多操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存本站别名'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '新别名');
+    await tester.tap(find.text('保存并搜索'));
+    await pumpUntil(tester, () => find.text('匹配 新别名').evaluate().isNotEmpty);
+    expect(queries.last, '新别名');
+    expect((await repo.links(item)).single.alias, '新别名');
+  });
+
+  testWidgets('重试沿用本站别名并忽略旧请求的晚到结果', (tester) async {
     final old = Completer<List<MediaItem>>();
     final queries = <String>[];
     late TestSource source;
     source = TestSource('站点', (query) {
       queries.add(query);
-      return query == '旧别名'
+      return queries.length == 1
           ? old.future
           : Future.value([source.result('匹配 $query')]);
     });
     await AnimeIdentityRepository(testDb).saveAlias(item, source.id, '旧别名');
-    await tester.pumpWidget(harness([(source, true)]));
-    await pumpUntil(tester, () => find.text('正在搜索…').evaluate().isNotEmpty);
-    expect(queries, ['旧别名']);
-    expect(find.text('正在搜索…'), findsOneWidget);
-
-    await tester.enterText(find.byType(TextField), '新关键词');
-    await tester.testTextInput.receiveAction(TextInputAction.done);
-    await pumpUntil(tester, () => find.text('匹配 新关键词').evaluate().isNotEmpty);
-    expect(queries, ['旧别名', '新关键词']);
+    await tester.pumpWidget(
+      pickerHarness([(source, true)], onSelected: (_) {}),
+    );
+    await openSheet(tester);
+    await pumpUntil(tester, () => queries.isNotEmpty);
+    await tester.tap(find.byTooltip('站点 的更多操作'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('重试'));
+    await pumpUntil(tester, () => find.text('匹配 旧别名').evaluate().isNotEmpty);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(queries, ['旧别名', '旧别名']);
     old.complete([source.result('过期匹配')]);
     await tester.pumpAndSettle();
     expect(find.text('过期匹配'), findsNothing);
-    expect(find.text('匹配 新关键词'), findsOneWidget);
+    expect(find.text('匹配 旧别名'), findsOneWidget);
+  });
 
-    await tester.tap(find.byTooltip('重试此来源'));
-    await pumpUntil(tester, () => queries.length == 3);
-    expect(queries.last, '新关键词');
+  testWidgets('需要验证时在更多操作中提供人工验证', (tester) async {
+    final source = TestSource(
+      '站点',
+      (_) async => throw const KazumiVerificationRequired(
+        '站点',
+        'https://example.test/verify',
+      ),
+    );
+    await tester.pumpWidget(
+      pickerHarness([(source, true)], onSelected: (_) {}),
+    );
+    await openSheet(tester);
+    await pumpUntil(tester, () => find.text('需要验证').evaluate().isNotEmpty);
+    await tester.tap(find.text('站点'));
     await tester.pumpAndSettle();
+    expect(find.text('需要网站验证'), findsOneWidget);
+    await tester.tap(find.byTooltip('站点 的更多操作'));
+    await tester.pumpAndSettle();
+    expect(find.text('保存本站别名'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
+    expect(find.text('打开站点验证'), findsOneWidget);
+  });
+  testWidgets('不可播放目录在面板内显示错误，不返回参数', (tester) async {
+    late TestSource source;
+    source = TestSource(
+      '站点',
+      (_) async => [source.result('候选')],
+      chapterList: const [],
+    );
+    PlayerArgs? selected;
+    await tester.pumpWidget(
+      pickerHarness([(source, true)], onSelected: (value) => selected = value),
+    );
+    await openSheet(tester);
+    await pumpUntil(tester, () => find.text('候选').evaluate().isNotEmpty);
+    await tester.tap(find.text('候选'));
+    await pumpUntil(
+      tester,
+      () => find.textContaining('没有可播放的剧集').evaluate().isNotEmpty,
+    );
+    expect(selected, isNull);
+    expect(find.text('播放来源'), findsOneWidget);
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('关闭面板取消正在准备播放的请求', (tester) async {
+    final gate = Completer<void>();
+    SourceRequestCancellation? owner;
+    late TestSource source;
+    source = TestSource(
+      '站点',
+      (_) async => [source.result('候选')],
+      detailAction: () async {
+        owner = SourceRequestCancellation.current;
+        await gate.future;
+      },
+    );
+    await tester.pumpWidget(
+      pickerHarness([(source, true)], onSelected: (_) {}),
+    );
+    await openSheet(tester);
+    await pumpUntil(tester, () => find.text('候选').evaluate().isNotEmpty);
+    await tester.tap(find.text('候选'));
+    await pumpUntil(
+      tester,
+      () => owner != null && find.text('正在准备播放…').evaluate().isNotEmpty,
+    );
+    expect(find.text('正在准备播放…'), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(owner!.cancelled, isTrue);
+    gate.complete();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('取消准备播放保持面板并清除加载状态', (tester) async {
+    final gate = Completer<void>();
+    SourceRequestCancellation? owner;
+    late TestSource source;
+    source = TestSource(
+      '站点',
+      (_) async => [source.result('候选')],
+      detailAction: () async {
+        owner = SourceRequestCancellation.current;
+        await gate.future;
+      },
+    );
+    await tester.pumpWidget(
+      pickerHarness([(source, true)], onSelected: (_) {}),
+    );
+    await openSheet(tester);
+    await pumpUntil(tester, () => find.text('候选').evaluate().isNotEmpty);
+    await tester.tap(find.text('候选'));
+    await pumpUntil(
+      tester,
+      () =>
+          owner != null && find.text('取消').hitTestable().evaluate().isNotEmpty,
+    );
+    await tester.tap(find.text('取消'));
+    await tester.pump();
+    expect(owner!.cancelled, isTrue);
+    expect(find.text('正在准备播放…'), findsNothing);
+    expect(find.text('播放来源'), findsOneWidget);
+    gate.complete();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('重复点击只准备一次播放', (tester) async {
+    var details = 0;
+    PlayerArgs? selected;
+    late TestSource source;
+    source = TestSource(
+      '站点',
+      (_) async => [source.result('候选')],
+      detailAction: () async {
+        details++;
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      },
+    );
+    await tester.pumpWidget(
+      pickerHarness([(source, true)], onSelected: (value) => selected = value),
+    );
+    await openSheet(tester);
+    await pumpUntil(tester, () => find.text('候选').evaluate().isNotEmpty);
+    await tester.tap(find.text('候选'));
+    await tester.pump();
+    await tester.tap(find.text('候选'));
+    await pumpUntil(tester, () => selected != null);
+    await tester.pumpAndSettle();
+    expect(details, 1);
   });
 }

@@ -16,6 +16,7 @@ void main() {
     required ValueChanged<Set<String>?> onResult,
     bool supportsContent = true,
     bool enlargedPhone = false,
+    String? initialPlaybackList,
     Future<Set<int>> Function(Chapter, VideoResolveCancellation)? probeQuality,
   }) async {
     await tester.pumpWidget(
@@ -43,6 +44,7 @@ void main() {
                   ),
                   chapters: chapters,
                   supportsContent: supportsContent,
+                  initialPlaybackList: initialPlaybackList,
                   probeQuality: probeQuality,
                 ))?.ids,
               ),
@@ -394,5 +396,109 @@ void main() {
       tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
       isNull,
     );
+  });
+
+  testWidgets(
+    'anime download picker starts on the requested playback list and can switch',
+    (tester) async {
+      Set<String>? result;
+      await openPicker(
+        tester,
+        type: MediaType.anime,
+        initialPlaybackList: 'List B',
+        chapters: const [
+          Chapter(
+            sourceId: 'site',
+            remoteId: 'a:1',
+            title: 'Episode A1',
+            volumeTitle: 'List A',
+          ),
+          Chapter(
+            sourceId: 'site',
+            remoteId: 'a:2',
+            title: 'Episode A2',
+            volumeTitle: 'List A',
+          ),
+          Chapter(
+            sourceId: 'site',
+            remoteId: 'b:1',
+            title: 'Episode B1',
+            volumeTitle: 'List B',
+          ),
+          Chapter(
+            sourceId: 'site',
+            remoteId: 'b:2',
+            title: 'Episode B2',
+            volumeTitle: 'List B',
+            locked: true,
+          ),
+        ],
+        onResult: (value) => result = value,
+      );
+      expect(find.text('List B · 2集'), findsOneWidget);
+      expect(find.byKey(const ValueKey('download-chapter:0')), findsNothing);
+      expect(find.byKey(const ValueKey('download-chapter:2')), findsOneWidget);
+      expect(
+        tester
+            .widget<CheckboxListTile>(
+              find.byKey(const ValueKey('download-chapter:3')),
+            )
+            .onChanged,
+        isNull,
+      );
+      await tester.tap(find.byKey(const ValueKey('download-chapter:2')));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+        isNotNull,
+      );
+      await tester.tap(find.byType(DropdownButtonFormField<String>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('List A · 2集').last);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+        isNull,
+      );
+      await tester.tap(find.byKey(const ValueKey('download-chapter:1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(FilledButton));
+      await tester.pumpAndSettle();
+      expect(result, {'a:2'});
+    },
+  );
+
+  testWidgets('unknown initial playback list falls back to the first road', (
+    tester,
+  ) async {
+    Set<String>? result;
+    await openPicker(
+      tester,
+      type: MediaType.anime,
+      initialPlaybackList: ' Missing ',
+      chapters: const [
+        Chapter(
+          sourceId: 'site',
+          remoteId: 'a:1',
+          title: 'Episode A1',
+          volumeTitle: 'List A',
+        ),
+        Chapter(
+          sourceId: 'site',
+          remoteId: 'b:1',
+          title: 'Episode B1',
+          volumeTitle: 'List B',
+        ),
+      ],
+      onResult: (value) => result = value,
+    );
+    expect(find.text('List A · 1集'), findsOneWidget);
+    expect(find.byKey(const ValueKey('download-chapter:0')), findsOneWidget);
+    expect(find.byKey(const ValueKey('download-chapter:1')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('download-chapter:0')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(FilledButton));
+    await tester.pumpAndSettle();
+    expect(result, {'a:1'});
   });
 }

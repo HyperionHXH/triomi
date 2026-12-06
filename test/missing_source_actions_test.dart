@@ -278,7 +278,7 @@ void main() {
       );
       await _advance(tester);
       expect(find.text('第一集'), findsNothing);
-      expect(find.byTooltip('选择剧集下载'), findsNothing);
+      expect(find.byTooltip('缓存当前列表'), findsNothing);
       expect(find.text('目录更新失败'), findsNothing);
       final recovery = find.byKey(const ValueKey('missing-source-actions'));
       await tester.scrollUntilVisible(

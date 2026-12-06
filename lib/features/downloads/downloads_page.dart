@@ -368,6 +368,7 @@ class _DownloadsPageState extends ConsumerState<DownloadsPage> {
               item: item,
               chapters: chapters,
               initialIndex: index,
+              offlineOnly: true,
             ),
           ),
         );

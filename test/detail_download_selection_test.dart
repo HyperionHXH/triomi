@@ -31,6 +31,7 @@ import 'package:triomi/features/novel/data/lns/lns_gateway.dart';
 import 'package:triomi/features/novel/data/lns/lns_hub_connection.dart';
 import 'package:triomi/features/novel/data/lns/lns_source.dart';
 import 'package:triomi/features/novel/reader/novel_reader_page.dart';
+import 'package:triomi/features/player/player_page.dart';
 import 'package:triomi/features/reader/manga_reader_page.dart';
 import 'package:triomi/features/search/search_page.dart';
 
@@ -354,6 +355,16 @@ class _MigrationDestination
       throw StateError('migration navigation must not resolve content');
 }
 
+class _LocalPlayback extends DownloadRepository {
+  _LocalPlayback(super.db);
+
+  @override
+  Future<String?> localVideoPath(
+    String sourceId,
+    String chapterRemoteId,
+  ) async => 'D:/fixture.mp4';
+}
+
 void main() {
   Future<
     ({
@@ -387,6 +398,35 @@ void main() {
       );
     }
     final sources = _Sources(source, additionalSources: additionalSources);
+    final anime = item.type == MediaType.anime;
+    if (anime) {
+      await tester.binding.setSurfaceSize(const Size(800, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const platform = MethodChannel('triomi/platform');
+      final channels = <MethodChannel>[];
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+        call,
+      ) async {
+        if (call.method == 'create') {
+          final channel = MethodChannel(
+            'triomi/native-video/${(call.arguments as Map)['id']}',
+          );
+          channels.add(channel);
+          messenger.setMockMethodCallHandler(channel, (_) async => null);
+        }
+        return null;
+      });
+      messenger.setMockMethodCallHandler(platform, (_) async => null);
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+        messenger.setMockMethodCallHandler(platform, null);
+        for (final channel in channels) {
+          messenger.setMockMethodCallHandler(channel, null);
+        }
+      });
+    }
     final queue = _Queue();
     final container = ProviderContainer(
       overrides: [
@@ -402,6 +442,8 @@ void main() {
               ),
         ),
         sourcesProvider.overrideWith(() => sources),
+        if (anime)
+          downloadRepositoryProvider.overrideWithValue(_LocalPlayback(db)),
         if (!realQueue) downloadsProvider.overrideWith(() => queue),
         if (realQueue && realController != null)
           downloadsProvider.overrideWith(() => realController),
@@ -448,12 +490,24 @@ void main() {
 
     addTearDown(close);
     if (realQueue) await container.read(downloadsProvider.future);
+    final args = anime
+        ? PlayerArgs(
+            item: item,
+            chapters: await (source as DetailProvider).chapters(item),
+            initialIndex: 0,
+            catalogSource: (await container.read(sourcesProvider.future))
+                .enabledEntries
+                .first,
+          )
+        : null;
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
         child: router == null
             ? MaterialApp(
-                home: DetailPage(item: item),
+                home: args == null
+                    ? DetailPage(item: item)
+                    : PlayerPage(args: args),
                 builder: textScaler == null
                     ? null
                     : (context, child) => MediaQuery(
@@ -470,7 +524,7 @@ void main() {
   }
 
   Future<void> openDownloads(WidgetTester tester) async {
-    final button = find.byKey(const ValueKey('detail-chapter-download'));
+    final button = find.byTooltip('缓存当前列表');
     await tester.ensureVisible(button);
     await tester.tap(button);
     await tester.pumpAndSettle();
@@ -1116,9 +1170,10 @@ void main() {
     },
   );
 
+  final android = TargetPlatformVariant({TargetPlatform.android});
   for (final type in [MediaType.anime]) {
     testWidgets(
-      '$type detail queues only chosen chapters; either cancellation queues zero',
+      '$type player queues only chosen episodes; cancellation queues zero',
       (tester) async {
         final source = _Site(type);
         final harness = await pumpDetail(tester, source, source.item);
@@ -1159,6 +1214,7 @@ void main() {
         expect(source.contentCalls, 2);
         await harness.close();
       },
+      variant: android,
     );
 
     testWidgets('$type source disabled after selection rejects submission', (
@@ -1176,7 +1232,7 @@ void main() {
       expect(harness.queue.submissions, isEmpty);
       expect(source.contentCalls, 1);
       await harness.close();
-    });
+    }, variant: android);
 
     testWidgets(
       '$type same-id source replacement after selection rejects stale catalog',
@@ -1194,6 +1250,7 @@ void main() {
         expect(source.contentCalls, 1);
         await harness.close();
       },
+      variant: android,
     );
   }
 
@@ -1288,6 +1345,7 @@ void main() {
       expect(third.queue.submissions, isEmpty);
       await third.close();
     },
+    variant: android,
   );
 
   testWidgets(
@@ -1310,6 +1368,7 @@ void main() {
       expect(harness.queue.submissions.single.preferredHeight, isNull);
       await harness.close();
     },
+    variant: android,
   );
 
   testWidgets(

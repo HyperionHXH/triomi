@@ -17,6 +17,7 @@ Future<ChapterDownloadSelection?> showChapterDownloadPicker(
   required List<Chapter> chapters,
   bool supportsContent = true,
   int? preferredHeight,
+  String? initialPlaybackList,
   Future<Set<int>> Function(Chapter, VideoResolveCancellation)? probeQuality,
 }) => showDialog<ChapterDownloadSelection>(
   context: context,
@@ -25,6 +26,7 @@ Future<ChapterDownloadSelection?> showChapterDownloadPicker(
     chapters: chapters,
     supportsContent: supportsContent,
     preferredHeight: preferredHeight,
+    initialPlaybackList: initialPlaybackList,
     probeQuality: probeQuality,
   ),
 );
@@ -38,6 +40,7 @@ class ChapterDownloadPicker extends StatefulWidget {
     required this.chapters,
     required this.supportsContent,
     this.preferredHeight,
+    this.initialPlaybackList,
     this.probeQuality,
   });
 
@@ -45,6 +48,10 @@ class ChapterDownloadPicker extends StatefulWidget {
   final List<Chapter> chapters;
   final bool supportsContent;
   final int? preferredHeight;
+
+  /// Playback list (or volume) to show first. Unknown names fall back to the
+  /// first available group.
+  final String? initialPlaybackList;
   final Future<Set<int>> Function(Chapter, VideoResolveCancellation)?
   probeQuality;
 
@@ -163,7 +170,17 @@ class _ChapterDownloadPickerState extends State<ChapterDownloadPicker> {
       if (!seen.add(key)) _ambiguous.add(key);
       _groups.putIfAbsent(_groupOf(chapter), () => []).add(index);
     }
-    _group = _groups.keys.firstOrNull ?? '';
+    _group = _initialGroup();
+  }
+
+  String _initialGroup() {
+    final requested = widget.initialPlaybackList?.trim();
+    if (requested != null &&
+        requested.isNotEmpty &&
+        _groups.containsKey(requested)) {
+      return requested;
+    }
+    return _groups.keys.firstOrNull ?? '';
   }
 
   @override

@@ -17,6 +17,7 @@ import 'package:triomi/core/source/source_providers.dart';
 import 'package:triomi/core/storage/preferences.dart';
 import 'package:triomi/core/storage/secure_store.dart';
 import 'package:triomi/core/storage/storage_paths.dart';
+import 'package:triomi/features/detail/anime_source_sheet.dart';
 import 'package:triomi/features/detail/detail_page.dart';
 import 'package:triomi/features/downloads/data/download_providers.dart';
 import 'package:triomi/features/downloads/data/download_service.dart';
@@ -145,20 +146,27 @@ void main() {
             child: MaterialApp.router(routerConfig: detailRouter),
           ),
         );
-        final episode = find.widgetWithText(
-          OutlinedButton,
-          chapters.first.title,
+        expect(find.byType(Video), findsNothing);
+        await tester.tap(find.byTooltip('更换来源'));
+        final candidate = find.descendant(
+          of: find.byType(AnimeSourceSheet),
+          matching: find.text('Big Buck Bunny'),
         );
-        for (var i = 0; i < 100 && episode.evaluate().isEmpty; i++) {
+        for (
+          var i = 0;
+          i < 100 && candidate.hitTestable().evaluate().isEmpty;
+          i++
+        ) {
           await frame(const Duration(milliseconds: 50));
           await Future<void>.delayed(const Duration(milliseconds: 50));
         }
-        expect(episode, findsOneWidget);
-        expect(find.byTooltip('选择剧集下载'), findsOneWidget);
-        expect(find.byType(Video), findsNothing);
-        await tester.ensureVisible(episode);
-        await tester.tap(episode);
-        await frame(const Duration(milliseconds: 350));
+        expect(candidate.hitTestable(), findsOneWidget);
+        await tester.tap(candidate.hitTestable());
+        for (var i = 0; i < 100 && find.byType(Video).evaluate().isEmpty; i++) {
+          await frame(const Duration(milliseconds: 50));
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+        expect(find.byType(Video), findsOneWidget);
         final player = tester
             .widget<Video>(find.byType(Video))
             .controller
@@ -243,17 +251,60 @@ void main() {
         );
         debugPrint('Adaptive playback restored at the same time.');
         expect(player.state.playing, isFalse);
+        await tester.sendEventToBinding(
+          PointerHoverEvent(
+            position: tester.getCenter(find.byType(Video)),
+            kind: PointerDeviceKind.mouse,
+          ),
+        );
+        final episodes = find.byTooltip('剧集').hitTestable();
+        await waitFor(
+          () => episodes.evaluate().isNotEmpty,
+          'episode drawer button',
+        );
+        await tester.tap(episodes);
+        final download = find.byTooltip('缓存当前列表').hitTestable();
+        await waitFor(
+          () => download.evaluate().isNotEmpty,
+          'download inside player',
+        );
+        await tester.tap(download);
+        final first = find
+            .byKey(const ValueKey('download-chapter:0'))
+            .hitTestable();
+        await waitFor(
+          () => first.evaluate().isNotEmpty,
+          'select episode for download',
+        );
+        await tester.tap(first);
+        final downloadQuality = find
+            .byKey(const ValueKey('detail-download-quality'))
+            .hitTestable();
+        await waitFor(
+          () => downloadQuality.evaluate().isNotEmpty,
+          'download quality options',
+        );
+        await tester.tap(downloadQuality);
+        final low = find.text('184p').hitTestable();
+        await waitFor(
+          () => low.evaluate().isNotEmpty,
+          'available 184p variant',
+        );
+        await tester.tap(low.last);
+        final submit = find
+            .byKey(const ValueKey('detail-download-start'))
+            .hitTestable();
+        await waitFor(
+          () => submit.evaluate().isNotEmpty,
+          'submit selected episode',
+        );
+        await tester.tap(submit);
+        await waitFor(
+          () => find.text('已加入下载队列：1 集').evaluate().isNotEmpty,
+          'download accepted',
+        );
         await tester.pumpWidget(const SizedBox.shrink());
         await frame();
-        await scope.read(downloadsProvider.future);
-        await scope
-            .read(downloadsProvider.notifier)
-            .enqueue(
-              item: item,
-              chapters: chapters,
-              selectedChapterIds: {chapters.first.remoteId},
-              preferredHeight: 240,
-            );
         debugPrint('Public HLS download queued.');
         final repo = scope.read(downloadRepositoryProvider);
         final deadline = DateTime.now().add(const Duration(minutes: 2));
