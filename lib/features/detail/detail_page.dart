@@ -397,6 +397,12 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     }
   }
 
+  Future<void> _recoverPlaybackSource(MediaItem site) async {
+    if (await showMissingSourceAction(context, ref, site) && mounted) {
+      ref.invalidate(_missingAnimeSiteProvider(widget.item));
+    }
+  }
+
   Future<void> _playSite() async {
     if (_playbackOwner != null) return;
     final owner = SourceRequestCancellation();
@@ -983,6 +989,10 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                 unawaited(_copyToSource());
               case 'tracking':
                 unawaited(showTrackingBindSheet(context, item));
+              case 'recoverPlayback':
+                if (missingAnimeSite != null) {
+                  unawaited(_recoverPlaybackSource(missingAnimeSite));
+                }
               case 'info':
                 showModalBottomSheet<void>(
                   context: context,
@@ -999,6 +1009,11 @@ class _DetailPageState extends ConsumerState<DetailPage> {
           itemBuilder: (_) => [
             if (item.sourceId == 'bangumi-anime')
               const PopupMenuItem(value: 'info', child: Text('分集资料')),
+            if (missingAnimeSite != null)
+              const PopupMenuItem(
+                value: 'recoverPlayback',
+                child: Text('找回原播放来源'),
+              ),
             if (item.type == MediaType.novel) ...[
               if (item.sourceId == LnsSource.id)
                 const PopupMenuItem(
@@ -1191,18 +1206,6 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                       )),
                       item: item,
                       onSourceChanged: _refreshDetails,
-                    ),
-                  if (missingAnimeSite case final missing?)
-                    MissingSourceNotice(
-                      key: ValueKey((
-                        'missing-playback-source',
-                        missing.sourceId,
-                        missing.remoteId,
-                      )),
-                      item: missing,
-                      onSourceChanged: () => ref.invalidate(
-                        _missingAnimeSiteProvider(widget.item),
-                      ),
                     ),
                   if (_metadataBusy && item.type != MediaType.manga)
                     const ListTile(

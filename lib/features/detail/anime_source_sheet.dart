@@ -205,9 +205,9 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
     setState(() {
       _queued.remove(id);
       _pending.add(id);
+      _results.remove(id);
       _errors.remove(id);
       _verification.remove(id);
-      _actionError = null;
     });
     try {
       final result = await owner
@@ -222,9 +222,15 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
       if (!mounted || generation != _generation || session != _sessions[id]) {
         return;
       }
-      final filtered = result
-          .where((item) => item.sourceId == id && item.type == MediaType.anime)
-          .toList();
+      final seen = <String>{};
+      final filtered = [
+        for (final item in result)
+          if (item.sourceId == id &&
+              item.type == MediaType.anime &&
+              item.remoteId.trim().isNotEmpty &&
+              seen.add(item.remoteId))
+            item,
+      ];
       setState(() {
         _results[id] = filtered;
         if (!_autoExpanded && filtered.isNotEmpty) {
@@ -468,9 +474,11 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
                 ),
               ),
               PopupMenuButton<_SourceAction>(
+                enabled: !_opening,
                 tooltip: '${entry.descriptor.name} 的更多操作',
                 icon: const Icon(Icons.more_horiz_rounded, size: 20),
                 onSelected: (action) {
+                  setState(() => _actionError = null);
                   switch (action) {
                     case _SourceAction.alias:
                       unawaited(_alias(entry));

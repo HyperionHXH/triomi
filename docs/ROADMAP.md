@@ -1,5 +1,9 @@
 # Triomi 主线执行清单
 
+## 当前增量：0.18.21 旧来源提示与工作区修复
+
+旧番剧来源仅在主动恢复时提示。修复选源重试状态、小说发现刷新及停用漫画来源的跳转。验收见 [CURRENT_STATUS](CURRENT_STATUS.md)。
+
 ## 当前增量：0.18.20 选站后直接播放
 
 资料页 → 播放来源 → 播放器。选集、线路和批量下载在播放器内，保留离线播放与来源恢复。[0.18.20 已发布](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.20)，双端产物已回下载核验；详见 [CURRENT_STATUS](CURRENT_STATUS.md)。

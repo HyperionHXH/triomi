@@ -214,7 +214,7 @@ void main() {
     await tester.runAsync(db.close);
   });
   testWidgets(
-    'canonical anime detail offers recovery for its restored missing playback station',
+    'Bangumi overview hides the old station notice and still allows explicit recovery',
     (tester) async {
       const subject = MediaItem(
         sourceId: 'bangumi-anime',
@@ -280,21 +280,17 @@ void main() {
       expect(find.text('第一集'), findsNothing);
       expect(find.byTooltip('缓存当前列表'), findsNothing);
       expect(find.text('目录更新失败'), findsNothing);
-      final recovery = find.byKey(const ValueKey('missing-source-actions'));
-      await tester.scrollUntilVisible(
-        recovery,
-        200,
-        scrollable: find
-            .byWidgetPredicate(
-              (widget) =>
-                  widget is Scrollable &&
-                  widget.axisDirection == AxisDirection.down,
-            )
-            .first,
+      expect(find.text('开始观看'), findsOneWidget);
+      expect(find.text('此设备缺少原来源'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('missing-source-actions')),
+        findsNothing,
       );
-      await _advance(tester);
-      await tester.tap(recovery);
-      await _advance(tester);
+      await tester.tap(find.byTooltip('更多'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('找回原播放来源'));
+      await tester.pumpAndSettle();
+      expect(find.text('此设备缺少原来源'), findsOneWidget);
       expect(find.text('kazumi:missing-station'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('missing-source-migrate')),

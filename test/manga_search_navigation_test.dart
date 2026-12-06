@@ -96,6 +96,15 @@ void main() {
     enabled: enabled,
   );
 
+  navigationTest('停用插件行打开来源操作而不是空目录', (tester) async {
+    final disabled = _SearchSource('停用插件', (_, _) async => []);
+    await render(tester, [entry(disabled, enabled: false)], tab: 2);
+    await tester.tap(find.text('停用插件'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('已停用；'), findsOneWidget);
+    expect(find.byType(MangaSourcePage), findsNothing);
+  });
+
   navigationTest(
     'embedded library reports selection and consumes root back before navigation',
     (tester) async {

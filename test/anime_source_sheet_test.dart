@@ -420,6 +420,27 @@ void main() {
     expect((await repo.links(item)).single.alias, '新别名');
   });
 
+  testWidgets('站点重试失败后不会留下可点击的旧作品', (tester) async {
+    var calls = 0;
+    late TestSource source;
+    source = TestSource('站点', (_) async {
+      if (++calls == 1) return [source.result('旧作品'), source.result('旧作品')];
+      throw StateError('重试请求失败');
+    });
+    await tester.pumpWidget(
+      pickerHarness([(source, true)], onSelected: (_) {}),
+    );
+    await openSheet(tester);
+    await pumpUntil(tester, () => find.text('旧作品').evaluate().isNotEmpty);
+    expect(find.text('1 个结果'), findsOneWidget);
+    await tester.tap(find.byTooltip('站点 的更多操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('重试请求失败'), findsOneWidget);
+    expect(find.text('旧作品'), findsNothing);
+  });
+
   testWidgets('重试沿用本站别名并忽略旧请求的晚到结果', (tester) async {
     final old = Completer<List<MediaItem>>();
     final queries = <String>[];

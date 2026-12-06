@@ -191,12 +191,14 @@ class _NovelDiscoveryViewState extends ConsumerState<NovelDiscoveryView> {
         channel.ended = false;
         channel.replaceOnSuccess = false;
         channel.error = null;
+        channel.errorType = null;
         channel.needsLogin = false;
       }
     });
     return ref
         .watch(sourcesProvider)
         .when(
+          skipLoadingOnRefresh: false,
           loading: () => const Center(child: CircularProgressIndicator()),
           error: (error, _) => EmptyStateView(
             icon: Icons.cloud_off_outlined,
@@ -247,8 +249,11 @@ class _NovelDiscoveryViewState extends ConsumerState<NovelDiscoveryView> {
     ), _NovelChannel.new);
     if (!channel.started) {
       channel.started = true;
+      final generation = channel.generation;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _load(entry, feed, channel);
+        if (mounted && generation == channel.generation) {
+          unawaited(_load(entry, feed, channel));
+        }
       });
     }
     return Column(
