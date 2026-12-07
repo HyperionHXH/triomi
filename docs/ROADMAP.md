@@ -32,6 +32,12 @@
 
 - [x] [GitHub 构建 + Windows USB iPhone](IOS_ADAPTATION.md#github-actions-构建与-usb-真机验收) 无本地 Mac 验收通过，发布继续使用独立正式 IPA。
 
+## iOS 0.18.22 / 构建 227
+
+- [x] 同步主线选站直达、HLS 画质选择与批量下载，保留 iOS 来源设置和离线播放。
+- [x] 461 项 USB 真机验收通过；实测切画质保留暂停与进度，以及关闭源服务后 MP4/HLS 从下载页续播。
+- [x] [独立发布 v0.18.22-ios.227](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.22-ios.227)，四项公开附件匿名回下载核验通过，主线 Latest 不变。
+
 ## iOS 0.18.12 / 217 修订 1
 
 - [x] 下载页只播本地视频，恢复仍存在的旧 iOS 下载路径，并支持 AVPlayer 播放本地 HLS。
