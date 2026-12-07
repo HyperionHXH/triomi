@@ -205,10 +205,22 @@ void main() {
           await tester.pump(const Duration(milliseconds: 500));
         }
         requested.clear();
-        final id = await repo.enqueue(sourceId: _item.sourceId, remoteId: _item.remoteId,
-            chapter: chapter, preferredHeight: hls ? 360 : null);
-        await scope.read(downloadServiceProvider).run(row: (await repo.rowById(id))!, provider: source);
-        final done = (await repo.rowById(id))!;
+        await scope.read(downloadsProvider.future);
+        final added = await scope.read(downloadsProvider.notifier).enqueue(
+          item: _item,
+          chapters: [chapter],
+          preferredHeight: hls ? 360 : null,
+        );
+        expect(added, 1);
+        await until(
+          () => find.text('1/1 已完成').evaluate().isNotEmpty,
+          'The production queue must complete the $format download',
+        );
+        final done = (await repo.findRow(
+          sourceId: _item.sourceId,
+          remoteId: _item.remoteId,
+          chapterRemoteId: chapter.remoteId,
+        ))!;
         expect(done.status, 'done');
         expect(await File(done.path!).length(), greaterThan(0));
         expect(done.videoHeight, 360);
@@ -218,7 +230,7 @@ void main() {
         }
         if (hls) {
           final suffix = done.path!.substring(root.path.length + 1);
-          await repo.markPath(id, '/var/mobile/Containers/Data/Application/'
+          await repo.markPath(done.id, '/var/mobile/Containers/Data/Application/'
               '01234567-89ab-cdef-0123-456789abcdef/Documents/$suffix');
           expect(
             await repo.localVideoPath(

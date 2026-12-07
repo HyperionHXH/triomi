@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -23,6 +24,7 @@ import 'package:triomi/core/storage/secure_store.dart';
 import 'package:triomi/core/theme/app_theme.dart';
 import 'package:triomi/features/detail/detail_page.dart';
 import 'package:triomi/features/library/data/anime_identity_repository.dart';
+import 'package:triomi/features/player/data/danmaku_settings.dart';
 import 'package:triomi/features/player/episode_selector.dart';
 import 'package:triomi/features/player/player_page.dart';
 import 'package:triomi/features/search/search_page.dart';
@@ -55,6 +57,22 @@ Future<void> _until(WidgetTester tester, bool Function() ready) async {
     ready(),
     isTrue,
     reason: 'Wait for the observable native search result',
+  );
+}
+
+Future<void> _untilPlayback(WidgetTester tester, bool Function() ready) async {
+  // Drift can complete database work outside the automated widget test clock.
+  for (var frame = 0; frame < 100 && !ready(); frame++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 20)),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+  expect(
+    ready(),
+    isTrue,
+    reason: tester.widgetList<Text>(find.byType(Text))
+        .map((text) => text.data).whereType<String>().join(' | '),
   );
 }
 
@@ -173,23 +191,27 @@ void main() {
   testWidgets('metadata HTTP failure remains visible and can retry', (
     tester,
   ) async {
-    var attempts = 0;
+    var unavailable = true;
     final http = FakeHttpClient((_) async {
-      if (++attempts == 1) {
+      if (unavailable) {
         return const SourceResponse(statusCode: 503, body: '{}');
       }
       return _results('重试后资料');
     });
     await _render(tester, http);
     await _search(tester, '资料');
-    expect(attempts, 1);
+    await _until(tester, () => find.textContaining('503').evaluate().isNotEmpty);
+    expect(
+      http.requests.map((request) => Uri.parse(request.url).host),
+      unorderedEquals(['next.bgm.tv', 'api.bgmapi.com', 'api.bgm.tv']),
+    );
     expect(find.textContaining('503'), findsOneWidget);
     expect(find.text('没有找到匹配内容'), findsNothing);
     expect(find.text('没有可搜索的番剧来源'), findsNothing);
+    unavailable = false;
     await tester.tap(find.text('重试本站'));
-    await _advance(tester);
-    expect(attempts, 2);
-    expect(find.text('重试后资料'), findsOneWidget);
+    await _until(tester, () => find.text('重试后资料').evaluate().isNotEmpty);
+    expect(http.requests, hasLength(4));
     expect(find.textContaining('503'), findsNothing);
   });
 
@@ -230,7 +252,35 @@ void main() {
     tester,
   ) async {
     final site = _Site();
-    PlayerArgs? opened;
+    if (defaultTargetPlatform != TargetPlatform.iOS) {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final videoChannels = <MethodChannel>[];
+      const platform = MethodChannel('triomi/platform');
+      messenger.setMockMethodCallHandler(platform, (_) async => null);
+      messenger.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        (call) async {
+          if (call.method == 'create') {
+            final id = (call.arguments as Map)['id'];
+            final channel = MethodChannel('triomi/native-video/$id');
+            videoChannels.add(channel);
+            messenger.setMockMethodCallHandler(channel, (_) async => null);
+          }
+          return null;
+        },
+      );
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+        messenger.setMockMethodCallHandler(platform, null);
+        for (final channel in videoChannels) {
+          messenger.setMockMethodCallHandler(channel, null);
+        }
+      });
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+    }
     final http = FakeHttpClient((request) async {
       if (Uri.parse(request.url).path.endsWith('/search/subjects')) {
         return _results('公开资料作品');
@@ -252,10 +302,7 @@ void main() {
         ),
         GoRoute(
           path: AppRoutes.player,
-          builder: (_, state) {
-            opened = state.extra! as PlayerArgs;
-            return const Scaffold(body: Text('消费选定剧集'));
-          },
+          builder: (_, state) => PlayerPage(args: state.extra! as PlayerArgs),
         ),
       ],
     );
@@ -265,41 +312,35 @@ void main() {
       entries: [_entry(site)],
       router: router,
     );
+    await const DanmakuSettings(
+      enabled: false,
+    ).save(container.read(preferencesProvider));
     await _search(tester, '资料作品');
     await tester.tap(find.text('公开资料作品'));
     await tester.pumpAndSettle();
     expect(find.byType(DetailPage), findsOneWidget);
     expect(site.queries, isEmpty);
-    expect(site.contentRequests, 0);
-    await tester.tap(find.text('开始 / 继续观看'));
+    expect(site.contentRequests, isEmpty);
+    await tester.tap(find.text('开始观看'));
     await tester.pumpAndSettle();
     expect(site.queries, ['公开资料作品']);
     await tester.tap(find.text('本站作品'));
-    await tester.pumpAndSettle();
-    expect(opened, isNull);
-    expect(site.contentRequests, 0);
-    final episodeSheet = find.descendant(
-      of: find.byType(BottomSheet),
-      matching: find.byType(EpisodeSelector),
-    );
-    expect(episodeSheet, findsOneWidget);
-    Navigator.of(tester.element(episodeSheet), rootNavigator: true).pop();
-    await tester.pumpAndSettle();
-    expect(episodeSheet, findsNothing);
+    await _advance(tester);
+    expect(find.byType(PlayerPage), findsOneWidget);
+    await _untilPlayback(tester, () => site.contentRequests.isNotEmpty);
+    expect(find.byType(DetailPage), findsNothing);
+    expect(site.contentRequests, ['one']);
     expect(find.byType(EpisodeSelector), findsOneWidget);
-    expect(find.byType(DetailPage), findsOneWidget);
     await tester.ensureVisible(find.text('第二集'));
     await tester.pumpAndSettle();
     expect(find.text('第二集').hitTestable(), findsOneWidget);
     await tester.tap(find.text('第二集'));
-    await tester.pumpAndSettle();
-    expect(opened!.item.sourceId, site.descriptor.id);
-    expect(opened!.item.remoteId, 'site-work');
-    expect(opened!.chapters[opened!.initialIndex].remoteId, 'two');
+    await _untilPlayback(tester, () => site.contentRequests.length == 2);
+    expect(site.contentRequests, ['one', 'two']);
     final identity = AnimeIdentityRepository(container.read(databaseProvider));
-    expect((await identity.subjectFor(site.item))!.sourceId, 'bangumi-anime');
-    expect((await identity.subjectFor(site.item))!.remoteId, '42');
-    expect(find.text('消费选定剧集'), findsOneWidget);
+    final subject = await tester.runAsync(() => identity.subjectFor(site.item));
+    expect(subject?.sourceId, 'bangumi-anime');
+    expect(subject?.remoteId, '42');
   });
 }
 
@@ -371,10 +412,10 @@ class _Site extends _SearchOnly implements DetailProvider, ContentProvider {
     Chapter(sourceId: id, remoteId: 'one', title: '第一集', volumeTitle: '主线路'),
     Chapter(sourceId: id, remoteId: 'two', title: '第二集', volumeTitle: '主线路'),
   ];
-  int contentRequests = 0;
+  final contentRequests = <String>[];
   @override
   Future<ChapterContent> content(Chapter chapter) async {
-    contentRequests++;
-    throw StateError('Resolve only after the player consumes an episode');
+    contentRequests.add(chapter.remoteId);
+    return const ChapterContent();
   }
 }
