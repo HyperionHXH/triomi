@@ -1,5 +1,9 @@
 # Triomi 主线执行清单
 
+## 当前增量：0.18.23 移动端双击跳转
+
+双击两侧前后跳转 15 秒可选，默认关闭。验收见 [CURRENT_STATUS](CURRENT_STATUS.md)。
+
 ## 当前增量：0.18.22 详情与播放加载体验
 
 番剧首屏封面稳定、资料后台补全、选站直达播放器；漫画小说保留已加载内容并合并刷新进度。[0.18.22 已发布](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.22)，双端附件已回下载核验；详见 [CURRENT_STATUS](CURRENT_STATUS.md)。

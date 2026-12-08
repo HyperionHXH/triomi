@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -58,6 +59,36 @@ void main() {
       expect(find.textContaining('连播'), findsNothing);
     },
     variant: TargetPlatformVariant({TargetPlatform.android}),
+  );
+  testWidgets(
+    'side seeking is opt-in in mobile playback preferences',
+    (tester) async {
+      final prefs = memoryPreferences();
+      Widget page() => ProviderScope(
+        overrides: [preferencesProvider.overrideWithValue(prefs)],
+        child: const MaterialApp(home: PlaybackPreferencesPage()),
+      );
+      await tester.pumpWidget(page());
+      final toggle = find.widgetWithText(SwitchListTile, '双击两侧跳转 15 秒');
+      if (defaultTargetPlatform == TargetPlatform.windows) {
+        expect(toggle, findsNothing);
+        return;
+      }
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(page());
+      expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(PlayerSettings.load(prefs).doubleTapSeek, isFalse);
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+      TargetPlatform.windows,
+    }),
   );
   for (final type in MediaType.values) {
     testWidgets(

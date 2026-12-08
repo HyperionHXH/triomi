@@ -494,6 +494,15 @@ class _PlaybackPreferencesState extends ConsumerState<PlaybackPreferencesPage> {
                         },
                 ),
               ),
+              if (PlayerSettings.supportsDoubleTapSeek)
+                SwitchListTile(
+                  secondary: const Icon(Icons.fast_forward_rounded),
+                  title: const Text('双击两侧跳转 15 秒'),
+                  value: settings.doubleTapSeek,
+                  onChanged: _saving
+                      ? null
+                      : (v) => _save((s) => s.copyWith(doubleTapSeek: v)),
+                ),
             ],
           ),
         ],
