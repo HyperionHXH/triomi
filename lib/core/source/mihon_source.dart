@@ -19,6 +19,15 @@ import 'source_api.dart';
 import 'source_website.dart';
 import 'tag_search.dart';
 
+final class MihonChapterContent extends ChapterContent {
+  MihonChapterContent(List<String> images, this._lease) : super(images: images);
+  final MihonImageLease _lease;
+
+  static void release(ChapterContent content) {
+    if (content is MihonChapterContent) content._lease.close();
+  }
+}
+
 /// Adapter for one source exposed by an executable Mihon extension.
 ///
 /// The APK remains owned by the Android host. Dart only carries the source
@@ -330,22 +339,25 @@ class MihonSource
     );
     final rawPages = response['pages'];
     if (rawPages is! List) return const ChapterContent();
+    final lease = MihonImageLease();
     final images = <String>[];
-    for (var index = 0; index < rawPages.length; index++) {
-      final value = rawPages[index];
-      if (value is! Map) continue;
-      final page = Map<Object?, Object?>.from(value);
-      final key = _safe(
-        '${descriptor.id}:$versionCode:${chapter.remoteId}:${jsonEncode(page)}',
-      );
-      images.add(
-        await MihonImageBridge.register(
+    try {
+      for (final value in rawPages) {
+        if (value is! Map) continue;
+        final page = Map<Object?, Object?>.from(value);
+        final key = _safe(
+          '${descriptor.id}:$versionCode:${chapter.remoteId}:${jsonEncode(page)}',
+        );
+        images.add(await lease.register(
           key,
           () => _request(operation: 'imageFile', pageData: page),
-        ),
-      );
+        ));
+      }
+      return MihonChapterContent(images, lease);
+    } catch (_) {
+      lease.close();
+      rethrow;
     }
-    return ChapterContent(images: images);
   }
 
   Future<Map<String, Object?>> _request({

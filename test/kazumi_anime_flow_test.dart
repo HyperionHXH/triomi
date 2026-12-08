@@ -522,7 +522,10 @@ void main() {
     const entry = KazumiCatalogEntry(name: '测试番剧源', version: '1.1');
     final descriptor = await repo.install('https://repo.test/main/', entry);
     await registry.setEnabled(descriptor.id, enabled: false);
-    expect((await registry.load()).manageableEntries.single.source, isA<KazumiSource>());
+    expect(
+      (await registry.load()).manageableEntries.single.source,
+      isA<KazumiSource>(),
+    );
     text = jsonEncode({...rule(), 'userAgent': 'changed'});
     await expectLater(
       repo.install('https://repo.test/main/', entry),

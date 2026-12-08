@@ -12,6 +12,7 @@ import 'package:triomi/core/models/source_exception.dart';
 import 'package:triomi/core/source/http_client.dart';
 
 import 'fixtures/fake_http_client.dart';
+import 'fixtures/backup_bytes.dart';
 import 'fixtures/fake_preferences.dart';
 import 'fixtures/test_database.dart';
 
@@ -82,7 +83,7 @@ void main() {
       database: source,
       preferences: prefs,
       http: http,
-    ).exportToBytes(includeCovers: false)).bytes;
+    ).exportFixtureBytes(includeCovers: false)).bytes;
     final payload = BackupService.validatedPayload(bytes);
     expect(payload['settingsValues'], {
       'reader.manga.settings': 'public-settings',
@@ -142,7 +143,7 @@ void main() {
         (_) async => const SourceResponse(statusCode: 200, body: ''),
       ),
     );
-    final bytes = (await service.exportToBytes(includeCovers: false)).bytes;
+    final bytes = (await service.exportFixtureBytes(includeCovers: false)).bytes;
     final original = ZipDecoder().decodeBytes(bytes), tampered = Archive();
     for (final file in original.files) {
       if (file.name == 'data.json') {

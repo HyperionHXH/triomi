@@ -197,7 +197,7 @@ class _BookCommentsSectionState extends ConsumerState<BookCommentsSection> {
       _toast('选择图片失败：$error');
       return;
     }
-    if (picked == null) return;
+    if (picked == null || !mounted) return;
     setState(() {
       _pickedImage = picked;
       _uploadedMedia = null;

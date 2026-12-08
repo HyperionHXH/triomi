@@ -176,6 +176,7 @@ class DownloadService {
 
     await repository.markRunning(row.id);
     final owner = cancellation;
+    ChapterContent? loadedContent;
     try {
       void check() {
         if (shouldContinue != null && !shouldContinue()) {
@@ -189,6 +190,8 @@ class DownloadService {
       final catalogChapter = await repository.chapterOf(
         row.chapterSourceId,
         row.chapterRemoteId,
+        itemSourceId: row.sourceId,
+        itemRemoteId: row.remoteId,
       );
       // 任务行本身保存了章节键；旧任务可能没有目录快照，仍可下载并
       // 以任务键 upsert 正文。目录存在时继续使用其 URL/锁定标记。
@@ -224,6 +227,7 @@ class DownloadService {
                   )
                 : provider.content(chapter),
           );
+      loadedContent = content;
       check();
       if (content.isEmpty) {
         throw StateError('正文为空（可能是锁定章节或选择器失配）');
@@ -467,6 +471,8 @@ class DownloadService {
         await repository.markFailed(row.id, _describe(error));
       }
       rethrow;
+    } finally {
+      if (loadedContent case final content?) MihonChapterContent.release(content);
     }
   }
 

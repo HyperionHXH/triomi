@@ -18,7 +18,11 @@ import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/page_scaffold.dart';
 import '../../core/widgets/scroll_pagination.dart';
 import '../sources/source_account_entries.dart';
+import '../sources/sources_page.dart';
+import 'lk/lk_account_page.dart';
+import 'lns/lns_account_page.dart';
 import 'novel_book_card.dart';
+import 'novel_book_list.dart';
 
 class NovelDiscoveryView extends ConsumerStatefulWidget {
   const NovelDiscoveryView({super.key});
@@ -232,9 +236,43 @@ class _NovelDiscoveryViewState extends ConsumerState<NovelDiscoveryView> {
         icon: Icons.menu_book_outlined,
         title: '暂无已启用的小说发现来源',
         message: '启用轻之国度或轻书架后浏览各站真实频道。',
-        action: OutlinedButton(
-          onPressed: () => context.push('${AppRoutes.sources}?type=novel'),
-          child: const Text('小说来源与账号'),
+        action: Wrap(
+          alignment: WrapAlignment.center,
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton(
+              onPressed: () => unawaited(
+                openWorkspaceConfig(
+                  context,
+                  route: '${AppRoutes.sources}?type=novel',
+                  fallback: (_) =>
+                      const SourcesPage(initialType: MediaType.novel),
+                ),
+              ),
+              child: const Text('小说来源与账号'),
+            ),
+            TextButton(
+              onPressed: () => unawaited(
+                openWorkspaceConfig(
+                  context,
+                  route: AppRoutes.lkAccount,
+                  fallback: (_) => const LkAccountPage(),
+                ),
+              ),
+              child: const Text('轻之国度账号'),
+            ),
+            TextButton(
+              onPressed: () => unawaited(
+                openWorkspaceConfig(
+                  context,
+                  route: AppRoutes.lnsAccount,
+                  fallback: (_) => const LnsAccountPage(),
+                ),
+              ),
+              child: const Text('轻书架账号'),
+            ),
+          ],
         ),
       );
     }
@@ -264,64 +302,79 @@ class _NovelDiscoveryViewState extends ConsumerState<NovelDiscoveryView> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-          child: Wrap(
-            spacing: 12,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              DropdownMenu<String>(
-                label: const Text('站点'),
-                initialSelection: sourceId,
-                dropdownMenuEntries: [
-                  for (final candidate in entries)
-                    DropdownMenuEntry(
-                      value: candidate.descriptor.id,
-                      label: candidate.descriptor.name,
-                    ),
-                ],
-                onSelected: (id) {
-                  setState(() => _sourceId = id);
-                  unawaited(
-                    ref
-                        .read(preferencesProvider)
-                        .set('novel.discovery.source', id),
-                  );
-                },
-              ),
-            ],
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.md,
+            vertical: AppSpacing.xs,
           ),
-        ),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Row(
-            children: [
-              for (final candidate in feeds)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: ChoiceChip(
-                    label: Text(candidate.name),
-                    selected: candidate.id == feed.id,
-                    onSelected: (_) {
-                      setState(() {
-                        _feeds[sourceId] = candidate.id;
-                      });
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                if (entries.length > 1) ...[
+                  PopupMenuButton<String>(
+                    tooltip: '切换小说来源',
+                    initialValue: sourceId,
+                    itemBuilder: (_) => [
+                      for (final candidate in entries)
+                        PopupMenuItem(
+                          value: candidate.descriptor.id,
+                          child: Text(candidate.descriptor.name),
+                        ),
+                    ],
+                    onSelected: (id) {
+                      setState(() => _sourceId = id);
                       unawaited(
                         ref
                             .read(preferencesProvider)
-                            .set(
-                              'novel.discovery.feeds',
-                              Map<String, String>.of(_feeds),
-                            ),
+                            .set('novel.discovery.source', id),
                       );
                     },
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        minHeight: 48,
+                        maxWidth: 164,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              entry.descriptor.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const Icon(Icons.arrow_drop_down),
+                        ],
+                      ),
+                    ),
                   ),
-                ),
-            ],
+                  const SizedBox(width: AppSpacing.sm),
+                ],
+                for (final candidate in feeds)
+                  Padding(
+                    padding: const EdgeInsets.only(right: AppSpacing.xs),
+                    child: ChoiceChip(
+                      label: Text(candidate.name),
+                      selected: candidate.id == feed.id,
+                      showCheckmark: false,
+                      onSelected: (_) {
+                        setState(() => _feeds[sourceId] = candidate.id);
+                        unawaited(
+                          ref
+                              .read(preferencesProvider)
+                              .set(
+                                'novel.discovery.feeds',
+                                Map<String, String>.of(_feeds),
+                              ),
+                        );
+                      },
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
-        const SizedBox(height: AppSpacing.xs),
         const Divider(),
         Expanded(
           child: RefreshIndicator(
@@ -335,71 +388,74 @@ class _NovelDiscoveryViewState extends ConsumerState<NovelDiscoveryView> {
                   unawaited(_load(entry, feed, channel));
                 }
               },
-              child: ListView.separated(
-                key: PageStorageKey('novel-discovery-$sourceId-${feed.id}'),
+              child: NovelBookList(
+                storageKey: PageStorageKey(
+                  'novel-discovery-$sourceId-${feed.id}',
+                ),
                 controller: channel.scroll,
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.all(AppSpacing.md),
-                separatorBuilder: (_, _) =>
-                    const SizedBox(height: AppSpacing.sm),
-                itemCount: channel.items.length + 1,
-                itemBuilder: (context, index) {
-                  if (index < channel.items.length) {
-                    return NovelBookCard(
-                      item: channel.items[index],
-                      sourceLabel: entry.descriptor.name,
-                    );
-                  }
-                  return Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      children: [
-                        if (channel.loading && !channel.pullRefreshing)
-                          const SizedBox.square(
-                            dimension: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        else if (channel.error != null) ...[
-                          const Icon(Icons.cloud_off_outlined, size: 32),
-                          const SizedBox(height: 12),
-                          Text(
-                            '${entry.descriptor.name} · ${channel.errorType?.label ?? '暂时无法加载'}',
-                            textAlign: TextAlign.center,
-                            style: Theme.of(context).textTheme.titleMedium,
-                          ),
-                          const SizedBox(height: 8),
-                          if (entry.source is AccountProvider)
-                            Text(
-                              (entry.source as AccountProvider).isLoggedIn
-                                  ? '本站账号已登录；站点可能要求重新认证。'
-                                  : '本站账号未登录；公开频道是否可访问由站点决定。',
-                            ),
-                          ExpansionTile(
-                            title: const Text('错误详情'),
-                            childrenPadding: const EdgeInsets.all(12),
-                            children: [SelectableText(channel.error!)],
-                          ),
-                          Wrap(
-                            spacing: 12,
-                            children: [
-                              OutlinedButton(
-                                onPressed: () => _load(entry, feed, channel),
-                                child: const Text('重试'),
-                              ),
-                              if (channel.needsLogin &&
-                                  entry.source is AccountProvider)
-                                FilledButton(
-                                  onPressed: () => _account(entry),
-                                  child: Text('${entry.descriptor.name}账号'),
+                itemCount: channel.items.length,
+                itemBuilder: (context, index) => NovelBookCard(
+                  key: ValueKey(channel.items[index].remoteId),
+                  item: channel.items[index],
+                  sourceLabel: entry.descriptor.name,
+                ),
+                footer:
+                    channel.loading || channel.error != null || channel.ended
+                    ? Padding(
+                        padding: const EdgeInsets.all(AppSpacing.lg),
+                        child: Column(
+                          children: [
+                            if (channel.loading && !channel.pullRefreshing)
+                              const SizedBox.square(
+                                dimension: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
                                 ),
-                            ],
-                          ),
-                        ] else if (channel.ended)
-                          Text(channel.items.isEmpty ? '当前频道暂无书籍' : '已经到底了'),
-                      ],
-                    ),
-                  );
-                },
+                              )
+                            else if (channel.error != null) ...[
+                              const Icon(Icons.cloud_off_outlined, size: 32),
+                              const SizedBox(height: 12),
+                              Text(
+                                '${entry.descriptor.name} · ${channel.errorType?.label ?? '暂时无法加载'}',
+                                textAlign: TextAlign.center,
+                                style: Theme.of(context).textTheme.titleMedium,
+                              ),
+                              const SizedBox(height: 8),
+                              if (entry.source is AccountProvider)
+                                Text(
+                                  (entry.source as AccountProvider).isLoggedIn
+                                      ? '本站账号已登录；站点可能要求重新认证。'
+                                      : '本站账号未登录；公开频道是否可访问由站点决定。',
+                                ),
+                              ExpansionTile(
+                                title: const Text('错误详情'),
+                                childrenPadding: const EdgeInsets.all(12),
+                                children: [SelectableText(channel.error!)],
+                              ),
+                              Wrap(
+                                spacing: 12,
+                                children: [
+                                  OutlinedButton(
+                                    onPressed: () =>
+                                        _load(entry, feed, channel),
+                                    child: const Text('重试'),
+                                  ),
+                                  if (channel.needsLogin &&
+                                      entry.source is AccountProvider)
+                                    FilledButton(
+                                      onPressed: () => _account(entry),
+                                      child: Text('${entry.descriptor.name}账号'),
+                                    ),
+                                ],
+                              ),
+                            ] else if (channel.ended)
+                              Text(
+                                channel.items.isEmpty ? '当前频道暂无书籍' : '已经到底了',
+                              ),
+                          ],
+                        ),
+                      )
+                    : null,
               ),
             ),
           ),

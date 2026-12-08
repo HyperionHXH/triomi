@@ -31,6 +31,7 @@ import 'package:triomi/features/schedule/data/schedule_providers.dart';
 import 'package:triomi/features/schedule/schedule_page.dart';
 
 import 'fixtures/fake_http_client.dart';
+import 'fixtures/backup_bytes.dart';
 import 'fixtures/fake_preferences.dart';
 import 'fixtures/test_database.dart';
 
@@ -461,8 +462,8 @@ void main() {
 
     test('importBytes：扩展名与空内容校验', () async {
       final store = UserFontStore.instance;
-      expect(() => store.importBytes('font.txt', <int>[1]), throwsStateError);
-      expect(() => store.importBytes('font.ttf', <int>[]), throwsStateError);
+      await expectLater(store.importBytes('font.txt', <int>[1]), throwsFormatException);
+      await expectLater(store.importBytes('font.ttf', <int>[]), throwsFormatException);
     });
   });
 
@@ -490,8 +491,8 @@ void main() {
         ),
       );
 
-      final full = await service.exportToBytes(includeOfflineContent: true);
-      final slim = await service.exportToBytes(includeOfflineContent: false);
+      final full = await service.exportFixtureBytes(includeOfflineContent: true);
+      final slim = await service.exportFixtureBytes(includeOfflineContent: false);
 
       expect(slim.bytes.length, lessThan(full.bytes.length));
 

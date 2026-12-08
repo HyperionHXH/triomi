@@ -16,6 +16,9 @@ import '../discover/widgets/media_item_card.dart';
 import '../library/data/library_providers.dart';
 import '../library/data/library_repository.dart';
 import '../profile/data/sync_providers.dart';
+import '../sources/source_account_entries.dart';
+import '../sources/sources_page.dart';
+import '../tracking/tracking_page.dart';
 import 'anime_follow_sync_dialog.dart';
 import 'data/anime_collection_service.dart';
 import 'data/anime_follow_cover_repair.dart';
@@ -275,14 +278,57 @@ class _AnimeFollowsPageState extends ConsumerState<AnimeFollowsPage> {
         Expanded(
           child: filtered.isEmpty
               ? Center(
-                  child: Text(
-                    loading
-                        ? '正在读取收藏…'
-                        : error != null
-                        ? '未能读取收藏，请重试或检查账号。'
-                        : rows.isEmpty
-                        ? '在动画详情中加入收藏。'
-                        : '没有符合条件的追番',
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          loading
+                              ? '正在读取收藏…'
+                              : error != null
+                              ? '未能读取收藏，请重试或检查账号。'
+                              : rows.isEmpty
+                              ? '在动画详情中加入收藏。'
+                              : '没有符合条件的追番',
+                          textAlign: TextAlign.center,
+                        ),
+                        if (!loading && error == null && rows.isEmpty) ...[
+                          const SizedBox(height: 12),
+                          Wrap(
+                            alignment: WrapAlignment.center,
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              OutlinedButton(
+                                onPressed: () => unawaited(
+                                  openWorkspaceConfig(
+                                    context,
+                                    route: '${AppRoutes.sources}?type=anime',
+                                    fallback: (_) => const SourcesPage(
+                                      initialType: MediaType.anime,
+                                    ),
+                                  ),
+                                ),
+                                child: const Text('番剧来源'),
+                              ),
+                              OutlinedButton(
+                                onPressed: () => unawaited(
+                                  openWorkspaceConfig(
+                                    context,
+                                    route: '${AppRoutes.tracking}?type=anime',
+                                    fallback: (_) => const TrackingPage(
+                                      type: MediaType.anime,
+                                    ),
+                                  ),
+                                ),
+                                child: const Text('追踪账号'),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
                 )
               : _buildCollection(filtered, sourceName),

@@ -18,6 +18,7 @@ import 'package:triomi/features/discover/widgets/media_item_card.dart';
 import 'package:triomi/features/library/data/library_repository.dart';
 
 import 'fixtures/fake_http_client.dart';
+import 'fixtures/backup_bytes.dart';
 import 'fixtures/fake_preferences.dart';
 import 'fixtures/test_database.dart';
 
@@ -77,7 +78,7 @@ void main() {
       source,
       online,
       CoverStore(Directory('${dir.path}/original')),
-    ).exportToBytes();
+    ).exportFixtureBytes();
     expect(networkReads, 2);
     final cache = CoverStore(Directory('${dir.path}/target'));
     await cache.putIfMissing(items.last.coverUrl!, [9, 8, 7]);
@@ -99,7 +100,7 @@ void main() {
       8,
       7,
     ]);
-    final portable = await restored.exportToBytes();
+    final portable = await restored.exportFixtureBytes();
     expect(portable.summary.covers, 2);
     expect(networkReads, 2);
     expect(

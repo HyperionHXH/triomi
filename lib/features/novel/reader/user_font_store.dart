@@ -1,7 +1,9 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 /// 用户导入的字体。
@@ -35,21 +37,27 @@ class UserFontStore {
 
   static const String familyPrefix = 'triomi-user-';
   static const String pickChannel = 'triomi/platform';
+  static const maxBytes = 64 * 1024 * 1024;
 
   /// 已注册进引擎的 family（进程内缓存，避免重复注册抛错）。
   final Set<String> _registered = <String>{};
+  final _families = <String, String>{};
+
+  String? renderFamily(String? preference) =>
+      preference != null && preference.startsWith(familyPrefix)
+      ? _families[preference]
+      : preference;
 
   Future<Directory> _directory() async {
     final docs = await getApplicationDocumentsDirectory();
-    final dir = Directory('${docs.path}${Platform.pathSeparator}fonts');
-    if (!dir.existsSync()) dir.createSync(recursive: true);
+    final dir = await Directory(p.join(docs.path, 'fonts')).create(recursive: true);
     return dir;
   }
 
   Future<List<UserFont>> list() async {
     final dir = await _directory();
     final fonts = <UserFont>[];
-    for (final entity in dir.listSync()) {
+    await for (final entity in dir.list(followLinks: false)) {
       if (entity is! File) continue;
       final ext = entity.path.toLowerCase();
       if (!ext.endsWith('.ttf') && !ext.endsWith('.otf')) continue;
@@ -57,7 +65,7 @@ class UserFontStore {
         UserFont(
           fileName: entity.uri.pathSegments.last,
           filePath: entity.path,
-          sizeBytes: entity.lengthSync(),
+          sizeBytes: await entity.length(),
         ),
       );
     }
@@ -70,7 +78,15 @@ class UserFontStore {
     const channel = MethodChannel(pickChannel);
     final pickedPath = await channel.invokeMethod<String>('pickFontFile');
     if (pickedPath == null) return null;
-    return importFrom(pickedPath);
+    try {
+      return await importFrom(pickedPath);
+    } finally {
+      if (Platform.isAndroid) {
+        // The Android picker copies into a unique private staging directory.
+        final file = File(pickedPath);
+        await file.parent.delete(recursive: true);
+      }
+    }
   }
 
   /// 从字节导入（在线下载的字体走这里）。
@@ -78,91 +94,86 @@ class UserFontStore {
   /// [fileName] 必须带 ttf/otf 扩展名，作为落盘文件名与显示名来源。
   Future<UserFont> importBytes(String fileName, List<int> bytes) async {
     final lower = fileName.toLowerCase();
-    if (!lower.endsWith('.ttf') && !lower.endsWith('.otf')) {
-      throw StateError('只支持 TTF / OTF 字体文件');
+    if (p.basename(fileName) != fileName || fileName.contains('\\') ||
+        !(lower.endsWith('.ttf') || lower.endsWith('.otf'))) {
+      throw const FormatException('只支持 TTF / OTF 字体文件');
     }
-    if (bytes.isEmpty) {
-      throw StateError('字体内容为空');
+    if (bytes.length > maxBytes) throw const FormatException('字体文件不能超过 64 MiB');
+    if (bytes.length < 12) throw const FormatException('字体文件不完整');
+    final data = ByteData.sublistView(bytes is Uint8List ? bytes : Uint8List.fromList(bytes));
+    const signatures = {0x00010000, 0x4f54544f, 0x74727565};
+    final tables = data.getUint16(4);
+    if (!signatures.contains(data.getUint32(0)) || tables == 0 || 12 + tables * 16 > bytes.length) {
+      throw const FormatException('无效的 TTF / OTF 字体');
+    }
+    for (var i = 0; i < tables; i++) {
+      final offset = 12 + i * 16;
+      if (data.getUint32(offset + 8) + data.getUint32(offset + 12) > bytes.length) {
+        throw const FormatException('字体文件不完整');
+      }
     }
     final dir = await _directory();
-    final target = File('${dir.path}${Platform.pathSeparator}$fileName');
-    await target.writeAsBytes(bytes, flush: true);
-    return UserFont(
+    final target = File(p.join(dir.path, fileName));
+    final staging = await dir.createTemp('.font-');
+    try {
+      final file = await File(p.join(staging.path, 'font.part')).writeAsBytes(bytes, flush: true);
+      await file.rename(target.path);
+    } finally {
+      await staging.delete(recursive: true);
+    }
+    final font = UserFont(
       fileName: fileName,
       filePath: target.path,
       sizeBytes: bytes.length,
     );
+    _families.remove(font.familyName);
+    return font;
   }
 
   /// 从本地路径导入（拷贝进应用目录，保证不被系统清理）。
   Future<UserFont> importFrom(String sourcePath) async {
     final source = File(sourcePath);
-    if (!source.existsSync()) {
-      throw StateError('所选文件不存在：$sourcePath');
+    if (await source.length() > maxBytes) throw const FormatException('字体文件不能超过 64 MiB');
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in source.openRead(0, maxBytes + 1)) {
+      builder.add(chunk);
     }
-    final lower = sourcePath.toLowerCase();
-    if (!lower.endsWith('.ttf') && !lower.endsWith('.otf')) {
-      throw StateError('只支持 TTF / OTF 字体文件');
-    }
-    if (Platform.isWindows) {
-      const limit = 64 * 1024 * 1024;
-      if (await source.length() > limit) {
-        throw StateError('字体文件不能超过 64 MiB');
-      }
-      final builder = BytesBuilder(copy: false);
-      await for (final chunk in source.openRead(0, limit + 1)) {
-        builder.add(chunk);
-      }
-      if (builder.length > limit) {
-        throw StateError('字体文件不能超过 64 MiB');
-      }
-      return importBytes(source.uri.pathSegments.last, builder.takeBytes());
-    }
-    final dir = await _directory();
-    final name = source.uri.pathSegments.last;
-    final target = File('${dir.path}${Platform.pathSeparator}$name');
-    if (target.existsSync() && target.path != source.path) {
-      await target.delete();
-    }
-    if (target.path != source.path) {
-      await source.copy(target.path);
-    } else {
-      // SAF 拷贝件本来就在缓存里：挪进应用目录。
-      await source.rename(target.path);
-    }
-    return UserFont(
-      fileName: target.uri.pathSegments.last,
-      filePath: target.path,
-      sizeBytes: target.lengthSync(),
-    );
+    return importBytes(p.basename(sourcePath), builder.takeBytes());
   }
 
   Future<void> delete(UserFont font) async {
-    _registered.remove(font.familyName);
     final file = File(font.filePath);
-    if (file.existsSync()) await file.delete();
+    if (await file.exists()) await file.delete();
+    _families.remove(font.familyName);
   }
 
-  /// 把字体注册进引擎（幂等；全部注册一次，reading 页与设置页共用）。
-  ///
-  /// 任何失败（目录不可用、单文件损坏）都不阻塞调用方，字体是尽力而为的能力。
-  Future<void> ensureLoaded() async {
+  /// A replacement gets a fresh engine family while the saved choice stays stable.
+  Future<void> ensureLoaded([List<UserFont>? localFonts]) async {
     try {
-      final fonts = await list();
+      final fonts = localFonts ?? await list();
       for (final font in fonts) {
-        if (_registered.contains(font.familyName)) continue;
+        if (font.sizeBytes > maxBytes) continue;
+        final name = font.familyName;
+        if (_families.containsKey(name)) continue;
         try {
           final bytes = await File(font.filePath).readAsBytes();
-          final loader = FontLoader(font.familyName)
-            ..addFont(Future.value(ByteData.sublistView(bytes)));
-          await loader.load();
-          _registered.add(font.familyName);
+          final digest = sha256.convert(bytes);
+          final family = '$name-$digest';
+          if (!_registered.contains(family)) {
+            final loader = FontLoader(family)
+              ..addFont(Future.value(ByteData.sublistView(bytes)));
+            await loader.load();
+            _registered.add(family);
+          }
+          _families[name] = family;
         } catch (_) {
-          // 单个字体文件损坏不阻塞其他字体。
+          // A damaged font does not prevent remaining fonts from loading.
         }
       }
-    } catch (_) {
-      // 目录不可用（如测试环境没有 path_provider 插件）时静默跳过。
+    } on IOException {
+      // Documents storage can be unavailable when entering the reader.
+    } on MissingPluginException {
+      // Tests and hosts without a document directory keep the platform font.
     }
   }
 }

@@ -489,7 +489,7 @@ void main() {
     );
     expect(await File(video.path).readAsBytes(), [1, 2, 3]);
     expect(await downloadRepo.localImageDir('normal', 'manga'), manga.path);
-    expect(await downloadRepo.localVideoPath('normal', 'video'), video.path);
+    expect(await downloadRepo.localVideoPath('normal', 'video', 'video'), video.path);
     expect(await File('${manga.path}/page.png').readAsBytes(), png);
     expect(
       (await container.read(downloadsProvider.future))

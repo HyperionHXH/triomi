@@ -6,11 +6,50 @@ import 'http_client.dart';
 
 typedef MihonImageLoader = Future<Map<String, Object?>> Function();
 
+/// Owns every lazy URL returned for one chapter. Readers can transfer a
+/// warm chapter into the active slot without expiring its registered URLs.
+final class MihonImageLease {
+  static final _cleanup = Finalizer<List<String>>((paths) {
+    for (final path in paths) {
+      MihonImageBridge._loaders.remove(path);
+    }
+  });
+  final _paths = <String>[];
+  bool _closed = false;
+
+  MihonImageLease() {
+    _cleanup.attach(this, _paths, detach: this);
+  }
+
+  Future<String> register(String key, MihonImageLoader loader) async {
+    if (_closed) throw StateError('图片会话已关闭');
+    final url = await MihonImageBridge.register('${MihonImageBridge._nextId++}-$key', loader);
+    final path = Uri.parse(url).path;
+    if (_closed) {
+      MihonImageBridge._loaders.remove(path);
+      throw StateError('图片会话已关闭');
+    }
+    _paths.add(path);
+    return url;
+  }
+
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    _cleanup.detach(this);
+    for (final path in _paths) {
+      MihonImageBridge._loaders.remove(path);
+    }
+    _paths.clear();
+  }
+}
+
 /// The reader and downloader consume HTTP images. This loopback-only bridge
 /// defers the native plugin request until a page is visible and streams the
 /// host's cached file without passing full image bytes over MethodChannel.
 abstract final class MihonImageBridge {
   static Future<HttpServer>? _server;
+  static int _nextId = 0;
   static final _token = List.generate(
     24,
     (_) => Random.secure().nextInt(256).toRadixString(16).padLeft(2, '0'),

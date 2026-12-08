@@ -168,6 +168,7 @@ void main() {
       'INSERT INTO downloads ($columns) SELECT $columns FROM generated_current_downloads',
     );
     await db.customStatement('DROP TABLE generated_current_downloads');
+    await db.customStatement('DROP TABLE manga_auto_download_intents');
     final releasedColumns = await db
         .customSelect('PRAGMA table_info(downloads)')
         .get();

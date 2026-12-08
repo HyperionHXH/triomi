@@ -356,12 +356,37 @@ void main() {
       (await library.listLibrary()).every((e) => e.entry.unreadCount == 7),
       true,
     );
-    await s.enqueue();
-    await s.run();
+    await s.dispose();
+    services.remove(s);
+    final recovered = service(
+      options: const MangaUpdateOptions(autoDownload: true),
+      download: (_, _, ids) async => downloaded.addAll(ids),
+    );
+    downloaded.clear();
+    await recovered.run();
+    expect(downloaded, {for (var i = 0; i < 6; i++) '$i-new'});
+    downloaded.clear();
+    await recovered.run();
+    expect(downloaded, isEmpty);
     expect(
       (await library.listLibrary()).every((e) => e.entry.unreadCount == 7),
       true,
     );
+  });
+
+  test('another work cannot replace a cached chapter with the same source ID', () async {
+    await seed('s', 'first');
+    await seed('s', 'other');
+    await expectLater(
+      library.saveChapters(
+        itemSourceId: 's',
+        itemRemoteId: 'other',
+        chapters: const [Chapter(sourceId: 's', remoteId: 'first-old', title: 'Wrong work')],
+      ),
+      throwsFormatException,
+    );
+    expect((await library.loadChapters('s', 'first')).single.title, 'old');
+    expect((await library.loadChapters('s', 'other')).single.remoteId, 'other-old');
   });
   test('category/source/completed filtering and single-item run do not consume unrelated queued work', () async {
     await seed('s', 'a');

@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/source/http_client.dart';
 import '../../../core/source/source_providers.dart';
 import '../../../core/theme/app_tokens.dart';
 import 'font_catalog.dart';
@@ -22,6 +24,7 @@ class _FontsPageState extends ConsumerState<FontsPage> {
   bool _loading = true;
   bool _importing = false;
   String? _downloading;
+  bool _listFailed = false;
 
   @override
   void initState() {
@@ -30,22 +33,30 @@ class _FontsPageState extends ConsumerState<FontsPage> {
   }
 
   Future<void> _refresh() async {
-    setState(() => _loading = true);
-    await UserFontStore.instance.ensureLoaded();
-    final fonts = await UserFontStore.instance.list();
-    // 目录解析失败不阻塞本地字体列表（在线分区隐藏并提示）。
-    var catalog = const <FontCatalogEntry>[];
-    try {
-      catalog = await loadFontCatalog();
-    } catch (_) {
-      catalog = const <FontCatalogEntry>[];
-    }
-    if (!mounted) return;
     setState(() {
-      _fonts = fonts;
-      _catalog = catalog;
-      _loading = false;
+      _loading = true;
+      _listFailed = false;
     });
+    try {
+      final fonts = await UserFontStore.instance.list();
+      List<FontCatalogEntry> catalog;
+      try {
+        catalog = await loadFontCatalog();
+      } on FormatException {
+        catalog = const [];
+      }
+      await UserFontStore.instance.ensureLoaded(fonts);
+      if (mounted) {
+        setState(() {
+          _fonts = fonts;
+          _catalog = catalog;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _listFailed = true);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
   }
 
   /// 下载在线字体 → 走既有导入流程 → 注册进引擎。
@@ -56,14 +67,14 @@ class _FontsPageState extends ConsumerState<FontsPage> {
     if (_downloading != null) return;
     setState(() => _downloading = entry.fileName);
     try {
-      final bytes = await ref
-          .read(sourceHttpClientProvider)
-          .fetchBytes(entry.url, sourceId: 'font-catalog');
-      final font = await UserFontStore.instance.importBytes(
-        entry.fileName,
-        bytes,
+      final payload = await ref.read(sourceHttpClientProvider).send(
+        SourceRequest(url: entry.url, responseBytes: true, maxResponseBytes: UserFontStore.maxBytes),
+        sourceId: 'font-catalog',
       );
-      await UserFontStore.instance.ensureLoaded();
+      if (!payload.isSuccess || payload.bodyBytes == null) {
+        throw StateError('字体下载失败（HTTP ${payload.statusCode}）');
+      }
+      final font = await UserFontStore.instance.importBytes(entry.fileName, payload.bodyBytes!);
       await _refresh();
       if (!mounted) return;
       ScaffoldMessenger.of(context)
@@ -84,20 +95,18 @@ class _FontsPageState extends ConsumerState<FontsPage> {
     setState(() => _importing = true);
     try {
       final font = await UserFontStore.instance.pickAndImport();
+      if (font == null) return;
       if (!mounted) return;
-      if (font == null) {
-        setState(() => _importing = false);
-        return;
-      }
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text('已导入：${font.displayName}')));
       await _refresh();
     } catch (error) {
       if (mounted) {
-        setState(() => _importing = false);
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('导入失败：$error')));
       }
+    } finally {
+      if (mounted) setState(() => _importing = false);
     }
   }
 
@@ -119,9 +128,17 @@ class _FontsPageState extends ConsumerState<FontsPage> {
         ],
       ),
     );
-    if (confirmed != true) return;
-    await UserFontStore.instance.delete(font);
-    await _refresh();
+    if (confirmed != true || !mounted) return;
+    try {
+      await UserFontStore.instance.delete(font);
+      if (mounted) await _refresh();
+    } on FileSystemException {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('无法删除字体，请重试')),
+        );
+      }
+    }
   }
 
   @override
@@ -144,6 +161,10 @@ class _FontsPageState extends ConsumerState<FontsPage> {
           : ListView(
               padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
               children: <Widget>[
+                if (_listFailed) ListTile(
+                  title: const Text('无法读取字体目录'),
+                  trailing: TextButton(onPressed: _refresh, child: const Text('重试')),
+                ),
                 _PreviewCard(fonts: _fonts),
                 const Padding(
                   padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
@@ -225,7 +246,10 @@ class _PreviewCard extends StatelessWidget {
               const SizedBox(height: 4),
               Text(
                 sample,
-                style: TextStyle(fontSize: 15, fontFamily: font.familyName),
+                style: TextStyle(
+                  fontSize: 15,
+                  fontFamily: UserFontStore.instance.renderFamily(font.familyName),
+                ),
               ),
             ],
           ],

@@ -9,6 +9,7 @@ import 'package:triomi/core/db/app_database.dart';
 import 'package:triomi/core/source/http_client.dart';
 
 import 'fixtures/fake_http_client.dart';
+import 'fixtures/backup_bytes.dart';
 import 'fixtures/fake_preferences.dart';
 import 'fixtures/test_database.dart';
 
@@ -39,7 +40,7 @@ void main() {
     final preferences = memoryPreferences();
     await preferences.set('sync.webdav.config', '{"password":"fixture-secret","baseUrl":"https://private.test"}');
     final bytes = (await BackupService(database: source, preferences: preferences, http: http)
-      .exportToBytes(includeCovers: false)).bytes;
+      .exportFixtureBytes(includeCovers: false)).bytes;
     final payload = BackupService.validatedPayload(bytes);
     expect(payload['animeFollowSyncStates'], hasLength(3));
     expect(jsonEncode(payload), isNot(contains('fixture-secret')));
@@ -117,6 +118,6 @@ void main() {
       accountKey: 'https://private.test/user', sourceId: 'site-a', remoteId: 'season-1',
       changedAt: DateTime.utc(2026), deleted: const Value(true)));
     await expectLater(BackupService(database: db, preferences: memoryPreferences(), http: http)
-      .exportToBytes(includeCovers: false), throwsA(isA<FormatException>()));
+      .exportFixtureBytes(includeCovers: false), throwsA(isA<FormatException>()));
   });
 }

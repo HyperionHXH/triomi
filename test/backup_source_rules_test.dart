@@ -13,6 +13,7 @@ import 'package:triomi/core/source/source_registry.dart';
 import 'package:triomi/core/source/source_repository.dart';
 
 import 'fixtures/fake_http_client.dart';
+import 'fixtures/backup_bytes.dart';
 import 'fixtures/fake_preferences.dart';
 import 'fixtures/test_database.dart';
 import 't2_js_source_test.dart' show jsRuleText;
@@ -58,7 +59,7 @@ void main() {
       preferences: memoryPreferences(),
       http: http,
     );
-    final slim = await exporter.exportToBytes(includeCovers: false);
+    final slim = await exporter.exportFixtureBytes(includeCovers: false);
     expect(
       BackupService.validatedPayload(slim.bytes)['sourceRuleDefinitions'],
       isNull,

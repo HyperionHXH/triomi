@@ -83,11 +83,15 @@ class NovelBookCard extends StatelessWidget {
                           style: theme.textTheme.titleMedium?.copyWith(
                             fontWeight: AppTypography.strong,
                           ),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
                         ),
                         if (item.author?.isNotEmpty == true) ...[
                           const SizedBox(height: AppSpacing.xxs),
                           Text(
                             item.author!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: palette.mutedForeground,
                             ),
@@ -107,22 +111,22 @@ class NovelBookCard extends StatelessWidget {
                               color: palette.mutedForeground,
                             ),
                           ),
+                        if (summary?.isNotEmpty == true) ...[
+                          const SizedBox(height: AppSpacing.xs),
+                          Text(
+                            summary!,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: palette.mutedForeground,
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
                 ],
               ),
-              if (summary?.isNotEmpty == true) ...[
-                const SizedBox(height: AppSpacing.sm),
-                Text(
-                  summary!,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: palette.mutedForeground,
-                  ),
-                ),
-              ],
               if (item.tags.isNotEmpty) ...[
                 const SizedBox(height: AppSpacing.xxs),
                 LayoutBuilder(

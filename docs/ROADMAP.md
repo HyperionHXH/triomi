@@ -1,5 +1,13 @@
 # Triomi 主线执行清单
 
+## 当前增量：0.18.24 小说界面与可靠性
+
+整合小说发现、书架、分卷及阅读器布局；不改变站点认证、离线下载和阅读进度语义。详细改动见 [CURRENT_STATUS](CURRENT_STATUS.md)。
+
+### 同版可靠性修复
+
+漫画智能后台检查、失败诊断复制、按内容直达来源设置；修复备份、下载队列、缓存和来源切换。
+
 ## 当前增量：0.18.23 移动端双击跳转
 
 双击两侧前后跳转 15 秒可选，默认关闭。[0.18.23 已发布](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.23)，Android 和 Windows 附件已回下载核验；详见 [CURRENT_STATUS](CURRENT_STATUS.md)。

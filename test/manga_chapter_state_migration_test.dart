@@ -79,6 +79,7 @@ void main() {
     // Remove schema additions newer than v13 without disturbing saved content.
     final old = sqlite3.sqlite3.open(file.path);
     try {
+      old.execute('DROP TABLE manga_auto_download_intents');
       old.execute('ALTER TABLE downloads DROP COLUMN preferred_height');
       old.execute('ALTER TABLE downloads DROP COLUMN video_height');
       old.execute('DROP TABLE manga_update_chapters');

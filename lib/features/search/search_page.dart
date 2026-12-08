@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -11,23 +12,25 @@ import '../../core/models/source_exception.dart';
 import '../../core/router/app_router.dart';
 import '../../core/source/bangumi_public_client.dart' show BangumiSearchRoute;
 import '../../core/source/bangumi_source.dart';
-import '../../core/source/http_client.dart';
 import '../../core/source/kazumi_source.dart';
 import '../../core/source/mihon_source.dart';
 import '../../core/source/source_api.dart';
 import '../../core/source/source_providers.dart';
 import '../../core/source/source_registry.dart';
+import '../../core/source/source_search_requests.dart';
 import '../../core/storage/preferences.dart';
 import '../../core/widgets/page_scaffold.dart';
 import '../../core/widgets/scroll_pagination.dart';
 import '../detail/anime_filter_dialog.dart';
 import '../detail/anime_info_repository.dart';
+import '../diagnostics/failure_diagnostic.dart';
 import '../discover/widgets/media_item_card.dart';
 import '../library/data/library_providers.dart';
 import '../manga/manga_item_actions.dart';
 import '../manga/manga_source_page.dart';
 import '../novel/novel_book_card.dart';
 import '../sources/source_account_entries.dart';
+import '../sources/sources_page.dart';
 
 /// Each query owns a fixed media scope and independent per-source results.
 class SearchPage extends ConsumerStatefulWidget {
@@ -96,7 +99,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   );
   final _rows = <String, _SearchRow>{};
   final _sourceGeneration = <String, int>{};
-  final _requests = <String, SourceRequestCancellation>{};
+  final _requests = SourceSearchRequests();
   int _generation = 0;
   String _query = '';
   bool _starting = false;
@@ -167,12 +170,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     super.dispose();
   }
 
-  void _cancelRequests() {
-    for (final owner in _requests.values) {
-      owner.cancel();
-    }
-    _requests.clear();
-  }
+  void _cancelRequests() => _requests.cancelAll();
 
   Future<void> _submit() async {
     final query = _controller.text.trim();
@@ -228,16 +226,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           _rows[entry.descriptor.id] = _SearchRow(entry);
         }
       });
-      final queue = List<SourceEntry>.of(sources);
-      Future<void> worker() async {
-        while (mounted && generation == _generation && queue.isNotEmpty) {
-          await _searchOne(queue.removeAt(0), query, generation);
-        }
-      }
-
-      await Future.wait(
-        List.generate(sources.length.clamp(0, 4), (_) => worker()),
-      );
+      await Future.wait(sources.map((entry) => _searchOne(entry, query, generation)));
     } catch (error) {
       if (mounted && generation == _generation) {
         setState(() {
@@ -254,6 +243,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     int generation, {
     bool append = false,
   }) async {
+    if (!mounted || generation != _generation) return;
     final id = entry.descriptor.id;
     final previous = append ? _rows[id] : null;
     final page = previous == null ? 1 : previous.page + 1;
@@ -270,24 +260,16 @@ class _SearchPageState extends ConsumerState<SearchPage> {
         ),
       );
     }
-    _requests.remove(id)?.cancel();
-    final owner = SourceRequestCancellation();
-    _requests[id] = owner;
     try {
-      final snapshot = await ref.read(sourcesProvider.future);
-      final active = snapshot.enabledEntries
-          .where((e) => e.descriptor.id == id)
-          .firstOrNull;
-      if (!mounted || generation != _generation || owner.cancelled) return;
-      if (active == null || active.source is! SearchProvider) {
-        throw StateError('来源已停用或不支持搜索');
-      }
-      final provider = active.source as SearchProvider;
       bool? hasMore;
       var nextOffset = previous?.nextOffset ?? 0;
       var bangumiRoute = previous?.bangumiRoute;
-      final items = await owner
-          .run(() async {
+      final (active, items) = await _requests.run(
+        id: id,
+        type: widget.type,
+        snapshot: () => ref.read(sourcesProvider.future),
+        timeout: (entry) => Duration(seconds: entry.source is MihonSource ? 150 : 60),
+        search: (_, provider) async {
             if (provider is BangumiSource) {
               final result = await provider.searchPage(
                 query,
@@ -310,16 +292,8 @@ class _SearchPageState extends ConsumerState<SearchPage> {
               return result.items;
             }
             return provider.search(query, page: page);
-          })
-          .timeout(
-            active.source is MihonSource
-                ? const Duration(seconds: 150)
-                : const Duration(seconds: 60),
-            onTimeout: () {
-              owner.cancel('搜索超时');
-              throw TimeoutException('搜索超时');
-            },
-          );
+        },
+      );
       if (!mounted ||
           generation != _generation ||
           session != _sourceGeneration[id]) {
@@ -331,7 +305,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       };
       final before = unique.length;
       for (final item in items) {
-        if (item.type == widget.type && item.sourceId == id) {
+        if (item.type == widget.type && item.sourceId == id && item.remoteId.trim().isNotEmpty) {
           unique[item.remoteId] = item;
         }
       }
@@ -368,9 +342,32 @@ class _SearchPageState extends ConsumerState<SearchPage> {
               : '本站搜索失败：$error',
         ),
       );
-    } finally {
-      if (identical(_requests[id], owner)) _requests.remove(id);
     }
+  }
+
+  Future<void> _openSourceConfig() async {
+    await openWorkspaceConfig(
+      context,
+      route: '${AppRoutes.sources}?type=${widget.type.name}',
+      fallback: (_) => SourcesPage(initialType: widget.type),
+    );
+    if (!mounted) return;
+    if (_controller.text.trim().isNotEmpty || _canBrowseAnime) {
+      await _submit();
+    }
+  }
+
+  Future<void> _copyDiagnostic(_SearchRow row) async {
+    final diagnostic = FailureDiagnostic.fromError(
+      phase: DiagnosticPhase.sourceSearch,
+      sourceName: row.entry.descriptor.name,
+      error: row.failure,
+    );
+    await Clipboard.setData(ClipboardData(text: diagnostic.format()));
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('已复制诊断信息')));
   }
 
   @override
@@ -525,6 +522,11 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                   icon: Icons.extension_outlined,
                   title: '没有可搜索的${widget.type.label}来源',
                   message: '请在当前模块启用来源。',
+                  action: FilledButton.tonalIcon(
+                    onPressed: () => unawaited(_openSourceConfig()),
+                    icon: const Icon(Icons.extension_outlined),
+                    label: Text('配置${widget.type.label}来源'),
+                  ),
                 )
               : visibleRows.isEmpty && !_starting
               ? EmptyStateView(
@@ -724,6 +726,10 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                         ),
                       ),
                       child: const Text('重试本站'),
+                    ),
+                    TextButton(
+                      onPressed: () => unawaited(_copyDiagnostic(row)),
+                      child: const Text('复制诊断'),
                     ),
                     if (row.failure is SourceException &&
                         (row.failure as SourceException).type ==

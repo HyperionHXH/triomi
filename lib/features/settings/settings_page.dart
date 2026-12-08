@@ -10,6 +10,7 @@ import '../../core/source/bangumi_route_policy.dart';
 import '../../core/source/network_proxy.dart';
 import '../../core/source/source_providers.dart';
 import '../../core/storage/preferences.dart';
+import '../../core/storage/secure_store.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/page_scaffold.dart';
@@ -39,6 +40,16 @@ class SettingsPage extends ConsumerWidget {
           vertical: AppSpacing.sm,
         ),
         children: <Widget>[
+          if (ref.watch(secureStoreRecoveryProvider))
+            ListTile(
+              leading: const Icon(Icons.lock_outline),
+              title: const Text('安全存储暂不可用'),
+              subtitle: const Text('已保存的账号暂时无法读取'),
+              trailing: TextButton(
+                onPressed: () => ref.read(secureStoreRecoveryProvider.notifier).retry(),
+                child: const Text('重试'),
+              ),
+            ),
           SettingsGroup(
             title: '界面',
             children: <Widget>[

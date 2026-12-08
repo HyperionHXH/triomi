@@ -21,6 +21,7 @@ final trackingRepositoryProvider = Provider<TrackingRepository>(
 ///
 /// Bangumi 账号、搜索与进度始终请求官方；公共镜像开关不影响凭据流向。
 final trackingServiceProvider = Provider<TrackingService>((ref) {
+  ref.watch(secureStoreRecoveryProvider);
   final overrides = ref.watch(trackingBaseUrlOverridesProvider);
   return TrackingService(
     http: ref.watch(sourceHttpClientProvider),

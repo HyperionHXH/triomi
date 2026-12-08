@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -9,9 +10,11 @@ import '../../core/models/chapter.dart';
 import '../../core/models/media_item.dart';
 import '../../core/models/media_type.dart';
 import '../../core/router/app_router.dart';
+import '../../core/storage/preferences.dart';
 import '../../core/storage/storage_paths.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/page_scaffold.dart';
+import '../diagnostics/failure_diagnostic.dart';
 import '../library/data/library_providers.dart';
 import '../novel/reader/novel_reader_page.dart';
 import '../player/player_page.dart';
@@ -208,6 +211,8 @@ class _DownloadsPageState extends ConsumerState<DownloadsPage> {
                               onOpenChapter: (entry) =>
                                   unawaited(_openChapter(group, entry)),
                               onOpen: () => unawaited(_openItem(group)),
+                              onCopyDiagnostic: (entry) =>
+                                  unawaited(_copyDiagnostic(entry)),
                             ),
                           ),
                       ],
@@ -217,6 +222,35 @@ class _DownloadsPageState extends ConsumerState<DownloadsPage> {
         ),
       ),
     );
+  }
+
+  String _safeSourceName(String sourceId) {
+    if (sourceId == 'local-comic') return '本地漫画';
+    try {
+      ref.read(preferencesProvider);
+      final label = ref.read(librarySourceLabelsProvider)[sourceId];
+      if (label != null && label.trim().isNotEmpty) {
+        return label.split(' · ').first;
+      }
+    } catch (_) {
+      // Isolated widget tests may omit database/preferences overrides.
+    }
+    return 'unknown';
+  }
+
+  Future<void> _copyDiagnostic(DownloadEntry entry) async {
+    final diagnostic = FailureDiagnostic.fromDownload(
+      sourceName: _safeSourceName(entry.row.sourceId),
+      sourceId: entry.row.sourceId,
+      errorMessage: entry.row.errorMessage,
+      scheduledRetry: entry.row.retryAt != null,
+    );
+    await Clipboard.setData(ClipboardData(text: diagnostic.format()));
+    if (mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('已复制诊断信息')));
+    }
   }
 
   Future<void> _retryFailures({(String, String)? work}) async {
@@ -486,6 +520,7 @@ class _DownloadGroupCard extends StatefulWidget {
     required this.onRetry,
     required this.onOpenChapter,
     required this.onOpen,
+    required this.onCopyDiagnostic,
   });
 
   final DownloadGroup group;
@@ -494,6 +529,7 @@ class _DownloadGroupCard extends StatefulWidget {
   final VoidCallback onRetry;
   final ValueChanged<DownloadEntry> onOpenChapter;
   final VoidCallback onOpen;
+  final ValueChanged<DownloadEntry> onCopyDiagnostic;
 
   @override
   State<_DownloadGroupCard> createState() => _DownloadGroupCardState();
@@ -698,6 +734,8 @@ class _DownloadGroupCardState extends State<_DownloadGroupCard> {
                             ),
                             onOpen: () =>
                                 widget.onOpenChapter(group.entries[index]),
+                            onCopyDiagnostic: () =>
+                                widget.onCopyDiagnostic(group.entries[index]),
                           ),
                         ],
                       ],
@@ -719,10 +757,12 @@ class _DownloadChapterTile extends StatelessWidget {
     required this.entry,
     required this.onAction,
     required this.onOpen,
+    required this.onCopyDiagnostic,
   });
   final DownloadEntry entry;
   final ValueChanged<String> onAction;
   final VoidCallback onOpen;
+  final VoidCallback onCopyDiagnostic;
 
   @override
   Widget build(BuildContext context) {
@@ -888,17 +928,27 @@ class _DownloadChapterTile extends StatelessWidget {
   void _showDetails(BuildContext context, {required bool hasError}) {
     showDialog<void>(
       context: context,
-      builder: (context) =>
-          _DownloadDetailsDialog(entry: entry, hasError: hasError),
+      builder: (context) => _DownloadDetailsDialog(
+        entry: entry,
+        hasError: hasError,
+        onCopyDiagnostic: hasError || entry.status == DownloadStatus.failed
+            ? onCopyDiagnostic
+            : null,
+      ),
     );
   }
 }
 
 /// 下载详情：仅在打开对话框时读取该条目自身的本地占用，列表滚动不触发磁盘扫描。
 class _DownloadDetailsDialog extends StatefulWidget {
-  const _DownloadDetailsDialog({required this.entry, required this.hasError});
+  const _DownloadDetailsDialog({
+    required this.entry,
+    required this.hasError,
+    this.onCopyDiagnostic,
+  });
   final DownloadEntry entry;
   final bool hasError;
+  final VoidCallback? onCopyDiagnostic;
 
   @override
   State<_DownloadDetailsDialog> createState() => _DownloadDetailsDialogState();
@@ -945,6 +995,12 @@ class _DownloadDetailsDialogState extends State<_DownloadDetailsDialog> {
         ),
       ),
       actions: [
+        if (widget.onCopyDiagnostic != null)
+          TextButton.icon(
+            onPressed: widget.onCopyDiagnostic,
+            icon: const Icon(Icons.copy_outlined, size: 18),
+            label: const Text('复制诊断'),
+          ),
         TextButton(
           onPressed: () => Navigator.pop(context),
           child: const Text('关闭'),

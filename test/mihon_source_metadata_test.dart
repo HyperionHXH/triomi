@@ -19,6 +19,7 @@ import 'package:triomi/features/downloads/data/download_repository.dart';
 import 'package:triomi/features/library/data/library_repository.dart';
 
 import 'fixtures/fake_http_client.dart';
+import 'fixtures/backup_bytes.dart';
 import 'fixtures/fake_preferences.dart';
 import 'fixtures/migration/v12_downloads_schema.dart';
 import 'fixtures/migration/v1_schema.dart';
@@ -266,6 +267,8 @@ void main() {
       (await download.chapterOf(
         _sourceId,
         '/chapter',
+        itemSourceId: _sourceId,
+        itemRemoteId: '/work',
       ))!.sourceMetadata!.encoded,
       _metadata(_chapterMemo).encoded,
     );
@@ -279,6 +282,8 @@ void main() {
       (await download.chapterOf(
         _sourceId,
         '/chapter',
+        itemSourceId: _sourceId,
+        itemRemoteId: '/work',
       ))!.sourceMetadata!.encoded,
       _metadata('{}').encoded,
     );
@@ -287,6 +292,8 @@ void main() {
       (await download.chapterOf(
         _sourceId,
         '/chapter',
+        itemSourceId: _sourceId,
+        itemRemoteId: '/work',
       ))!.sourceMetadata!.encoded,
       _metadata('{}').encoded,
     );
@@ -313,7 +320,7 @@ void main() {
       database: source,
       preferences: memoryPreferences(),
       http: http,
-    ).exportToBytes(includeCovers: false, includeOfflineContent: false)).bytes;
+    ).exportFixtureBytes(includeCovers: false, includeOfflineContent: false)).bytes;
     final payload = BackupService.validatedPayload(bytes);
     final chapterRow = (payload['chapterRows'] as List).single as Map;
     expect(chapterRow.containsKey('contentJson'), isFalse);

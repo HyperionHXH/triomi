@@ -139,6 +139,7 @@ class HistoryPage extends ConsumerWidget {
       final identity = ref.read(animeIdentityRepositoryProvider);
       final local = await downloads.localVideoPath(
         item.sourceId,
+        item.remoteId,
         entry.chapterRemoteId,
       );
       if (!context.mounted || route?.isCurrent == false) return;

@@ -380,8 +380,14 @@ class DownloadController extends AsyncNotifier<List<DownloadGroup>> {
     final chapters = await ref
         .read(libraryRepositoryProvider)
         .loadChapters(item.sourceId, item.remoteId);
-    return _enqueueChapters(item, chapters, {chapterId});
+    return enqueueCachedChapters(item, chapters, {chapterId});
   }
+
+  Future<int> enqueueCachedChapters(
+    MediaItem item,
+    List<Chapter> chapters,
+    Set<String> chapterIds,
+  ) => _enqueueChapters(item, chapters, chapterIds);
 
   Future<int> _enqueueChapters(
     MediaItem item,

@@ -94,6 +94,7 @@ void main() {
   sqlite3.Database openRaw() => sqlite3.sqlite3.open(dbFile.path);
 
   void restoreReleasedDownloadsSchema(sqlite3.Database raw) {
+    raw.execute('DROP TABLE manga_auto_download_intents');
     raw.execute('ALTER TABLE histories DROP COLUMN manga_part');
     for (final statement in restoreV12SourceMetadataStatements()) {
       raw.execute(statement);
@@ -642,6 +643,31 @@ void main() {
         .length;
     expect(urlColumns, 1);
     raw.close();
+  });
+
+  test('v17 duplicate download rows retain the existing completed file', () async {
+    final media = await File('${tempDir.path}/saved.mp4').writeAsBytes([1]);
+    final before = AppDatabase.forTesting(NativeDatabase(dbFile));
+    await before.select(before.downloads).get();
+    await before.close();
+    final old = openRaw();
+    old.execute('DROP TABLE manga_auto_download_intents');
+    old.execute('DROP INDEX downloads_chapter_identity');
+    old.execute('PRAGMA user_version = 17');
+    old.execute('''
+      INSERT INTO downloads(source_id, remote_id, chapter_source_id,
+        chapter_remote_id, status, path, created_at) VALUES
+        ('source', 'work', 'source', 'episode', 'done', 'missing.mp4', 1),
+        ('source', 'work', 'source', 'episode', 'done', ?, 2),
+        ('source', 'other', 'source', 'episode', 'queued', NULL, 3)
+    ''', [media.path]);
+    old.close();
+    final db = AppDatabase.forTesting(NativeDatabase(dbFile));
+    addTearDown(db.close);
+    final rows = await db.select(db.downloads).get();
+    expect(rows.map((row) => row.remoteId), unorderedEquals(['work', 'other']));
+    expect(rows.singleWhere((row) => row.remoteId == 'work').path, media.path);
+    expect(await media.readAsBytes(), [1]);
   });
 
   test('空 v1 库升级：不加数据也不报错', () async {

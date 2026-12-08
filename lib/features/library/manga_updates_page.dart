@@ -18,6 +18,7 @@ import '../downloads/data/download_repository.dart';
 import '../reader/manga_reader_page.dart';
 import 'data/library_providers.dart';
 import 'data/library_repository.dart';
+import 'data/manga_smart_update_policy.dart';
 import 'data/manga_update_background.dart';
 import 'data/manga_update_execution_lock.dart';
 import 'data/manga_update_service.dart';
@@ -60,7 +61,7 @@ class _MangaUpdatesPageState extends ConsumerState<MangaUpdatesPage> {
         return;
       }
       await notifyMangaUpdates(container);
-      await service.enqueue(itemKeys: itemKeys);
+      await service.enqueue(itemKeys: itemKeys, applySmartPolicy: false);
       await service.run(itemKeys: itemKeys);
       await notifyMangaUpdates(container);
       container.invalidate(libraryByTypeProvider(MediaType.manga));
@@ -88,7 +89,8 @@ class _MangaUpdatesPageState extends ConsumerState<MangaUpdatesPage> {
     var wifi = options.wifiOnly,
         battery = options.batteryNotLow,
         skip = options.skipCompleted,
-        auto = options.autoDownload;
+        auto = options.autoDownload,
+        smart = options.smartUpdate;
     var lanes = options.perSource,
         background = prefs.get<bool>('manga.updates.background') ?? false;
     final selected = await showDialog<MangaUpdateOptions>(
@@ -121,6 +123,12 @@ class _MangaUpdatesPageState extends ConsumerState<MangaUpdatesPage> {
                     title: const Text('自动下载新可读章节'),
                     value: auto,
                     onChanged: (v) => set(() => auto = v),
+                  ),
+                  SwitchListTile(
+                    title: const Text('智能跳过后台检查'),
+                    subtitle: const Text('按未读与近期更新降低后台频率，手动刷新始终生效'),
+                    value: smart,
+                    onChanged: (v) => set(() => smart = v),
                   ),
                   SwitchListTile(
                     title: const Text('后台每 12 小时更新'),
@@ -196,6 +204,7 @@ class _MangaUpdatesPageState extends ConsumerState<MangaUpdatesPage> {
                   batteryNotLow: battery,
                   skipCompleted: skip,
                   autoDownload: auto,
+                  smartUpdate: smart,
                 ),
               ),
               child: const Text('保存策略'),
@@ -275,6 +284,57 @@ class _MangaUpdatesPageState extends ConsumerState<MangaUpdatesPage> {
     ),
   );
 
+  void _showSmartSkipped(
+    List<(MediaItem, MangaSmartSkipReason)> skipped,
+    Map<String, String> labels,
+  ) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheetContext) => SizedBox(
+        height: MediaQuery.sizeOf(sheetContext).height * .6,
+        child: ListView(
+          children: [
+            ListTile(
+              title: const Text('后台智能跳过'),
+              trailing: TextButton(
+                onPressed: _running
+                    ? null
+                    : () {
+                        Navigator.pop(sheetContext);
+                        _run(
+                          itemKeys: {
+                            for (final (item, _) in skipped)
+                              '${item.sourceId}\u0000${item.remoteId}',
+                          },
+                        );
+                      },
+                child: const Text('手动检查'),
+              ),
+            ),
+            for (final (item, reason) in skipped)
+              ListTile(
+                title: Text(
+                  item.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  '${labels[item.sourceId] ?? '漫画来源'} · ${reason.label}',
+                ),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  context.push(AppRoutes.detailFor(item), extra: item);
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _showFailures(
     Map<String, List<(MangaUpdateRow, MediaItem)>> groups,
     Map<String, String> labels,
@@ -344,9 +404,15 @@ class _MangaUpdatesPageState extends ConsumerState<MangaUpdatesPage> {
     final feed = ref.watch(mangaUpdateChaptersProvider);
     final labels = ref.watch(librarySourceLabelsProvider);
     final downloads = ref.watch(downloadGroupsProvider).asData?.value;
+    final options = MangaUpdateOptions.load(ref.watch(preferencesProvider));
+    final libraryEntries = library.asData?.value ?? const <LibraryItemView>[];
     final items = <(String, String), MediaItem>{
-      for (final entry in library.asData?.value ?? const <LibraryItemView>[])
+      for (final entry in libraryEntries)
         (entry.item.sourceId, entry.item.remoteId): entry.item,
+    };
+    final rowsByKey = <(String, String), MangaUpdateRow>{
+      for (final row in checks.asData?.value ?? <MangaUpdateRow>[])
+        (row.sourceId, row.remoteId): row,
     };
     final failures = <String, List<(MangaUpdateRow, MediaItem)>>{};
     DateTime? lastCheck;
@@ -365,13 +431,66 @@ class _MangaUpdatesPageState extends ConsumerState<MangaUpdatesPage> {
         failures.putIfAbsent(row.sourceId, () => []).add((row, item));
       }
     }
+    final latestDiscovered = <(String, String), DateTime>{};
     final dates = <DateTime, List<MangaUpdateChapter>>{};
     for (final entry in feed.asData?.value ?? <MangaUpdateChapter>[]) {
-      if (!items.containsKey((entry.update.sourceId, entry.update.remoteId))) {
+      final pair = (entry.update.sourceId, entry.update.remoteId);
+      if (!items.containsKey(pair)) {
         continue;
+      }
+      final existing = latestDiscovered[pair];
+      if (existing == null || entry.update.discoveredAt.isAfter(existing)) {
+        latestDiscovered[pair] = entry.update.discoveredAt;
       }
       final at = entry.update.discoveredAt.toLocal();
       dates.putIfAbsent(DateUtils.dateOnly(at), () => []).add(entry);
+    }
+    final smartSkipped = <(MediaItem, MangaSmartSkipReason)>[];
+    if (options.smartUpdate) {
+      final categorySnapshot = options.categories.isEmpty
+          ? null
+          : ref
+                .watch(libraryCategoriesForTypeProvider(MediaType.manga))
+                .asData
+                ?.value;
+      final now = DateTime.now();
+      for (final entry in libraryEntries) {
+        if (options.sources.isNotEmpty &&
+            !options.sources.contains(entry.item.sourceId)) {
+          continue;
+        }
+        if (options.categories.isNotEmpty &&
+            categorySnapshot != null &&
+            !categorySnapshot.categories.any(
+              (category) =>
+                  options.categories.contains(category.id) &&
+                  categorySnapshot.belongs(category, entry),
+            )) {
+          continue;
+        }
+        if (options.skipCompleted && entry.item.statusLabel == '已完结') {
+          continue;
+        }
+        final pair = (entry.item.sourceId, entry.item.remoteId);
+        final row = rowsByKey[pair];
+        if (row != null &&
+            (row.status == 'queued' ||
+                row.status == 'running' ||
+                row.status == 'deferred')) {
+          continue;
+        }
+        final decision = MangaSmartUpdatePolicy.evaluate(
+          unreadCount: entry.entry.unreadCount,
+          checkedAt: row?.checkedAt,
+          lastNewChapterAt: latestDiscovered[pair],
+          lastAdded: row?.added ?? 0,
+          lastStatus: row?.status,
+          now: now,
+        );
+        if (decision.skipReason case final reason?) {
+          smartSkipped.add((entry.item, reason));
+        }
+      }
     }
     final downloadStates = {
       for (final group in downloads ?? <DownloadGroup>[])
@@ -443,6 +562,28 @@ class _MangaUpdatesPageState extends ConsumerState<MangaUpdatesPage> {
                       subtitle: Text('${failures.length} 个来源'),
                       trailing: const Icon(Icons.chevron_right),
                       onTap: () => _showFailures(failures, labels),
+                    ),
+                  ),
+                if (smartSkipped.isNotEmpty)
+                  Padding(
+                    padding: EdgeInsets.only(top: failures.isNotEmpty ? 8 : 0),
+                    child: AppCard(
+                      padding: EdgeInsets.zero,
+                      child: ListTile(
+                        dense: true,
+                        leading: Icon(
+                          Icons.schedule_outlined,
+                          color: colors.onSurfaceVariant,
+                        ),
+                        title: Text('后台跳过 ${smartSkipped.length} 部'),
+                        subtitle: Text(
+                          _smartSkipSummary(smartSkipped),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => _showSmartSkipped(smartSkipped, labels),
+                      ),
                     ),
                   ),
                 if (loading && dates.isEmpty)
@@ -554,6 +695,17 @@ class _MangaUpdatesPageState extends ConsumerState<MangaUpdatesPage> {
       ),
     );
   }
+}
+
+String _smartSkipSummary(List<(MediaItem, MangaSmartSkipReason)> skipped) {
+  final counts = <MangaSmartSkipReason, int>{};
+  for (final (_, reason) in skipped) {
+    counts[reason] = (counts[reason] ?? 0) + 1;
+  }
+  return [
+    for (final reason in MangaSmartSkipReason.values)
+      if ((counts[reason] ?? 0) > 0) '${counts[reason]} 部${reason.label}',
+  ].join(' · ');
 }
 
 String _checkLabel(MangaUpdateRow row) {

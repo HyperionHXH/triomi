@@ -12,6 +12,7 @@ import 'package:triomi/features/library/data/library_repository.dart';
 import 'package:triomi/features/library/data/library_webdav_sync.dart';
 
 import 'fixtures/fake_http_client.dart';
+import 'fixtures/backup_bytes.dart';
 import 'fixtures/fake_preferences.dart';
 import 'fixtures/test_database.dart';
 
@@ -302,7 +303,7 @@ void main() {
       preferences: memoryPreferences(),
       http: FakeHttpClient((_) async => throw StateError('Unexpected HTTP')),
     );
-    final exported = await backup(b).exportToBytes(includeCovers: false);
+    final exported = await backup(b).exportFixtureBytes(includeCovers: false);
     final c = openTestDatabase();
     addTearDown(c.close);
     final third = LibraryRepository(c);

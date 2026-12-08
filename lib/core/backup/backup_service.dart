@@ -336,32 +336,6 @@ class BackupService {
     }
   }
 
-  /// 打包成字节（WebDAV 上传用）。
-  Future<({Uint8List bytes, BackupSummary summary})> exportToBytes({
-    bool includeCovers = true,
-    bool includeOfflineContent = true,
-  }) async {
-    final archive = Archive();
-    final payload = await _collect(
-      includeCovers: includeCovers,
-      includeOfflineContent: includeOfflineContent,
-      archive: archive,
-    );
-    _sealArchive(archive, payload);
-    return (
-      bytes: Uint8List.fromList(ZipEncoder().encode(archive)),
-      summary: BackupSummary(
-        items: payload['items'] as int? ?? 0,
-        libraryEntries: payload['library'] as int? ?? 0,
-        historyEntries: payload['history'] as int? ?? 0,
-        cachedChapters: payload['chapters'] as int? ?? 0,
-        covers: payload['covers'] as int? ?? 0,
-        settings: payload['settings'] as int? ?? 0,
-        exportedAt: DateTime.now(),
-      ),
-    );
-  }
-
   Future<Map<String, Object?>> _collect({
     required bool includeCovers,
     required Archive archive,
@@ -371,8 +345,8 @@ class BackupService {
     Directory? mediaStaging,
     Directory? apkStaging,
     Map<String, Object?>? mediaIntegrity,
-    Map<String, String>? archivePaths,
-    Directory? coverStaging,
+    required Map<String, String> archivePaths,
+    required Directory coverStaging,
     BackupProgressCallback? onStageProgress,
   }) async {
     var collectedTables = 0;
@@ -507,13 +481,9 @@ class BackupService {
                     '${sha256.convert(utf8.encode(jsonEncode([item.sourceId, item.remoteId])))}.img';
                 coverNames[(item.sourceId, item.remoteId)] = name;
                 final archiveName = '$coversDirName/$name';
-                if (coverStaging != null) {
-                  final file = File('${coverStaging.path}/$name');
-                  await file.writeAsBytes(bytes);
-                  archivePaths?[archiveName] = file.path;
-                } else {
-                  archive.addFile(ArchiveFile.bytes(archiveName, bytes));
-                }
+                final file = File('${coverStaging.path}/$name');
+                await file.writeAsBytes(bytes);
+                archivePaths[archiveName] = file.path;
                 covers += 1;
               }
             } catch (_) {
@@ -1066,6 +1036,28 @@ class BackupService {
             localSettings.containsKey(key) &&
             (!options.replaceSettings || isScopedLibraryPreference(key)),
       );
+      for (final key in incomingSettings.keys.toList()) {
+        final value = incomingSettings[key];
+        if (key == 'manga.updates.options') {
+          if (value is! Map) {
+            incomingSettings.remove(key);
+            continue;
+          }
+          final categories = value['categories'];
+          final sources = value['sources'];
+          final lanes = value['perSource'];
+          incomingSettings[key] = <String, Object?>{
+            if (categories is List) 'categories': categories.whereType<int>().toList(),
+            if (sources is List) 'sources': sources.whereType<String>().toList(),
+            if (lanes is num && lanes.isFinite) 'perSource': lanes.toInt().clamp(1, 3),
+            for (final field in ['wifiOnly', 'batteryNotLow', 'skipCompleted', 'autoDownload', 'smartUpdate'])
+              if (value[field] is bool) field: value[field],
+          };
+        } else if (const {'manga.updates.background', 'updates.backgroundCheck'}.contains(key) && value is! bool ||
+            key == 'network.sourceProxy' && value is! String) {
+          incomingSettings.remove(key);
+        }
+      }
       if (options.restoreApkPackages &&
           (payload['apkPackages'] as List? ?? []).isNotEmpty) {
         final files = await openApkFiles();
@@ -1517,6 +1509,8 @@ class BackupService {
                 (row['contentJson'] != null && row['contentJson'] is! String)) {
               throw const FormatException('章节元数据类型损坏');
             }
+            final itemSourceId = row['itemSourceId']?.toString() ?? sourceId;
+            final itemRemoteId = row['itemRemoteId']?.toString() ?? '';
             final existing =
                 await (database.select(database.chapters)..where(
                       (t) =>
@@ -1525,6 +1519,10 @@ class BackupService {
                     ))
                     .getSingleOrNull();
             if (existing != null) {
+              if (existing.itemSourceId != itemSourceId ||
+                  existing.itemRemoteId != itemRemoteId) {
+                continue;
+              }
               // Catalogues have no per-row timestamp. Keep this device's metadata;
               // only fill missing offline text rather than erasing cached content.
               final restoredMetadata = SourceMetadata.fromStorage(
@@ -1563,8 +1561,8 @@ class BackupService {
                   ChaptersCompanion.insert(
                     sourceId: sourceId,
                     remoteId: remoteId,
-                    itemSourceId: row['itemSourceId']?.toString() ?? sourceId,
-                    itemRemoteId: row['itemRemoteId']?.toString() ?? '',
+                    itemSourceId: itemSourceId,
+                    itemRemoteId: itemRemoteId,
                     title: '${row['title'] ?? remoteId}',
                     url: Value(row['url'] as String?),
                     number: Value((row['number'] as num?)?.toDouble()),
@@ -2109,42 +2107,6 @@ class BackupService {
 
   // ---------------------------------------------------------------- 工具
 
-  static void _sealArchive(
-    Archive archive,
-    Map<String, Object?> payload, {
-    Map<String, Object?> integrity = const {},
-  }) {
-    archive.addFile(
-      ArchiveFile.bytes(
-        dataFileName,
-        Uint8List.fromList(utf8.encode(jsonEncode(payload))),
-      ),
-    );
-    final files = <String, Object?>{
-      for (final file in archive.files)
-        file.name:
-            integrity[file.name] ??
-            {
-              'size': file.size,
-              'sha256': sha256.convert(file.content).toString(),
-            },
-    };
-    archive.addFile(
-      ArchiveFile.bytes(
-        'manifest.json',
-        Uint8List.fromList(
-          utf8.encode(
-            jsonEncode({
-              'version': 1,
-              'exportedAt': payload['exportedAt'],
-              'files': files,
-            }),
-          ),
-        ),
-      ),
-    );
-  }
-
   static void _verifyArchive(Archive archive) {
     final names = <String>{};
     for (final file in archive.files) {
@@ -2179,12 +2141,11 @@ class BackupService {
   static Future<List<File>> localBackups() async {
     final docs = await getApplicationDocumentsDirectory();
     final dir = Directory('${docs.path}${Platform.pathSeparator}backups');
-    if (!dir.existsSync()) return const <File>[];
-    final files = dir
-        .listSync()
-        .whereType<File>()
-        .where((file) => file.path.endsWith('.zip'))
-        .toList();
+    if (!await dir.exists()) return const <File>[];
+    final files = <File>[
+      await for (final file in dir.list(followLinks: false))
+        if (file is File && file.path.endsWith('.zip')) file,
+    ];
     files.sort((a, b) => b.path.compareTo(a.path));
     return files;
   }

@@ -15,6 +15,8 @@ import '../discover/manga_feed_repository.dart';
 import '../library/library_page.dart';
 import '../library/manga_updates_page.dart';
 import '../search/search_page.dart';
+import '../sources/source_account_entries.dart';
+import '../sources/sources_page.dart';
 import 'manga_extension_details_page.dart';
 import 'manga_extensions_page.dart';
 import 'manga_source_actions.dart';
@@ -224,9 +226,31 @@ class _MangaSourcesState extends ConsumerState<_MangaSources> {
                   key: const PageStorageKey('manga-source-directory'),
                   children: [
                     if (entries.isEmpty && failures.isEmpty)
-                      const Padding(
-                        padding: EdgeInsets.all(24),
-                        child: Text('没有匹配的漫画来源。可安装插件，或在规则与来源设置中启用来源。'),
+                      Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('没有匹配的漫画来源。可安装插件，或在规则与来源设置中启用来源。'),
+                            const SizedBox(height: 12),
+                            OutlinedButton(
+                              onPressed: () async {
+                                await openWorkspaceConfig(
+                                  context,
+                                  route: '${AppRoutes.sources}?type=manga',
+                                  fallback: (_) => const SourcesPage(
+                                    initialType: MediaType.manga,
+                                  ),
+                                );
+                                if (!mounted) return;
+                                await ref
+                                    .read(sourcesProvider.notifier)
+                                    .refresh();
+                              },
+                              child: const Text('漫画规则与来源'),
+                            ),
+                          ],
+                        ),
                       ),
                     for (final entry in entries)
                       ListTile(

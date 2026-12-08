@@ -28,6 +28,7 @@ class WebDavConfigController extends Notifier<WebDavConfig> {
 
   @override
   WebDavConfig build() {
+    ref.watch(secureStoreRecoveryProvider);
     final raw = ref.watch(preferencesProvider).get<String>(_key);
     final password =
         ref.watch(secureStoreProvider).get(kWebDavPasswordKey) ?? '';

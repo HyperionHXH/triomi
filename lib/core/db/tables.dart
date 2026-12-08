@@ -384,6 +384,16 @@ class MangaUpdateChapters extends Table {
   Set<Column<Object>> get primaryKey => {sourceId, remoteId, chapterId};
 }
 
+/// A committed discovery that still needs a download task.
+class MangaAutoDownloadIntents extends Table {
+  TextColumn get sourceId => text()();
+  TextColumn get remoteId => text()();
+  TextColumn get chapterId => text()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {sourceId, remoteId, chapterId};
+}
+
 @DataClassName('MigrationPlanRow')
 class MigrationPlans extends Table {
   TextColumn get id => text()();

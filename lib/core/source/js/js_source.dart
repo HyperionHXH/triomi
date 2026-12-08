@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:html/parser.dart' as html_parser;
 
 import '../../models/chapter.dart';
@@ -50,7 +52,11 @@ class JsSource
   final Map<String, Object?> Function()? contentOptions;
 
   final Set<SourceCapability> _capabilities = <SourceCapability>{};
-  final Map<String, _JsDetail> _detailCache = <String, _JsDetail>{};
+  static const _detailLimit = 64;
+  static const _detailLifetime = Duration(minutes: 2);
+  final _detailCache = <(MediaType, String, String), (DateTime, int, _JsDetail)>{};
+  final _detailLoads = <((MediaType, String, String), SourceRequestCancellation?), Future<_JsDetail>>{};
+  int _detailRequest = 0;
   bool _ready = false;
   bool _disposed = false;
   Future<void>? _initializing;
@@ -120,6 +126,7 @@ class JsSource
     _disposed = true;
     _ready = false;
     _detailCache.clear();
+    _detailLoads.clear();
     runtime.dispose();
   }
 
@@ -177,12 +184,12 @@ class JsSource
   }
 
   @override
-  Future<MediaItem> detail(MediaItem item) async =>
-      (await _loadDetail(item)).item;
+  Future<MediaItem> detail(MediaItem item, {bool refresh = false}) async =>
+      (await _loadDetail(item, refresh: refresh)).item;
 
   @override
-  Future<List<Chapter>> chapters(MediaItem item) async =>
-      (await _loadDetail(item)).chapters;
+  Future<List<Chapter>> chapters(MediaItem item, {bool refresh = false}) async =>
+      (await _loadDetail(item, refresh: refresh)).chapters;
 
   @override
   Future<ChapterContent> content(Chapter chapter) async {
@@ -241,23 +248,49 @@ class JsSource
     }
   }
 
-  /// 详情与目录一次取回（JS 的 `detail()` 同时返回两者），并按地址缓存，
-  /// 避免详情页先取详情、再取目录时打两次请求。
-  Future<_JsDetail> _loadDetail(MediaItem snapshot) async {
+  /// Pair detail and catalog within a source version, without sharing a
+  /// cancellation token between unrelated callers.
+  Future<_JsDetail> _loadDetail(MediaItem snapshot, {required bool refresh}) async {
     final item = snapshot.sourceSnapshot;
     final url = item.url ?? '';
-    final cached = _detailCache[url];
-    if (cached != null) return cached;
-
-    final raw = await _invoke('detail', <Object?>[url, item.toJson()]);
-    final map = raw is Map<Object?, Object?> ? raw : const <Object?, Object?>{};
-    final rawItem = map['item'];
-    final result = _JsDetail(
-      item: rawItem is Map<Object?, Object?> ? _mergeItem(item, rawItem) : item,
-      chapters: _toChapters(map['chapters'], url),
-    );
-    _detailCache[url] = result;
-    return result;
+    final key = (item.type, item.remoteId, url);
+    final owner = SourceRequestCancellation.current;
+    final cached = _detailCache[key];
+    final started = DateTime.now();
+    if (!refresh && cached != null && started.difference(cached.$1) < _detailLifetime) {
+      _detailCache.remove(key);
+      _detailCache[key] = cached;
+      return cached.$3;
+    }
+    final flightKey = (key, owner);
+    final active = _detailLoads[flightKey];
+    if (!refresh && active != null) return active;
+    final request = ++_detailRequest;
+    final future = () async {
+      final raw = await _invoke('detail', <Object?>[url, item.toJson()]);
+      final map = raw is Map<Object?, Object?> ? raw : const <Object?, Object?>{};
+      final value = map['item'];
+      return _JsDetail(
+        item: value is Map<Object?, Object?> ? _mergeItem(item, value) : item,
+        chapters: _toChapters(map['chapters'], url),
+      );
+    }();
+    _detailLoads[flightKey] = future;
+    try {
+      final result = await future;
+      final current = _detailCache[key];
+      if (!_disposed && owner?.cancelled != true && identical(_detailLoads[flightKey], future) &&
+          (current == null || current.$2 < request)) {
+        _detailCache.remove(key);
+        _detailCache[key] = (DateTime.now(), request, result);
+        if (_detailCache.length > _detailLimit) _detailCache.remove(_detailCache.keys.first);
+      }
+      return result;
+    } finally {
+      if (identical(_detailLoads[flightKey], future)) {
+        unawaited(_detailLoads.remove(flightKey));
+      }
+    }
   }
 
   List<MediaItem> _toItems(Object? raw) {

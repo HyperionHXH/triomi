@@ -17,6 +17,9 @@ import '../downloads/data/download_providers.dart';
 import '../downloads/data/download_repository.dart';
 import '../manga/manga_item_actions.dart';
 import '../search/search_page.dart';
+import '../sources/source_account_entries.dart';
+import '../sources/sources_page.dart';
+import '../tracking/tracking_page.dart';
 import 'data/library_preferences.dart';
 import 'data/library_providers.dart';
 import 'data/library_repository.dart';
@@ -485,14 +488,48 @@ class LibraryPageState extends ConsumerState<LibraryPage> {
                       : '没有匹配当前查询的收藏',
                   message: '搜索${widget.type.label}并加入收藏，或调整筛选。',
                   action: all.isEmpty && !widget._searchMode
-                      ? widget.embedded
-                            ? null
-                            : FilledButton.tonal(
+                      ? Wrap(
+                          alignment: WrapAlignment.center,
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            if (!widget.embedded)
+                              FilledButton.tonal(
                                 onPressed: () => context.push(
                                   AppRoutes.searchFor(widget.type),
                                 ),
                                 child: const Text('搜索作品'),
-                              )
+                              ),
+                            OutlinedButton(
+                              onPressed: () => unawaited(
+                                openWorkspaceConfig(
+                                  context,
+                                  route:
+                                      '${AppRoutes.sources}?type=${widget.type.name}',
+                                  fallback: (_) =>
+                                      SourcesPage(initialType: widget.type),
+                                ),
+                              ),
+                              child: Text(
+                                widget.type == MediaType.novel
+                                    ? '小说来源与账号'
+                                    : '配置${widget.type.label}来源',
+                              ),
+                            ),
+                            OutlinedButton(
+                              onPressed: () => unawaited(
+                                openWorkspaceConfig(
+                                  context,
+                                  route:
+                                      '${AppRoutes.tracking}?type=${widget.type.name}',
+                                  fallback: (_) =>
+                                      TrackingPage(type: widget.type),
+                                ),
+                              ),
+                              child: const Text('追踪账号'),
+                            ),
+                          ],
+                        )
                       : TextButton(
                           onPressed: () {
                             setState(() => _options = _LibraryOptions());

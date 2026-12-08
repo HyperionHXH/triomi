@@ -18,6 +18,7 @@ import 'package:triomi/features/tracking/data/tracking_models.dart';
 import 'package:triomi/features/tracking/data/tracking_repository.dart';
 
 import 'fixtures/fake_http_client.dart';
+import 'fixtures/backup_bytes.dart';
 import 'fixtures/fake_preferences.dart';
 import 'fixtures/test_database.dart';
 
@@ -405,7 +406,7 @@ void main() {
     );
     // Force different SQL ids, as on an existing device.
     await restored.saveCategory(type: MediaType.manga, name: '本地');
-    final bytes = (await exporter.exportToBytes(includeCovers: false)).bytes;
+    final bytes = (await exporter.exportFixtureBytes(includeCovers: false)).bytes;
     await importer.importFromBytes(bytes);
     await importer.importFromBytes(bytes);
     var snapshot = await restored.categorySnapshot();

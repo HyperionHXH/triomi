@@ -718,7 +718,7 @@ void main() {
       final paused = (await repository.rowById(row.id))!;
       expect(paused.status, 'paused');
       expect(paused.speedBytesPerSecond, 0);
-      expect(await repository.localVideoPath('source/a', '1'), isNull);
+      expect(await repository.localVideoPath('source/a', 'work:a', '1'), isNull);
       expect(await repository.doneChapterIds('source/a', 'work:a'), isEmpty);
     } finally {
       owner.cancel('test consumer disposed');

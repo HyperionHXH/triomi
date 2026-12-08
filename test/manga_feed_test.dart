@@ -17,6 +17,7 @@ import 'package:triomi/features/manga/manga_filter_snapshot.dart';
 import 'package:triomi/features/manga/manga_filters_dialog.dart';
 
 import 'fixtures/fake_http_client.dart';
+import 'fixtures/backup_bytes.dart';
 import 'fixtures/fake_preferences.dart';
 import 'fixtures/test_database.dart';
 
@@ -140,7 +141,7 @@ void main() {
       preferences: memoryPreferences(),
       http: http,
     );
-    final bytes = (await backup(db).exportToBytes(includeCovers: false)).bytes;
+    final bytes = (await backup(db).exportFixtureBytes(includeCovers: false)).bytes;
     await backup(restored).importFromBytes(bytes);
     final other = MangaFeedRepository(restored);
     final rows = await other.list();
