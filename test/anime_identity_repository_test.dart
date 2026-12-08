@@ -14,8 +14,8 @@ import 'package:triomi/core/source/http_client.dart';
 import 'package:triomi/features/library/data/anime_identity_repository.dart';
 import 'package:triomi/features/library/data/library_repository.dart';
 
-import 'fixtures/fake_http_client.dart';
 import 'fixtures/backup_bytes.dart';
+import 'fixtures/fake_http_client.dart';
 import 'fixtures/fake_preferences.dart';
 
 void main() {

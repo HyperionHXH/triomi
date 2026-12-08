@@ -11,8 +11,8 @@ import 'package:triomi/core/models/media_type.dart';
 import 'package:triomi/features/library/data/library_repository.dart';
 import 'package:triomi/features/library/data/library_webdav_sync.dart';
 
-import 'fixtures/fake_http_client.dart';
 import 'fixtures/backup_bytes.dart';
+import 'fixtures/fake_http_client.dart';
 import 'fixtures/fake_preferences.dart';
 import 'fixtures/test_database.dart';
 

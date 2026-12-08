@@ -11,8 +11,8 @@ import 'package:triomi/core/models/media_type.dart';
 import 'package:triomi/core/models/source_exception.dart';
 import 'package:triomi/core/source/http_client.dart';
 
-import 'fixtures/fake_http_client.dart';
 import 'fixtures/backup_bytes.dart';
+import 'fixtures/fake_http_client.dart';
 import 'fixtures/fake_preferences.dart';
 import 'fixtures/test_database.dart';
 

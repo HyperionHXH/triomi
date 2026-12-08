@@ -30,8 +30,8 @@ import 'package:triomi/features/schedule/data/bangumi_schedule_client.dart';
 import 'package:triomi/features/schedule/data/schedule_providers.dart';
 import 'package:triomi/features/schedule/schedule_page.dart';
 
-import 'fixtures/fake_http_client.dart';
 import 'fixtures/backup_bytes.dart';
+import 'fixtures/fake_http_client.dart';
 import 'fixtures/fake_preferences.dart';
 import 'fixtures/test_database.dart';
 

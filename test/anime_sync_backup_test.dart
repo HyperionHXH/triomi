@@ -8,8 +8,8 @@ import 'package:triomi/core/backup/backup_service.dart';
 import 'package:triomi/core/db/app_database.dart';
 import 'package:triomi/core/source/http_client.dart';
 
-import 'fixtures/fake_http_client.dart';
 import 'fixtures/backup_bytes.dart';
+import 'fixtures/fake_http_client.dart';
 import 'fixtures/fake_preferences.dart';
 import 'fixtures/test_database.dart';
 

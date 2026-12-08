@@ -18,8 +18,8 @@ import 'package:triomi/core/source/mihon_source.dart';
 import 'package:triomi/features/downloads/data/download_repository.dart';
 import 'package:triomi/features/library/data/library_repository.dart';
 
-import 'fixtures/fake_http_client.dart';
 import 'fixtures/backup_bytes.dart';
+import 'fixtures/fake_http_client.dart';
 import 'fixtures/fake_preferences.dart';
 import 'fixtures/migration/v12_downloads_schema.dart';
 import 'fixtures/migration/v1_schema.dart';
