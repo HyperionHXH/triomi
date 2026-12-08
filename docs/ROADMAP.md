@@ -2,7 +2,7 @@
 
 ## 当前增量：0.18.23 移动端双击跳转
 
-双击两侧前后跳转 15 秒可选，默认关闭。验收见 [CURRENT_STATUS](CURRENT_STATUS.md)。
+双击两侧前后跳转 15 秒可选，默认关闭。[0.18.23 已发布](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.23)，Android 和 Windows 附件已回下载核验；详见 [CURRENT_STATUS](CURRENT_STATUS.md)。
 
 ## 当前增量：0.18.22 详情与播放加载体验
 
