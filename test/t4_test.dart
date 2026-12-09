@@ -326,6 +326,38 @@ void main() {
     });
   });
 
+  test('LNS handshake HTTP 429 does not fall back to another host', () async {
+    var fallbackRequests = 0;
+    final primary = SignalRLnsHubConnection(
+      hubUrl: lnsHubUrl,
+      accessToken: () => null,
+      connector: (_, _) async =>
+          throw const WebSocketException('rate limited', 429),
+    );
+    final fallback = SignalRLnsHubConnection(
+      hubUrl: lnsFallbackHubUrl,
+      accessToken: () => null,
+      connector: (_, _) async {
+        fallbackRequests++;
+        throw StateError('must not fall back after a 429');
+      },
+    );
+    final connection = FallbackLnsHubConnection(
+      primary: primary,
+      fallback: fallback,
+    );
+    addTearDown(connection.reset);
+    await expectLater(
+      connection.invoke('GetRank', const <String, Object?>{}),
+      throwsA(
+        isA<SourceException>()
+            .having((error) => error.type, 'type', SourceErrorType.rateLimited)
+            .having((error) => error.statusCode, 'status', 429),
+      ),
+    );
+    expect(fallbackRequests, 0);
+  });
+
   group('T4 响应解包', () {
     const decoder = LnsResponseDecoder();
 
@@ -350,7 +382,7 @@ void main() {
       expect(decoded, <String, Object?>{'Page': 1});
     });
 
-    test('Success=false：401 归 auth，其余归 network', () {
+    test('失败信封区分登录、限流和服务错误', () {
       expect(
         () => decoder.unwrap(<String, Object?>{
           'Success': false,
@@ -377,6 +409,18 @@ void main() {
             'type',
             SourceErrorType.network,
           ),
+        ),
+      );
+      expect(
+        () => decoder.unwrap({'Success': false, 'Status': 429}),
+        throwsA(
+          isA<SourceException>()
+              .having(
+                (error) => error.type,
+                'type',
+                SourceErrorType.rateLimited,
+              )
+              .having((error) => error.statusCode, 'status', 429),
         ),
       );
     });

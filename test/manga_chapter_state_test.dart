@@ -889,6 +889,11 @@ void main() {
         } else {
           await library.saveChapters(
             itemSourceId: 'manga-a',
+            itemRemoteId: 'work',
+            chapters: [_second],
+          );
+          await library.saveChapters(
+            itemSourceId: 'manga-a',
             itemRemoteId: 'other-work',
             chapters: [_otherWork, _first],
           );

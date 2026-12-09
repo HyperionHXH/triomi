@@ -26,8 +26,9 @@ Chapter chapter({
   required String remoteId,
   required String title,
   int index = 0,
+  String sourceId = 'test-manga',
 }) => Chapter(
-  sourceId: 'test-manga',
+  sourceId: sourceId,
   remoteId: remoteId,
   title: title,
   url: 'https://example.com/chapter/$remoteId',
@@ -229,14 +230,21 @@ void main() {
       await repository.saveChapters(
         itemSourceId: lk.sourceId,
         itemRemoteId: lk.remoteId,
-        chapters: <Chapter>[chapter(remoteId: '101', title: '第一章')],
+        chapters: [
+          chapter(sourceId: lk.sourceId, remoteId: '101', title: '第一章'),
+        ],
       );
       await repository.saveChapters(
         itemSourceId: lk.sourceId,
         itemRemoteId: lk.remoteId,
         chapters: <Chapter>[
-          chapter(remoteId: '101', title: '第一章'),
-          chapter(remoteId: '102', title: '第二章', index: 1),
+          chapter(sourceId: lk.sourceId, remoteId: '101', title: '第一章'),
+          chapter(
+            sourceId: lk.sourceId,
+            remoteId: '102',
+            title: '第二章',
+            index: 1,
+          ),
         ],
       );
       expect(
@@ -401,14 +409,16 @@ void main() {
       await repository.saveChapters(
         itemSourceId: 'other-source',
         itemRemoteId: '12',
-        chapters: <Chapter>[chapter(remoteId: '301', title: '第 1 话')],
+        chapters: [
+          chapter(sourceId: 'other-source', remoteId: '301', title: '第 1 话'),
+        ],
       );
       await repository.saveChapters(
         itemSourceId: 'other-source',
         itemRemoteId: '12',
         chapters: <Chapter>[
-          chapter(remoteId: '301', title: '第 1 话'),
-          chapter(remoteId: '302', title: '第 2 话'),
+          chapter(sourceId: 'other-source', remoteId: '301', title: '第 1 话'),
+          chapter(sourceId: 'other-source', remoteId: '302', title: '第 2 话'),
         ],
       );
 

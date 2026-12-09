@@ -462,7 +462,7 @@ class DownloadService {
             count: row.retryCount + 1,
             at: next,
             message:
-                '网络暂时不可用，将自动重试（${row.retryCount + 1}/${DownloadRetryPolicy.maxRetries}）：${_describe(error)}',
+                '${DownloadRetryPolicy.rateLimited(error) ? '来源限流' : '网络暂时不可用'}，将自动重试（${row.retryCount + 1}/${DownloadRetryPolicy.maxRetries}）：${_describe(error)}',
           );
         } else {
           await repository.markRetryExhausted(row.id, _describe(error));
@@ -472,7 +472,9 @@ class DownloadService {
       }
       rethrow;
     } finally {
-      if (loadedContent case final content?) MihonChapterContent.release(content);
+      if (loadedContent case final content?) {
+        MihonChapterContent.release(content);
+      }
     }
   }
 
@@ -587,7 +589,9 @@ class DownloadService {
   }
 
   static String _describe(Object error) {
-    final text = SourceException.sanitizeMessage(error.toString());
+    final text = SourceException.sanitizeMessage(
+      error is SourceException ? error.userMessage : error.toString(),
+    );
     return text.length > 160 ? '${text.substring(0, 160)}…' : text;
   }
 }

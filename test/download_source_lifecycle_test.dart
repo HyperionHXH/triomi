@@ -79,17 +79,20 @@ class QueueSource implements ContentProvider {
 }
 
 class TransientQueueSource extends QueueSource {
-  TransientQueueSource() : super('retry-source');
+  TransientQueueSource({this.rateLimited = false}) : super('retry-source');
+  final bool rateLimited;
   @override
   Future<ChapterContent> content(Chapter chapter) async {
     requested.add(chapter.remoteId);
     if (chapter.remoteId == 'retry') {
       throw SourceException(
         sourceId: id,
-        type: SourceErrorType.rateLimited,
-        statusCode: 429,
+        type: rateLimited
+            ? SourceErrorType.rateLimited
+            : SourceErrorType.network,
+        statusCode: rateLimited ? 429 : 503,
         retryAfter: DateTime.now().add(const Duration(seconds: 60)),
-        message: 'HTTP 429',
+        message: rateLimited ? 'HTTP 429' : 'HTTP 503',
       );
     }
     return result;
@@ -674,6 +677,31 @@ void main() {
       hasLength(3),
     );
   });
+
+  test(
+    'novel 429 holds sibling chapters while a different source continues',
+    () async {
+      final limited = TransientQueueSource(rateLimited: true);
+      final available = QueueSource('available');
+      await setup([limited.entry(), available.entry()]);
+      await enqueue(limited.id, ['retry', 'next']);
+      await enqueue(available.id, ['other']);
+      final controller = container.read(downloadsProvider.notifier);
+      await controller.resume();
+      await waitUntil(() => available.requested.isNotEmpty);
+      expect(limited.requested, ['retry']);
+      final rows = await repository.listForItem(limited.id, 'book');
+      expect(
+        rows.firstWhere((row) => row.chapterRemoteId == 'retry').errorMessage,
+        contains('来源限流'),
+      );
+      expect(
+        rows.firstWhere((row) => row.chapterRemoteId == 'next').status,
+        'queued',
+      );
+      await controller.pauseAll();
+    },
+  );
 
   test(
     'Retry-After does not block other jobs and exhaustion remains retryable',

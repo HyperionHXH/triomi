@@ -877,11 +877,8 @@ void main() {
       final queued = (await repository.rowById(row.id))!;
       expect(queued.status, 'queued');
       expect(queued.retryCount, 1);
-      expect(queued.retryAt!.isAfter(DateTime.now()), isTrue);
-      expect(
-        queued.retryAt!.difference(DateTime.now()),
-        lessThan(const Duration(seconds: 3)),
-      );
+      final delay = queued.retryAt!.difference(DateTime.now()).inMilliseconds;
+      expect(delay, inInclusiveRange(28000, 31000));
     }
   });
 

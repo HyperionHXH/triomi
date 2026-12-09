@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/db/app_database.dart' show DownloadRow;
 import '../../../core/db/database_provider.dart';
 import '../../../core/models/chapter.dart';
 import '../../../core/models/media_item.dart';
@@ -23,6 +24,7 @@ import '../../../core/storage/preferences.dart';
 import '../../library/data/library_providers.dart';
 import '../../player/windows_video_resolver.dart';
 import 'download_repository.dart';
+import 'download_retry_policy.dart';
 import 'download_service.dart';
 
 final downloadRepositoryProvider = Provider<DownloadRepository>(
@@ -284,6 +286,7 @@ class DownloadController extends AsyncNotifier<List<DownloadGroup>> {
   late DownloadRepository _queueRepository;
   int _refreshGeneration = 0;
   int _queueGeneration = 0;
+  final _novelSourceReadyAt = <String, DateTime>{};
   Timer? _retryTimer;
   Completer<void>? _retryWake;
   bool _pumpAgain = false;
@@ -691,13 +694,24 @@ class DownloadController extends AsyncNotifier<List<DownloadGroup>> {
           continue;
         }
         final now = DateTime.now();
-        final row = eligible
-            .where((row) => row.retryAt == null || !row.retryAt!.isAfter(now))
-            .firstOrNull;
+        _novelSourceReadyAt.removeWhere((_, at) => !at.isAfter(now));
+        DownloadRow? selected;
+        DateTime? next;
+        for (final candidate in eligible) {
+          var readyAt = candidate.retryAt;
+          final sourceAt = _novelSourceReadyAt[candidate.sourceId];
+          if (sourceAt != null &&
+              (readyAt == null || sourceAt.isAfter(readyAt))) {
+            readyAt = sourceAt;
+          }
+          if (readyAt == null || !readyAt.isAfter(now)) {
+            selected = candidate;
+            break;
+          }
+          if (next == null || readyAt.isBefore(next)) next = readyAt;
+        }
+        final row = selected;
         if (row == null) {
-          final next = eligible
-              .map((row) => row.retryAt!)
-              .reduce((a, b) => a.isBefore(b) ? a : b);
           if (nativeLease &&
               !await platformChannel.setDownloadQueueActive(false)) {
             await pauseAll(reason: '后台下载服务已停止，请返回应用后继续');
@@ -705,7 +719,7 @@ class DownloadController extends AsyncNotifier<List<DownloadGroup>> {
           }
           if (_disposed) break;
           if (generation != _queueGeneration) continue;
-          await _waitForWake(next.difference(now));
+          await _waitForWake(next!.difference(now));
           continue;
         }
         if (_stopped.contains(row.id)) continue;
@@ -742,6 +756,10 @@ class DownloadController extends AsyncNotifier<List<DownloadGroup>> {
               .firstOrNull;
           _activeSource = row.sourceId;
           _sourceAvailable = provider != null;
+          final isNovel = provider?.descriptor.type == MediaType.novel;
+          final paceNovel =
+              isNovel && provider?.descriptor.kind == SourceKind.builtin;
+          DateTime? cooldown;
           try {
             await service.run(
               row: row,
@@ -757,8 +775,17 @@ class DownloadController extends AsyncNotifier<List<DownloadGroup>> {
                 return !_disposed && !_stopped.contains(row.id);
               },
             );
-          } on Object {
-            // 单条失败不影响队列；状态已由 service 写入。
+          } on Object catch (error) {
+            if (isNovel && DownloadRetryPolicy.rateLimited(error)) {
+              cooldown = DownloadRetryPolicy.nextAttempt(row.retryCount, error);
+            }
+            // The service owns the failed chapter's persisted status.
+          } finally {
+            if (cooldown != null || paceNovel) {
+              _novelSourceReadyAt[row.sourceId] =
+                  cooldown ??
+                  DateTime.now().add(DownloadRetryPolicy.novelSpacing);
+            }
           }
         } catch (_) {
           // Registry refresh failure must preserve a resumable cached job.

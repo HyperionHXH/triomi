@@ -212,6 +212,10 @@ class LnsAuth {
         sourceId: sourceId,
         type: type,
         message: message ?? '轻书架服务器返回 ${response.statusCode}',
+        statusCode: response.statusCode,
+        retryAfter: SourceException.parseRetryAfter(
+          response.headers['retry-after'],
+        ),
       );
     }
     if (root == null) throw _parse('轻书架返回了无法识别的数据');
