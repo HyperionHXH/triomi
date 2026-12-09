@@ -44,6 +44,12 @@
 
 - [x] [GitHub 构建 + Windows USB iPhone](IOS_ADAPTATION.md#github-actions-构建与-usb-真机验收) 无本地 Mac 验收通过，发布继续使用独立正式 IPA。
 
+## iOS 0.18.26 / 构建 231
+
+- [x] 同步小说界面、下载限流和移动端双击跳转，保留 iOS 插件设置与离线播放。
+- [x] USB 真机验收 463 项通过，检查小说、漫画和视频的关键实屏截图。
+- [x] [独立发布 v0.18.26-ios.231](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.26-ios.231)，四项公开附件匿名回下载核验通过。
+
 ## iOS 0.18.22 / 构建 227
 
 - [x] 同步主线选站直达、HLS 画质选择与批量下载，保留 iOS 来源设置和离线播放。

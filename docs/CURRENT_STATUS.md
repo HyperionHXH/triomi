@@ -4,9 +4,13 @@ iOS 开发与发布见 [GitHub Actions 构建与 USB 真机验收](IOS_ADAPTATIO
 
 ## iOS 主线同步：0.18.26 / 构建 231
 
-同步 `1e047fa..06e9cd6` 的小说界面、下载限流、移动端双击跳转和可靠性修复。保留 iOS 的 AVPlayer、插件设置、书签存储和旧下载路径恢复。此版本独立发布前仍需 USB 真机验收。
+同步 `1e047fa..06e9cd6` 的小说界面、下载限流、移动端双击跳转和可靠性修复。保留 iOS 的 AVPlayer、插件设置、书签存储和旧下载路径恢复。
 
 iOS 漫画更新保留手动刷新，不提供系统定时后台检查；不改变已有后台偏好。iOS 下载仍在应用前台运行，切换画质和从下载页播放仍使用 AVPlayer。
+
+最终源码 `e9bf2ef` 通过 [GitHub 候选构建](https://github.com/HyperionHXH/triomi/actions/runs/48339927710) 和 iOS 15.8.3 USB 真机验收。463 项全部通过，零失败和零诊断。查看了 25 张实屏截图中的 8 张，覆盖小说发现、书架、目录和阅读器、漫画夜间模式、HLS 画质切换及 MP4/HLS 离线播放。独立验收 App 已卸载。
+
+[独立 iOS Release](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.26-ios.231) 来自同一提交的 [发布流程](https://github.com/HyperionHXH/triomi/actions/runs/48345833421)。四项公开附件已匿名回下载，大小及 SHA-256 与 GitHub 一致。正式未签名 IPA 为 14,621,298 字节，SHA-256 `25d3152fe0079b85ec60d7d3dd69c0120d5d06a90a7a9caf1ee8e1bf84a6f0a3`。
 
 ## iOS 主线同步：0.18.22 / 构建 227
 
