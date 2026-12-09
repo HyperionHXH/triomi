@@ -2,7 +2,7 @@
 
 ## 当前增量：0.18.26 小说界面、下载与可靠性
 
-整合小说发现、书架、分卷及阅读器布局；小说下载按来源节流，限流时不影响其他来源。详见 [CURRENT_STATUS](CURRENT_STATUS.md)。
+整合小说发现、书架、分卷及阅读器布局；小说下载按来源节流，限流时不影响其他来源。[Android 与 Windows 0.18.26 已发布](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.26)，安装包及更新清单已核验。详见 [CURRENT_STATUS](CURRENT_STATUS.md)。
 
 ### 同版可靠性修复
 
