@@ -49,40 +49,25 @@ class _NovelWorkspacePageState extends ConsumerState<NovelWorkspacePage> {
         ),
       ],
       bottom: PreferredSize(
-        preferredSize: const Size.fromHeight(56),
-        child: SizedBox(
-          height: 56,
-          child: Row(
-            children: [
-              for (final (index, label) in const [(0, '发现'), (1, '书架')])
-                Expanded(
-                  child: TextButton(
-                    onPressed: () {
-                      setState(() {
-                        _tab = index;
-                        if (index == 1) _openedShelf = true;
-                      });
-                      unawaited(
-                        ref
-                            .read(preferencesProvider)
-                            .set('novel.workspace.tab', index),
-                      );
-                    },
-                    style: TextButton.styleFrom(
-                      minimumSize: const Size(48, 48),
-                      foregroundColor: _tab == index
-                          ? Theme.of(context).colorScheme.primary
-                          : Theme.of(context).colorScheme.onSurfaceVariant,
-                      textStyle: TextStyle(
-                        fontWeight: _tab == index
-                            ? FontWeight.bold
-                            : FontWeight.normal,
-                      ),
-                    ),
-                    child: Text(label),
-                  ),
-                ),
+        preferredSize: const Size.fromHeight(kTextTabBarHeight),
+        child: DefaultTabController(
+          length: 2,
+          initialIndex: _tab,
+          child: TabBar(
+            tabs: const [
+              Tab(text: '发现'),
+              Tab(text: '书架'),
             ],
+            onTap: (index) {
+              if (_tab == index) return;
+              setState(() {
+                _tab = index;
+                if (index == 1) _openedShelf = true;
+              });
+              unawaited(
+                ref.read(preferencesProvider).set('novel.workspace.tab', index),
+              );
+            },
           ),
         ),
       ),

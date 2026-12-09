@@ -102,9 +102,9 @@ void main() {
         itemSourceId: item.sourceId,
         itemRemoteId: item.remoteId,
         chapters: [
-          const Chapter(
+          Chapter(
             sourceId: 'same-source',
-            remoteId: 'chapter',
+            remoteId: '${type.name}-chapter',
             title: '第一章',
             number: 1,
           ),
@@ -124,7 +124,7 @@ void main() {
               sourceId: item.sourceId,
               remoteId: item.remoteId,
               chapterSourceId: 'same-source',
-              chapterRemoteId: 'chapter',
+              chapterRemoteId: '${type.name}-chapter',
               status: 'done',
               createdAt: DateTime.utc(2026),
               path: Value(

@@ -632,11 +632,12 @@ low.ts
             ),
           );
 
-      expect(await repository.localVideoPath('fake-anime', 'ep1'), isNull);
+      expect(await repository.localVideoPath('fake-anime', '1', 'ep1'), isNull);
 
       final file = File('${tempDir.path}${Platform.pathSeparator}video.mp4')
         ..writeAsBytesSync(<int>[1, 2, 3]);
-      expect(await repository.localVideoPath('fake-anime', 'ep1'), file.path);
+      expect(await repository.localVideoPath('fake-anime', '1', 'ep1'), file.path);
+      expect(await repository.localVideoPath('fake-anime', 'other', 'ep1'), isNull);
     });
 
     test('old iOS container paths resolve only the requested work and episode source', () async {
@@ -662,8 +663,9 @@ low.ts
           createdAt: DateTime(2026),
         ));
       }
-      Future<String?> lookup() => repo.localVideoPath('site', '1',
-        workId: 'work', chapterSourceId: 'episode-source');
+      Future<String?> lookup() => repo.localVideoPath(
+        'site', 'work', '1', chapterSourceId: 'episode-source',
+      );
       expect(await lookup(), File(await video.resolveSymbolicLinks()).path);
       await video.delete();
       expect(await lookup(), isNull);

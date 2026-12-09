@@ -1526,6 +1526,10 @@ class LkClient {
         sourceId: sourceId,
         type: _classify(response.statusCode),
         message: '服务器返回 ${response.statusCode}',
+        statusCode: response.statusCode,
+        retryAfter: SourceException.parseRetryAfter(
+          response.headers['retry-after'],
+        ),
       );
     }
     final Object? decoded;
@@ -1550,9 +1554,11 @@ class LkClient {
       final message = _string(decoded, 'message', 'msg', 'error');
       throw SourceException(
         sourceId: sourceId,
-        type: code == 401 || code == 403
-            ? SourceErrorType.auth
-            : SourceErrorType.network,
+        type: _classify(code),
+        statusCode: code >= 400 && code <= 599 ? code : null,
+        retryAfter: code == 429
+            ? SourceException.parseRetryAfter(response.headers['retry-after'])
+            : null,
         message: message.isEmpty ? '请求失败（$code）' : message,
       );
     }

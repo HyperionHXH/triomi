@@ -477,10 +477,14 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
               candidate = cache.appendingPathComponent("backup-import-\(Self.nextBackupStamp()).zip")
             } while self.files.fileExists(atPath: candidate.path)
             target = candidate
+            cleanup = target
           } else {
-            target = cache.appendingPathComponent("picked-font-\(UUID().uuidString).\(ext)")
+            // Keep the original name for overwrite and saved-family identity.
+            let staging = cache.appendingPathComponent("picked-font-\(UUID().uuidString)", isDirectory: true)
+            try self.files.createDirectory(at: staging, withIntermediateDirectories: false)
+            cleanup = staging
+            target = staging.appendingPathComponent(urls[0].lastPathComponent)
           }
-          cleanup = target
           var total: Int64 = 0
           try Self.readCoordinated(urls[0]) { url in
             try self.copyFile(url, to: target, limit: kind == "pickFontFile" ? 64 * 1024 * 1024 : IosBackupDocuments.maxBackupBytes,

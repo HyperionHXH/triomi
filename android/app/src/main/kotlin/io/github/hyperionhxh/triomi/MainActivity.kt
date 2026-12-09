@@ -3,6 +3,7 @@ package io.github.hyperionhxh.triomi
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -16,6 +17,8 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.concurrent.Executors
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -32,6 +35,7 @@ class MainActivity : FlutterActivity() {
     private var pendingNotificationResult: MethodChannel.Result? = null
     private val mihonExecutor = Executors.newCachedThreadPool()
     private val exportExecutor = Executors.newSingleThreadExecutor()
+    private val pickerExecutor = Executors.newSingleThreadExecutor()
     private var videoPipEnabled = false
     private var videoBackgroundAudio = false
     private var videoPolicyOwner: String? = null
@@ -590,6 +594,7 @@ class MainActivity : FlutterActivity() {
         downloadQualityResolver?.cancel()
         mihonExecutor.shutdownNow()
         exportExecutor.shutdownNow()
+        pickerExecutor.shutdownNow()
         MangaUpdatesRuntime.end(this)
         super.onDestroy()
     }
@@ -852,21 +857,28 @@ class MainActivity : FlutterActivity() {
                 pending.success(null)
                 return
             }
-            try {
-                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                if (bytes == null || bytes.isEmpty()) {
-                    pending.success(null)
-                    return
+            pickerExecutor.execute {
+                try {
+                    val output = java.io.ByteArrayOutputStream()
+                    val resolver = applicationContext.contentResolver
+                    val input = resolver.openInputStream(uri) ?: error("无法读取图片")
+                    input.use { copyPickedFile(it, output, 8L * 1024 * 1024) }
+                    val bytes = output.toByteArray()
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    require(bounds.outWidth > 0 && bounds.outHeight > 0 &&
+                        bounds.outWidth.toLong() * bounds.outHeight <= 24_000_000L) { "图片无效或像素数超限" }
+                    val name = queryDisplayName(uri) ?: "comment.jpg"
+                    runOnUiThread {
+                        if (!isDestroyed) pending.success(mapOf(
+                            "bytes" to bytes,
+                            "name" to name,
+                            "mime" to (bounds.outMimeType ?: "image/jpeg"),
+                        ))
+                    }
+                } catch (error: Exception) {
+                    runOnUiThread { if (!isDestroyed) pending.error("read_failed", error.message, null) }
                 }
-                pending.success(
-                    mapOf(
-                        "bytes" to bytes,
-                        "name" to (queryDisplayName(uri) ?: "comment.jpg"),
-                        "mime" to (contentResolver.getType(uri) ?: "image/jpeg"),
-                    )
-                )
-            } catch (error: Exception) {
-                pending.error("read_failed", error.message, null)
             }
             return
         }
@@ -879,18 +891,40 @@ class MainActivity : FlutterActivity() {
             pending.success(null)
             return
         }
-        try {
-            val name = queryDisplayName(uri) ?: "imported-font.ttf"
-            val safeName = name.replace(Regex("[^A-Za-z0-9._\\-\\u4e00-\\u9fff]"), "_")
-            val target = File(cacheDir, "picked-fonts/$safeName")
-            target.parentFile?.mkdirs()
-            contentResolver.openInputStream(uri)?.use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
+        pickerExecutor.execute {
+            var staging: File? = null
+            try {
+                val name = queryDisplayName(uri) ?: "imported-font.ttf"
+                val safeName = name.replace(Regex("[^A-Za-z0-9._\\-\\u4e00-\\u9fff]"), "_")
+                require(safeName.endsWith(".ttf", true) || safeName.endsWith(".otf", true)) { "只支持 TTF / OTF 字体文件" }
+                val root = File(cacheDir, "picked-fonts").apply { mkdirs() }
+                val folder = java.nio.file.Files.createTempDirectory(root.toPath(), "font-").toFile()
+                staging = folder
+                val target = File(folder, safeName)
+                val input = applicationContext.contentResolver.openInputStream(uri) ?: error("无法读取字体")
+                input.use { from -> target.outputStream().use { to -> copyPickedFile(from, to, 64L * 1024 * 1024) } }
+                runOnUiThread {
+                    if (isDestroyed) folder.deleteRecursively() else pending.success(target.absolutePath)
+                }
+            } catch (error: Exception) {
+                staging?.deleteRecursively()
+                runOnUiThread { if (!isDestroyed) pending.error("copy_failed", error.message, null) }
             }
-            pending.success(target.absolutePath)
-        } catch (error: Exception) {
-            pending.error("copy_failed", error.message, null)
         }
+    }
+
+    private fun copyPickedFile(input: InputStream, output: OutputStream, limit: Long) {
+        val buffer = ByteArray(32 * 1024)
+        var length = 0L
+        while (true) {
+            if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
+            val count = input.read(buffer)
+            if (count == -1) break
+            length += count
+            require(length <= limit) { "文件超过 ${limit / (1024 * 1024)} MiB" }
+            output.write(buffer, 0, count)
+        }
+        require(length > 0) { "文件内容为空" }
     }
 
     private fun queryDisplayName(uri: Uri): String? {

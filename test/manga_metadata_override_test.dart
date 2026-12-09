@@ -12,6 +12,7 @@ import 'package:triomi/core/models/media_item.dart';
 import 'package:triomi/core/models/media_type.dart';
 import 'package:triomi/features/library/data/library_repository.dart';
 
+import 'fixtures/backup_bytes.dart';
 import 'fixtures/fake_http_client.dart';
 import 'fixtures/fake_preferences.dart';
 import 'fixtures/test_database.dart';
@@ -252,7 +253,7 @@ void main() {
     await edit();
     final target = openTestDatabase();
     addTearDown(target.close);
-    final bytes = (await backup(db).exportToBytes(includeCovers: false)).bytes;
+    final bytes = (await backup(db).exportFixtureBytes(includeCovers: false)).bytes;
     await backup(target).importFromBytes(bytes);
     final restored = LibraryRepository(target);
     final item = (await restored.itemByKey('source-a', 'same'))!;

@@ -884,12 +884,19 @@ class LnsResponseDecoder {
     if (success == null) throw _parse('轻书架响应缺少成功状态');
     if (!success) {
       final status = intOf(map, const <String>['Status', 'status']);
-      final type = (status == 401 || status == -100 || status == 1001)
-          ? SourceErrorType.auth
-          : SourceErrorType.network;
+      final type = switch (status) {
+        401 || -100 || 1001 => SourceErrorType.auth,
+        403 => SourceErrorType.permission,
+        404 || 410 => SourceErrorType.notFound,
+        429 => SourceErrorType.rateLimited,
+        _ => SourceErrorType.network,
+      };
       throw SourceException(
         sourceId: lnsSourceId,
         type: type,
+        statusCode: status != null && status >= 400 && status <= 599
+            ? status
+            : null,
         message:
             strOf(map, const <String>[
               'Msg',

@@ -76,6 +76,23 @@ class SourceEntry {
       !SourceRegistry._isPristineLegacyAge(ruleText);
 
   bool supports(SourceCapability capability) => descriptor.supports(capability);
+
+  /// A reload may recreate adapters without changing their backing source.
+  bool sameRevisionAs(SourceEntry previous) {
+    if (_descriptor.id != previous._descriptor.id ||
+        _descriptor.type != previous._descriptor.type) {
+      return false;
+    }
+    if (identical(source, previous.source)) return true;
+    if (source.runtimeType != previous.source.runtimeType) return false;
+    if (source case final MihonSource current) {
+      final older = previous.source as MihonSource;
+      return current.versionCode == older.versionCode &&
+          current.apkPath == older.apkPath &&
+          current.signerSha256 == older.signerSha256;
+    }
+    return ruleText != null && ruleText == previous.ruleText;
+  }
 }
 
 /// 规则加载失败的记录。

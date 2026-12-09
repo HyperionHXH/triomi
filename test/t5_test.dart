@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:triomi/core/models/lk_account.dart';
 import 'package:triomi/core/models/media_type.dart';
 import 'package:triomi/core/models/source_exception.dart';
+import 'package:triomi/core/source/http_client.dart';
 import 'package:triomi/core/storage/preferences.dart';
 import 'package:triomi/core/storage/secure_store.dart';
 import 'package:triomi/features/novel/data/lk/lk_client.dart';
@@ -26,6 +27,32 @@ void main() {
 
   Map<String, dynamic> bodyOf(FakeHttpClient http) =>
       jsonDecode(http.lastRequest.body!) as Map<String, dynamic>;
+
+  for (final status in [200, 429]) {
+    test('chapter preserves Retry-After from LK status $status', () async {
+      final http = FakeHttpClient(
+        (_) async => SourceResponse(
+          statusCode: status,
+          body: '{"code":429,"message":"Too Many Requests"}',
+          headers: const {'retry-after': '90'},
+        ),
+      );
+      final earliestRetry = DateTime.now().add(const Duration(seconds: 90));
+      await expectLater(
+        clientOf(http).chapter(12, 3),
+        throwsA(
+          isA<SourceException>()
+              .having((e) => e.type, 'type', SourceErrorType.rateLimited)
+              .having((e) => e.statusCode, 'HTTP status', 429)
+              .having(
+                (e) => e.retryAfter?.isBefore(earliestRetry),
+                'before Retry-After',
+                isFalse,
+              ),
+        ),
+      );
+    });
+  }
 
   group('T5 个人资料', () {
     test('my-home-v1：昵称 / 轻币 / 关注粉丝解析，缺字段降级为 null', () async {

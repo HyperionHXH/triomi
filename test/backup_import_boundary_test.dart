@@ -17,6 +17,7 @@ import 'package:triomi/core/storage/preferences.dart';
 import 'package:triomi/features/downloads/data/download_repository.dart';
 import 'package:triomi/features/library/data/library_repository.dart';
 
+import 'fixtures/backup_bytes.dart';
 import 'fixtures/fake_http_client.dart';
 import 'fixtures/fake_preferences.dart';
 import 'fixtures/test_database.dart';
@@ -95,7 +96,7 @@ void main() {
     () async {
       const key = 'secure.localPolicy';
       await preferences.set(key, true);
-      final backup = await serviceOf().exportToBytes(includeCovers: false);
+      final backup = await serviceOf().exportFixtureBytes(includeCovers: false);
       final payload = BackupService.validatedPayload(backup.bytes);
       expect((payload['settingsValues'] as Map).containsKey(key), isFalse);
       await serviceOf().importFromBytes(
@@ -491,7 +492,7 @@ void main() {
     final repeated = await previewBackupRestore(db, bytes);
     expect(repeated.incomingCategories, 0);
     expect(repeated.keptCategories, 10);
-    final exported = (await serviceOf().exportToBytes(includeCovers: false))
+    final exported = (await serviceOf().exportFixtureBytes(includeCovers: false))
         .bytes;
     final encoded =
         BackupService.validatedPayload(exported)['categories'] as List;
@@ -658,7 +659,7 @@ void main() {
     expect(preferences.get<String>('library.novel.layout'), 'list');
     expect(preferences.get<String>('library.manga.layout'), 'grid');
     expect(preferences.get<String>('library.novel.sort'), 'recent');
-    final exported = (await serviceOf().exportToBytes(includeCovers: false))
+    final exported = (await serviceOf().exportFixtureBytes(includeCovers: false))
         .bytes;
     expect(
       BackupService.validatedPayload(exported)['settingsValues'],
@@ -696,7 +697,7 @@ void main() {
       feeds.singleWhere((r) => r.id == 'versioned').filtersJson,
       versioned,
     );
-    final exported = (await serviceOf().exportToBytes(includeCovers: false))
+    final exported = (await serviceOf().exportFixtureBytes(includeCovers: false))
         .bytes;
     final records =
         BackupService.validatedPayload(exported)['mangaFeeds'] as List;
@@ -758,8 +759,8 @@ void main() {
       );
       final full = (await serviceOf(
         http: http,
-      ).exportToBytes(includeCovers: false, includeOfflineContent: true)).bytes;
-      final slim = (await serviceOf(http: http).exportToBytes(
+      ).exportFixtureBytes(includeCovers: false, includeOfflineContent: true)).bytes;
+      final slim = (await serviceOf(http: http).exportFixtureBytes(
         includeCovers: false,
         includeOfflineContent: false,
       )).bytes;
@@ -886,7 +887,7 @@ void main() {
       // Reader/player entrypoints must not offer an unreadable offline result.
       // Looking up missing bytes must not silently delete the user's queue entry.
       expect(await repo.localImageDir('lk', '1:1'), isNull);
-      expect(await repo.localVideoPath('lk', '1:1'), isNull);
+      expect(await repo.localVideoPath('lk', '1', '1:1'), isNull);
       final indexed = await repo.findRow(
         sourceId: 'lk',
         remoteId: '1',

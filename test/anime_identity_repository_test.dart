@@ -14,6 +14,7 @@ import 'package:triomi/core/source/http_client.dart';
 import 'package:triomi/features/library/data/anime_identity_repository.dart';
 import 'package:triomi/features/library/data/library_repository.dart';
 
+import 'fixtures/backup_bytes.dart';
 import 'fixtures/fake_http_client.dart';
 import 'fixtures/fake_preferences.dart';
 
@@ -141,7 +142,7 @@ void main() {
         (_) async => const SourceResponse(statusCode: 200, body: ''),
       ),
     );
-    final bytes = (await backup(first).exportToBytes(includeCovers: false))
+    final bytes = (await backup(first).exportFixtureBytes(includeCovers: false))
         .bytes;
     await backup(second).importFromBytes(bytes);
     final two = AnimeIdentityRepository(second);

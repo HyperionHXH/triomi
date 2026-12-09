@@ -27,6 +27,7 @@ import 'package:triomi/features/library/data/library_repository.dart';
 import 'package:triomi/features/reader/manga_page_image.dart';
 import 'package:triomi/features/reader/manga_reader_page.dart';
 
+import '../test/fixtures/backup_bytes.dart';
 import '../test/fixtures/fake_preferences.dart';
 import 'fixtures/ios_test_binding.dart';
 
@@ -511,7 +512,7 @@ void main() {
         ),
         'Completed first chapter retains its page count and catalogue bookmark',
       );
-      final staleBackup = (await state.backup().exportToBytes(
+      final staleBackup = (await state.backup().exportFixtureBytes(
         includeCovers: false,
       )).bytes;
       await state.action(tester, 1, 'chapter-mark-unread');

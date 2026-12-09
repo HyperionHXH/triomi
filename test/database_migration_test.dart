@@ -95,6 +95,7 @@ void main() {
 
   void restoreReleasedDownloadsSchema(sqlite3.Database raw) {
     raw.execute('DROP TABLE manga_update_chapters');
+    raw.execute('DROP TABLE manga_auto_download_intents');
     raw.execute('ALTER TABLE histories DROP COLUMN manga_part');
     for (final statement in restoreV12SourceMetadataStatements()) {
       raw.execute(statement);
@@ -682,6 +683,63 @@ void main() {
         .length;
     expect(urlColumns, 1);
     raw.close();
+  });
+
+  test('v17 duplicate download rows retain the existing completed file', () async {
+    final media = await File('${tempDir.path}/saved.mp4').writeAsBytes([1]);
+    final before = AppDatabase.forTesting(NativeDatabase(dbFile));
+    await before.select(before.downloads).get();
+    await before.close();
+    final old = openRaw();
+    old.execute('DROP TABLE manga_auto_download_intents');
+    old.execute('DROP INDEX downloads_chapter_identity');
+    old.execute('PRAGMA user_version = 17');
+    old.execute('''
+      INSERT INTO downloads(source_id, remote_id, chapter_source_id,
+        chapter_remote_id, status, path, created_at) VALUES
+        ('source', 'work', 'source', 'episode', 'done', 'missing.mp4', 1),
+        ('source', 'work', 'source', 'episode', 'done', ?, 2),
+        ('source', 'other', 'source', 'episode', 'queued', NULL, 3)
+    ''', [media.path]);
+    old.close();
+    final db = AppDatabase.forTesting(NativeDatabase(dbFile));
+    addTearDown(db.close);
+    final rows = await db.select(db.downloads).get();
+    expect(rows.map((row) => row.remoteId), unorderedEquals(['work', 'other']));
+    expect(rows.singleWhere((row) => row.remoteId == 'work').path, media.path);
+    expect(await media.readAsBytes(), [1]);
+  });
+
+  test('v17 dedup keeps a moved iOS container file over a stale duplicate', () async {
+    final documents = Directory('${tempDir.path}/Documents');
+    final video = File('${documents.path}/downloads/anime/work/episode/video.mp4');
+    await video.parent.create(recursive: true);
+    await video.writeAsBytes([7]);
+    const stale =
+        '/var/mobile/Containers/Data/Application/'
+        '01234567-89ab-cdef-0123-456789abcdef/Documents/downloads/anime/work/episode/video.mp4';
+    final before = AppDatabase.forTesting(NativeDatabase(dbFile));
+    await before.select(before.downloads).get();
+    await before.close();
+    final old = openRaw();
+    old.execute('DROP TABLE manga_auto_download_intents');
+    old.execute('DROP INDEX downloads_chapter_identity');
+    old.execute('PRAGMA user_version = 17');
+    old.execute('''
+      INSERT INTO downloads(source_id, remote_id, chapter_source_id,
+        chapter_remote_id, status, progress, path, created_at) VALUES
+        ('source', 'work', 'source', 'episode', 'done', 0.2, ?, 1),
+        ('source', 'work', 'source', 'episode', 'done', 1.0, 'missing.mp4', 2)
+    ''', [stale]);
+    old.close();
+    final db = AppDatabase.forTesting(
+      NativeDatabase(dbFile),
+      iosDocuments: () async => documents,
+    );
+    addTearDown(db.close);
+    final kept = (await db.select(db.downloads).get()).single;
+    expect(kept.path, stale, reason: '容器搬迁后的路径仍指向真实文件');
+    expect(await video.readAsBytes(), [7]);
   });
 
   test('空 v1 库升级：不加数据也不报错', () async {

@@ -547,7 +547,7 @@ void main() {
       expect(done.status, 'done');
       expect(done.path, endsWith('/video.m3u8'));
       expect(
-        await run.repository.localVideoPath(_source, 'mime-hls'),
+        await run.repository.localVideoPath(_source, _work, 'mime-hls'),
         done.path,
       );
       final playlist = await File(done.path!).readAsString();
@@ -584,7 +584,7 @@ void main() {
       final failed = (await run.repository.rowById(blocked.id))!;
       expect(failed.status, 'failed');
       expect(failed.retryAt, isNull);
-      expect(await run.repository.localVideoPath(_source, 'mime-html'), isNull);
+      expect(await run.repository.localVideoPath(_source, _work, 'mime-html'), isNull);
       expect(await run.repository.doneChapterIds(_source, _work), {'mime-hls'});
       expect(await File('${failed.path}/video.mp4').exists(), isFalse);
     },

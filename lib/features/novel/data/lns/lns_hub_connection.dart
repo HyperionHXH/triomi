@@ -238,6 +238,20 @@ class SignalRLnsHubConnection implements LnsHubConnection {
     final LnsSocket socket;
     try {
       socket = await _connector(uri, headers);
+    } on WebSocketException catch (error) {
+      _handshake = null;
+      final status = error.httpStatusCode;
+      throw SourceException(
+        sourceId: lnsSourceId,
+        type: switch (status) {
+          401 => SourceErrorType.auth,
+          403 => SourceErrorType.permission,
+          429 => SourceErrorType.rateLimited,
+          _ => SourceErrorType.network,
+        },
+        message: status == null ? '连接轻书架失败' : '连接轻书架失败（HTTP $status）',
+        statusCode: status,
+      );
     } catch (error) {
       _handshake = null;
       throw _network('连接轻书架失败', error);

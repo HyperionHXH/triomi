@@ -309,7 +309,7 @@ class EhentaiSource extends JsSource
         title: '',
         url: _galleryUrl(ref.gid, ref.token),
       );
-      return (items: [(await _loadDetail(item)).item], hasMore: false);
+      return (items: [(await detail(item))], hasMore: false);
     }
 
     network.checkExhentaiAccess();
@@ -588,24 +588,25 @@ class EhentaiSource extends JsSource
   // ------------------------------------------------------------ detail
 
   @override
-  Future<MediaItem> detail(MediaItem item) async =>
-      (await _loadDetail(item.sourceSnapshot)).item;
+  Future<MediaItem> detail(MediaItem item, {bool refresh = false}) async =>
+      (await _loadDetail(item.sourceSnapshot, refresh: refresh)).item;
 
   @override
-  Future<List<Chapter>> chapters(MediaItem item) async =>
-      (await _loadDetail(item.sourceSnapshot)).chapters;
+  Future<List<Chapter>> chapters(MediaItem item, {bool refresh = false}) async =>
+      (await _loadDetail(item.sourceSnapshot, refresh: refresh)).chapters;
 
   /// Android `fetchMangaUpdate`: one request yields details and the single
   /// "Full Gallery" chapter.
   Future<({MediaItem item, List<Chapter> chapters})> _loadDetail(
-    MediaItem item,
-  ) async {
+    MediaItem item, {
+    required bool refresh,
+  }) async {
     if (_disposed) throw StateError('来源已停用、移除或替换');
     network.checkExhentaiAccess();
     final ref = _requireRef(item);
     final cleanUrl = _galleryUrl(ref.gid, ref.token);
     final cached = _details[cleanUrl];
-    if (cached != null) return cached;
+    if (!refresh && cached != null) return cached;
     final generation = _generation;
     final page = await network.fetchPageHtmlWithRetry(
       ehentaiSetQueryParameter(cleanUrl, 'nw', 'always'),

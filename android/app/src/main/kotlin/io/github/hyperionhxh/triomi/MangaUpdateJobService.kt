@@ -19,6 +19,7 @@ class MangaUpdateJobService : JobService() {
         if (!MangaUpdatesRuntime.begin(this)) { jobFinished(params, true); return false }
         val e = FlutterEngine(applicationContext)
         engine = e
+        BackupArtifactGuard.register(applicationContext, e.dartExecutor.binaryMessenger)
         val executor = Executors.newFixedThreadPool(3)
         workers = executor
         val host = MihonHost(this)

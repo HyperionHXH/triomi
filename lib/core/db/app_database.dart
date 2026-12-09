@@ -1,7 +1,11 @@
+import 'dart:io';
+
 import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
-
+import 'package:path_provider/path_provider.dart';
 import '../models/media_type.dart';
+
+import '../storage/storage_paths.dart';
 import 'legacy_category_scopes.dart';
 import 'tables.dart';
 
@@ -27,6 +31,7 @@ part 'app_database.g.dart';
     MangaFeeds,
     MangaUpdates,
     MangaUpdateChapters,
+    MangaAutoDownloadIntents,
     MigrationPlans,
     MergedMangaReferences,
     AnimeFollowSyncStates,
@@ -34,22 +39,28 @@ part 'app_database.g.dart';
   ],
 )
 class AppDatabase extends _$AppDatabase {
-  AppDatabase() : super(driftDatabase(name: 'triomi'));
+  AppDatabase()
+    : iosDocuments = Platform.isIOS ? getApplicationDocumentsDirectory : null,
+      super(driftDatabase(name: 'triomi'));
 
   /// 供测试注入内存数据库。
-  AppDatabase.forTesting(super.executor);
+  AppDatabase.forTesting(super.executor, {this.iosDocuments});
+
+  /// iOS 容器搬迁后修复 Downloads 路径所需的 Documents 根；其他平台为 null。
+  final Future<Directory> Function()? iosDocuments;
 
   /// 当前结构版本。
   ///
   /// **改表约定**：改表 → 版本号 +1 → `onUpgrade` 增量迁移。
   /// `test/database_migration_test.dart` 用历史库验证数据保留与新功能可用。
   @override
-  int get schemaVersion => 17;
+  int get schemaVersion => 18;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
     onCreate: (Migrator m) async {
       await m.createAll();
+      await _createDownloadIdentityIndex();
     },
     onUpgrade: (Migrator m, int from, int to) async {
       if (from < 2) {
@@ -143,8 +154,70 @@ class AppDatabase extends _$AppDatabase {
           await customStatement('PRAGMA user_version = 17');
         });
       }
+      if (from < 18) {
+        await transaction(() async {
+          await m.createTable(mangaAutoDownloadIntents);
+          await _deduplicateDownloads();
+          await _createDownloadIdentityIndex();
+          await customStatement('PRAGMA user_version = 18');
+        });
+      }
     },
   );
+
+  Future<void> _createDownloadIdentityIndex() => customStatement('''
+    CREATE UNIQUE INDEX IF NOT EXISTS downloads_chapter_identity
+    ON downloads (source_id, remote_id, chapter_source_id, chapter_remote_id)
+  ''');
+
+  Future<void> _deduplicateDownloads() async {
+    final duplicates = await customSelect('''
+      SELECT d.* FROM downloads d
+      JOIN (SELECT source_id, remote_id, chapter_source_id, chapter_remote_id
+            FROM downloads GROUP BY 1, 2, 3, 4 HAVING COUNT(*) > 1) keys
+      USING (source_id, remote_id, chapter_source_id, chapter_remote_id)
+      ORDER BY d.id
+    ''', readsFrom: {downloads}).get();
+    final keep = <(String, String, String, String), (DownloadRow, int)>{};
+    final discard = <int>[];
+    for (final data in duplicates) {
+      final row = downloads.map(data.data);
+      final key = (row.sourceId, row.remoteId, row.chapterSourceId, row.chapterRemoteId);
+      var rank = 0;
+      if (row.path case final path?) {
+        // A stale iOS container path still names a live file after the app's
+        // Documents root moved, so it must not lose to a higher-progress row
+        // whose file is gone.
+        final located = await locateStoredMedia(
+          path,
+          iosDocuments: iosDocuments,
+        );
+        rank = switch (located.state) {
+          // Completed manga/local-comic downloads record a directory, so an
+          // existing directory is as strong as a completed file.
+          StoredMediaState.readable || StoredMediaState.directory =>
+            row.status == 'done' ? 3 : 2,
+          // Keep unverifiable candidates: removable storage may be offline and
+          // an iOS container path is repaired at read time.
+          StoredMediaState.unreachable || StoredMediaState.relocatable => 1,
+          StoredMediaState.missing => 0,
+        };
+      }
+      final previous = keep[key];
+      if (previous == null || rank > previous.$2 ||
+          rank == previous.$2 && row.progress > previous.$1.progress) {
+        if (previous != null) discard.add(previous.$1.id);
+        keep[key] = (row, rank);
+      } else {
+        discard.add(row.id);
+      }
+    }
+    await batch((b) {
+      for (final id in discard) {
+        b.deleteWhere(downloads, (row) => row.id.equals(id));
+      }
+    });
+  }
 
   Future<void> _scopeLegacyCategories() async {
     final definitions = await (select(

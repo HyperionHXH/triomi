@@ -14,6 +14,7 @@ import '../../core/models/source_exception.dart';
 import '../../core/platform/platform_channel.dart';
 import '../../core/router/app_router.dart';
 import '../../core/source/http_client.dart';
+import '../../core/source/js/js_source.dart';
 import '../../core/source/kazumi_source.dart';
 import '../../core/source/source_api.dart';
 import '../../core/source/source_providers.dart';
@@ -275,7 +276,9 @@ class _DetailPageState extends ConsumerState<DetailPage> {
       var detail = item;
       final metadata = owner.run(() async {
         try {
-          final resolved = await provider.detail(item.sourceSnapshot);
+          final resolved = await (provider is JsSource
+              ? provider.detail(item.sourceSnapshot, refresh: refresh)
+              : provider.detail(item.sourceSnapshot));
           if (resolved.type != item.type ||
               resolved.sourceId != item.sourceId ||
               resolved.remoteId != item.remoteId) {
@@ -311,7 +314,11 @@ class _DetailPageState extends ConsumerState<DetailPage> {
         return _data;
       }
       if (item.type != MediaType.anime) {
-        await _loadReaderDirectory(detail, entry, generation);
+        await _loadReaderDirectory(
+          provider is JsSource ? item : detail,
+          entry,
+          generation,
+        );
       }
     } catch (error) {
       if (mounted && generation == _generation && !owner.cancelled) {
@@ -350,6 +357,14 @@ class _DetailPageState extends ConsumerState<DetailPage> {
         setState(() => _directoryError = '站点返回空目录，已保留本地章节');
         return;
       }
+      await ref
+          .read(libraryRepositoryProvider)
+          .saveChapters(
+            itemSourceId: item.sourceId,
+            itemRemoteId: item.remoteId,
+            chapters: chapters,
+          );
+      if (!mounted || generation != _generation) return;
       _readerCatalogSource = entry.source;
       _publish(
         _DetailData(
@@ -359,16 +374,6 @@ class _DetailPageState extends ConsumerState<DetailPage> {
           supportsContent: entry.supports(SourceCapability.content),
         ),
         generation,
-      );
-      unawaited(
-        ref
-            .read(libraryRepositoryProvider)
-            .saveChapters(
-              itemSourceId: item.sourceId,
-              itemRemoteId: item.remoteId,
-              chapters: chapters,
-            )
-            .catchError((Object _) {}),
       );
     } catch (error) {
       if (mounted && generation == _generation) {
@@ -1000,249 +1005,262 @@ class _DetailPageState extends ConsumerState<DetailPage> {
           ],
         ),
       ],
-      child: RefreshIndicator(
-        onRefresh: _refreshDetails,
-        child: ScrollNotificationObserver(
-          child: CustomScrollView(
-            controller: _scrollController,
-            physics: const AlwaysScrollableScrollPhysics(),
-            slivers: [
-              if (item.type == MediaType.anime)
-                SliverPersistentHeader(
-                  pinned: true,
-                  delegate: _AnimeDetailTabs(
-                    context: context,
-                    section: _animeSection,
-                    onSelected: _selectAnimeSection,
-                  ),
-                ),
-              if (item.type == MediaType.anime && _animeSection != 'info')
-                SliverToBoxAdapter(
-                  child: commentSubject != null
-                      ? AnimeInfoSheet(
-                          key: ValueKey(
-                            'anime-section:${commentSubject.remoteId}',
-                          ),
-                          id: commentSubject.remoteId,
-                          item: commentSubject,
-                          embedded: true,
-                          showSectionSelector: false,
-                          initialSection: _animeSection,
-                          refreshRevision: _refreshRevision,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: item.type == MediaType.novel ? 880 : double.infinity,
+          ),
+          child: RefreshIndicator(
+            onRefresh: _refreshDetails,
+            child: ScrollNotificationObserver(
+              child: CustomScrollView(
+                controller: _scrollController,
+                physics: const AlwaysScrollableScrollPhysics(),
+                slivers: [
+                  if (item.type == MediaType.anime)
+                    SliverPersistentHeader(
+                      pinned: true,
+                      delegate: _AnimeDetailTabs(
+                        context: context,
+                        section: _animeSection,
+                        onSelected: _selectAnimeSection,
+                      ),
+                    ),
+                  if (item.type == MediaType.anime && _animeSection != 'info')
+                    SliverToBoxAdapter(
+                      child: commentSubject != null
+                          ? AnimeInfoSheet(
+                              key: ValueKey(
+                                'anime-section:${commentSubject.remoteId}',
+                              ),
+                              id: commentSubject.remoteId,
+                              item: commentSubject,
+                              embedded: true,
+                              showSectionSelector: false,
+                              initialSection: _animeSection,
+                              refreshRevision: _refreshRevision,
+                            )
+                          : Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    association?.isLoading == true
+                                        ? '正在读取 Bangumi 条目关联…'
+                                        : association?.hasError == true
+                                        ? 'Bangumi 条目关联读取失败，请重试。'
+                                        : '尚未关联 Bangumi 动画条目，不能确定这部作品的评论与评分。',
+                                  ),
+                                  if (association?.hasError == true)
+                                    TextButton(
+                                      onPressed: () => ref.invalidate(
+                                        animeSubjectProvider(item),
+                                      ),
+                                      child: const Text('重试条目关联'),
+                                    ),
+                                  if (association?.isLoading != true) ...[
+                                    const SizedBox(height: 12),
+                                    TextButton.icon(
+                                      onPressed: () => SearchPage.open(
+                                        context,
+                                        type: MediaType.anime,
+                                        sourceId: 'bangumi-anime',
+                                        query: item.title,
+                                      ),
+                                      icon: const Icon(Icons.search),
+                                      label: const Text('查找 Bangumi 动画条目'),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                    ),
+                  if (item.type != MediaType.anime ||
+                      _animeSection == 'info') ...[
+                    for (final section in <Widget>[
+                      if (item.type == MediaType.anime && !_isAnimeSite)
+                        _AnimeHero(
+                          item: item,
+                          coverUrl: _animeHeroCover,
+                          onPlay: _chooseSource,
                         )
-                      : Padding(
-                          padding: const EdgeInsets.all(24),
+                      else if (_isAnimeSite)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AppSpacing.lg,
+                          ),
+                          child: Wrap(
+                            spacing: 8,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              FilledButton.icon(
+                                onPressed: _playSite,
+                                icon: const Icon(Icons.play_arrow),
+                                label: const Text('开始观看'),
+                              ),
+                              IconButton(
+                                tooltip: '更换来源',
+                                onPressed: _chooseSource,
+                                icon: const Icon(Icons.travel_explore),
+                              ),
+                              AnimeCollectionButton(item: associated ?? item),
+                              _AddRouteButton(item: associated ?? item),
+                            ],
+                          ),
+                        )
+                      else if (item.type == MediaType.manga)
+                        _MangaHeader(
+                          data: data,
+                          directoryLoading: _directoryBusy,
+                          historyRevision: _readRevision,
+                          onReturned: _refreshReadHistory,
+                        )
+                      else if (item.type == MediaType.novel)
+                        _NovelBookHeader(
+                          data: data,
+                          directoryLoading: _directoryBusy,
+                          historyRevision: _readRevision,
+                          onReturned: _refreshReadHistory,
+                          onDownload:
+                              data.supportsContent && data.chapters.isNotEmpty
+                              ? _downloadOffline
+                              : null,
+                        ),
+                      if (item.type == MediaType.novel)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+                          child: DefaultTabController(
+                            length: 3,
+                            initialIndex: _novelSection,
+                            child: TabBar(
+                              onTap: (index) =>
+                                  setState(() => _novelSection = index),
+                              tabs: const [
+                                Tab(text: '简介'),
+                                Tab(text: '评论'),
+                                Tab(text: '章节'),
+                              ],
+                            ),
+                          ),
+                        ),
+                      if (item.type == MediaType.novel && _novelSection == 0)
+                        Padding(
+                          padding: const EdgeInsets.all(16),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
+                              _DetailTags(item: item),
+                              const SizedBox(height: 12),
                               Text(
-                                association?.isLoading == true
-                                    ? '正在读取 Bangumi 条目关联…'
-                                    : association?.hasError == true
-                                    ? 'Bangumi 条目关联读取失败，请重试。'
-                                    : '尚未关联 Bangumi 动画条目，不能确定这部作品的评论与评分。',
+                                item.description?.trim().isNotEmpty == true
+                                    ? item.description!
+                                    : '暂无简介',
                               ),
-                              if (association?.hasError == true)
-                                TextButton(
-                                  onPressed: () => ref.invalidate(
-                                    animeSubjectProvider(item),
-                                  ),
-                                  child: const Text('重试条目关联'),
-                                ),
-                              if (association?.isLoading != true) ...[
-                                const SizedBox(height: 12),
-                                TextButton.icon(
-                                  onPressed: () => SearchPage.open(
-                                    context,
-                                    type: MediaType.anime,
-                                    sourceId: 'bangumi-anime',
-                                    query: item.title,
-                                  ),
-                                  icon: const Icon(Icons.search),
-                                  label: const Text('查找 Bangumi 动画条目'),
-                                ),
-                              ],
                             ],
                           ),
                         ),
-                ),
-              if (item.type != MediaType.anime || _animeSection == 'info') ...[
-                for (final section in <Widget>[
-                  if (item.type == MediaType.anime && !_isAnimeSite)
-                    _AnimeHero(
-                      item: item,
-                      coverUrl: _animeHeroCover,
-                      onPlay: _chooseSource,
-                    )
-                  else if (_isAnimeSite)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: AppSpacing.lg,
-                      ),
-                      child: Wrap(
-                        spacing: 8,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          FilledButton.icon(
-                            onPressed: _playSite,
-                            icon: const Icon(Icons.play_arrow),
-                            label: const Text('开始观看'),
-                          ),
-                          IconButton(
-                            tooltip: '更换来源',
-                            onPressed: _chooseSource,
-                            icon: const Icon(Icons.travel_explore),
-                          ),
-                          AnimeCollectionButton(item: associated ?? item),
-                          _AddRouteButton(item: associated ?? item),
-                        ],
-                      ),
-                    )
-                  else if (item.type == MediaType.manga)
-                    _MangaHeader(
-                      data: data,
-                      directoryLoading: _directoryBusy,
-                      historyRevision: _readRevision,
-                      onReturned: _refreshReadHistory,
-                    )
-                  else if (item.type == MediaType.novel)
-                    _NovelBookHeader(
-                      data: data,
-                      directoryLoading: _directoryBusy,
-                      historyRevision: _readRevision,
-                      onReturned: _refreshReadHistory,
-                      onDownload:
-                          data.supportsContent && data.chapters.isNotEmpty
-                          ? _downloadOffline
-                          : null,
-                    ),
-                  if (item.type == MediaType.novel)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-                      child: DefaultTabController(
-                        length: 3,
-                        initialIndex: _novelSection,
-                        child: TabBar(
-                          onTap: (index) =>
-                              setState(() => _novelSection = index),
-                          tabs: const [
-                            Tab(text: '简介'),
-                            Tab(text: '评论'),
-                            Tab(text: '章节'),
-                          ],
+                      if (item.type == MediaType.novel && _novelSection == 1)
+                        BookCommentsSection(
+                          item: item,
+                          refreshRevision: _refreshRevision,
                         ),
-                      ),
-                    ),
-                  if (item.type == MediaType.novel && _novelSection == 0)
-                    Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          _DetailTags(item: item),
-                          const SizedBox(height: 12),
-                          Text(
-                            item.description?.trim().isNotEmpty == true
-                                ? item.description!
-                                : '暂无简介',
+                      if ((item.type == MediaType.manga &&
+                              _metadataError != null) ||
+                          (_isAnimeSite &&
+                              sourceSnapshot != null &&
+                              sourceEntry == null))
+                        MissingSourceNotice(
+                          key: ValueKey((
+                            'missing-source',
+                            item.sourceId,
+                            item.remoteId,
+                          )),
+                          item: item,
+                          onSourceChanged: _refreshDetails,
+                        ),
+                      if (_metadataError != null &&
+                          item.type == MediaType.anime)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+                          child: Text(
+                            '资料更新失败 · 下拉重试',
+                            style: Theme.of(context).textTheme.bodySmall,
                           ),
-                        ],
+                        ),
+                      if (_metadataError != null &&
+                          item.type == MediaType.novel)
+                        _DetailLoadFailure(
+                          title: '资料暂不可用',
+                          error: _metadataError!,
+                          retryLabel: '重试资料',
+                          onRetry: _refreshDetails,
+                        ),
+                      if (_directoryError != null &&
+                          (item.type != MediaType.novel || _novelSection == 2))
+                        _DetailLoadFailure(
+                          title: '目录更新失败',
+                          error: _directoryError!,
+                          retryLabel: '重试目录',
+                          onRetry: _refreshDetails,
+                        ),
+                    ])
+                      SliverToBoxAdapter(child: section),
+                    if (item.type == MediaType.manga ||
+                        (item.type == MediaType.novel && _novelSection == 2))
+                      _ChapterSection(
+                        item: item,
+                        chapters: data.chapters,
+                        supportsContent: data.supportsContent,
+                        loading: _directoryBusy,
+                        loadError: _directoryError,
+                        onDownload:
+                            data.supportsContent &&
+                                data.chapters.isNotEmpty &&
+                                item.sourceId != 'local-comic' &&
+                                item.type == MediaType.manga
+                            ? _downloadOffline
+                            : null,
+                        onDownloadSelection:
+                            data.supportsContent &&
+                                data.chapters.isNotEmpty &&
+                                item.sourceId != 'local-comic'
+                            ? (ids) => _downloadOffline(
+                                selectedChapterIds: ids,
+                                expectedChapters: data.chapters,
+                                expectedGeneration: readerCatalogGeneration,
+                              )
+                            : null,
+                        historyRevision: _readRevision,
+                        onReturned: _refreshReadHistory,
                       ),
-                    ),
-                  if (item.type == MediaType.novel && _novelSection == 1)
-                    BookCommentsSection(
-                      item: item,
-                      refreshRevision: _refreshRevision,
-                    ),
-                  if ((item.type == MediaType.manga &&
-                          _metadataError != null) ||
-                      (_isAnimeSite &&
-                          sourceSnapshot != null &&
-                          sourceEntry == null))
-                    MissingSourceNotice(
-                      key: ValueKey((
-                        'missing-source',
-                        item.sourceId,
-                        item.remoteId,
-                      )),
-                      item: item,
-                      onSourceChanged: _refreshDetails,
-                    ),
-                  if (_metadataError != null && item.type == MediaType.anime)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-                      child: Text(
-                        '资料更新失败 · 下拉重试',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ),
-                  if (_metadataError != null && item.type == MediaType.novel)
-                    _DetailLoadFailure(
-                      title: '资料暂不可用',
-                      error: _metadataError!,
-                      retryLabel: '重试资料',
-                      onRetry: _refreshDetails,
-                    ),
-                  if (_directoryError != null &&
-                      (item.type != MediaType.novel || _novelSection == 2))
-                    _DetailLoadFailure(
-                      title: '目录更新失败',
-                      error: _directoryError!,
-                      retryLabel: '重试目录',
-                      onRetry: _refreshDetails,
-                    ),
-                ])
-                  SliverToBoxAdapter(child: section),
-                if (item.type == MediaType.manga ||
-                    (item.type == MediaType.novel && _novelSection == 2))
-                  _ChapterSection(
-                    item: item,
-                    chapters: data.chapters,
-                    supportsContent: data.supportsContent,
-                    loading: _directoryBusy,
-                    loadError: _directoryError,
-                    onDownload:
-                        data.supportsContent &&
-                            data.chapters.isNotEmpty &&
-                            item.sourceId != 'local-comic' &&
-                            item.type == MediaType.manga
-                        ? _downloadOffline
-                        : null,
-                    onDownloadSelection:
-                        data.supportsContent &&
-                            data.chapters.isNotEmpty &&
-                            item.sourceId != 'local-comic'
-                        ? (ids) => _downloadOffline(
-                            selectedChapterIds: ids,
-                            expectedChapters: data.chapters,
-                            expectedGeneration: readerCatalogGeneration,
-                          )
-                        : null,
-                    historyRevision: _readRevision,
-                    onReturned: _refreshReadHistory,
+                    for (final section in <Widget>[
+                      if (item.sourceId == 'bangumi-anime')
+                        AnimeInfoSheet(
+                          key: ValueKey('anime-info:${item.remoteId}'),
+                          id: item.remoteId,
+                          item: item,
+                          overview: _animeOverview,
+                          embedded: true,
+                          showSectionSelector: false,
+                          overviewPending:
+                              _metadataBusy && _animeOverview == null,
+                        )
+                      else if (item.type == MediaType.anime &&
+                          item.description?.isNotEmpty == true)
+                        Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: _ExpandableSynopsis(text: item.description!),
+                        ),
+                    ])
+                      SliverToBoxAdapter(child: section),
+                  ],
+                  const SliverToBoxAdapter(
+                    child: SizedBox(height: AppSpacing.xl),
                   ),
-                for (final section in <Widget>[
-                  if (item.sourceId == 'bangumi-anime')
-                    AnimeInfoSheet(
-                      key: ValueKey('anime-info:${item.remoteId}'),
-                      id: item.remoteId,
-                      item: item,
-                      overview: _animeOverview,
-                      embedded: true,
-                      showSectionSelector: false,
-                      overviewPending: _metadataBusy && _animeOverview == null,
-                    )
-                  else if (item.type == MediaType.anime &&
-                      item.description?.isNotEmpty == true)
-                    Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: _ExpandableSynopsis(text: item.description!),
-                    ),
-                ])
-                  SliverToBoxAdapter(child: section),
-              ],
-              const SliverToBoxAdapter(child: SizedBox(height: AppSpacing.xl)),
-            ],
+                ],
+              ),
+            ),
           ),
         ),
       ),

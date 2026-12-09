@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 import '../../../core/storage/preferences.dart';
 
 enum VideoAspectRatio {
@@ -23,12 +25,20 @@ class PlayerSettings {
     this.autoPip = true,
     this.volume = 1,
     this.skipSeconds = 80,
+    this.doubleTapSeek = false,
   });
   final double speed, holdSpeed, volume;
   final bool autoNext, backgroundAudio, autoPip;
+  final bool doubleTapSeek;
   final VideoAspectRatio aspectRatio;
   final int skipSeconds;
   static const key = 'player.controls';
+
+  static bool get supportsDoubleTapSeek =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
+
   static PlayerSettings load(Preferences preferences) {
     final raw = preferences.get<Map<dynamic, dynamic>>(key) ?? const {};
     double number(String key, double fallback, double min, double max) {
@@ -46,9 +56,12 @@ class PlayerSettings {
       autoNext: raw['autoNext'] != false,
       backgroundAudio: raw['backgroundAudio'] == true,
       autoPip: raw['autoPip'] != false,
-      aspectRatio: VideoAspectRatio.values
-          .where((value) => value.name == raw['aspectRatio'])
-          .firstOrNull ?? VideoAspectRatio.original,
+      doubleTapSeek: raw['doubleTapSeek'] == true,
+      aspectRatio:
+          VideoAspectRatio.values
+              .where((value) => value.name == raw['aspectRatio'])
+              .firstOrNull ??
+          VideoAspectRatio.original,
     );
   }
 
@@ -59,6 +72,7 @@ class PlayerSettings {
     bool? autoNext,
     bool? backgroundAudio,
     bool? autoPip,
+    bool? doubleTapSeek,
     VideoAspectRatio? aspectRatio,
     int? skipSeconds,
   }) => PlayerSettings(
@@ -68,6 +82,7 @@ class PlayerSettings {
     autoNext: autoNext ?? this.autoNext,
     backgroundAudio: backgroundAudio ?? this.backgroundAudio,
     autoPip: autoPip ?? this.autoPip,
+    doubleTapSeek: doubleTapSeek ?? this.doubleTapSeek,
     aspectRatio: aspectRatio ?? this.aspectRatio,
     skipSeconds: skipSeconds ?? this.skipSeconds,
   );
@@ -78,6 +93,7 @@ class PlayerSettings {
     'autoNext': autoNext,
     'backgroundAudio': backgroundAudio,
     'autoPip': autoPip,
+    'doubleTapSeek': doubleTapSeek,
     'aspectRatio': aspectRatio.name,
     'skipSeconds': skipSeconds,
   });

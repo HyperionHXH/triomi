@@ -64,8 +64,8 @@ Future<void> main([List<String> args = const []]) async {
   }
   WidgetsFlutterBinding.ensureInitialized();
 
-  // iOS 使用系统 AVPlayer / PiP，不加载 libmpv。
-  if (!Platform.isIOS) MediaKit.ensureInitialized();
+  // Android and iOS use their native players rather than libmpv.
+  if (!Platform.isAndroid && !Platform.isIOS) MediaKit.ensureInitialized();
 
   // 设置存储（Hive）初始化完成后才启动 UI，避免页面读到未初始化的盒子。
   await Hive.initFlutter();
@@ -106,6 +106,7 @@ Future<void> main([List<String> args = const []]) async {
   // 凭据安全存储：预载后立刻做一次性迁移（幂等），
   // 必须在任何客户端读会话 / token 之前完成。
   final secureStore = FlutterSecureStore();
+  var secureStoreFailed = false;
   await secureStore.init();
   try {
     await migrateCredentialsToSecureStore(
@@ -113,14 +114,8 @@ Future<void> main([List<String> args = const []]) async {
       secureStore: secureStore,
     );
   } catch (_) {
-    // Preserve unmigrated values for retry; runtime tracking/DAV read only secure storage.
-    debugPrint(
-      'Credential migration unavailable; restart after secure storage recovers.',
-    );
+    secureStoreFailed = true;
   }
-  await restoreBackgroundUpdateSchedule(preferences);
-  await scheduleMangaUpdates(preferences);
-  await scheduleLocalBackups(preferences);
 
   runApp(
     ProviderScope(
@@ -131,6 +126,7 @@ Future<void> main([List<String> args = const []]) async {
           return database;
         }),
         secureStoreProvider.overrideWithValue(secureStore),
+        secureStoreStartupFailureProvider.overrideWithValue(secureStoreFailed),
         sourceCatalogLoaderProvider.overrideWith(
           (ref) => () async {
             final text = await rootBundle.loadString(
@@ -147,8 +143,27 @@ Future<void> main([List<String> args = const []]) async {
   // Explicit downloads, restored content and browser sessions are retained.
   unawaited(CacheManagementService.runAutomaticMaintenance(database));
   WidgetsBinding.instance.addPostFrameCallback((_) {
+    unawaited(_reconcileStartupSchedules(preferences));
     unawaited(_maintainUpdateStorage());
   });
+}
+
+Future<void> _reconcileStartupSchedules(Preferences preferences) async {
+  Future<void> reconcile(String label, Future<bool> Function() schedule) async {
+    try {
+      await schedule();
+    } catch (_) {
+      debugPrint('Could not reconcile $label scheduling.');
+    }
+  }
+
+  await Future.wait([
+    // Windows has one shared schedule for anime and manga updates.
+    reconcile('content updates', () => restoreBackgroundUpdateSchedule(preferences)),
+    reconcile('local backup', () => scheduleLocalBackups(preferences)),
+    if (!Platform.isWindows)
+      reconcile('manga updates', () => scheduleMangaUpdates(preferences)),
+  ]);
 }
 
 Future<void> _maintainUpdateStorage() async {

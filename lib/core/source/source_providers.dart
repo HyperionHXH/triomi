@@ -58,6 +58,7 @@ final sourceJsRuntimeFactoryProvider = Provider<JsRuntime Function()>(
 
 /// 轻书架（LNS）：Hub 连接 + 账号 + 网关（SignalR 协议层见 lns_hub_connection）。
 final lnsSourceProvider = Provider<LnsSource>((ref) {
+  ref.watch(secureStoreRecoveryProvider);
   final http = ref.watch(sourceHttpClientProvider);
   final limiter = ShelfRateLimiter();
   final auth = LnsAuth(
@@ -88,6 +89,7 @@ final lnsSourceProvider = Provider<LnsSource>((ref) {
 });
 
 final sourceRegistryProvider = Provider<SourceRegistry>((ref) {
+  ref.watch(secureStoreRecoveryProvider);
   final preferences = ref.watch(preferencesProvider);
   final secureStore = ref.watch(secureStoreProvider);
   final copySettings = CopyMangaPreferences(preferences);

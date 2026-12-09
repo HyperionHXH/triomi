@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
+import 'data/player_settings.dart';
+
 /// The real input boundary, independent of the native decoder underneath it.
 /// Controls are above blank-video gestures but inside the keyboard focus scope.
 class PlayerInteractionSurface extends StatefulWidget {
@@ -32,6 +34,7 @@ class PlayerInteractionSurface extends StatefulWidget {
     required this.child,
     this.controls,
     this.seekHudTop = 25,
+    this.doubleTapSeek = false,
     this.volumeEnabled = true,
     this.volumeFollowsDevice = false,
     this.onPlay,
@@ -52,6 +55,7 @@ class PlayerInteractionSurface extends StatefulWidget {
   final double brightness;
   final bool brightnessEnabled;
   final double holdSpeed;
+  final bool doubleTapSeek;
   final VoidCallback onTap;
   final VoidCallback onTogglePlay;
 
@@ -99,6 +103,9 @@ class _PlayerInteractionSurfaceState extends State<PlayerInteractionSurface>
   Duration? _dragOrigin;
   Duration? _seekTarget;
   Duration _seekDelta = Duration.zero;
+  int _doubleTapStep = 0;
+  bool? _seekPulseForward;
+  int _seekPulseId = 0;
   double _dragDistance = 0;
   bool? _adjustBrightness;
   double _adjustOrigin = 0;
@@ -196,6 +203,8 @@ class _PlayerInteractionSurfaceState extends State<PlayerInteractionSurface>
       _notify(() => onHold(false));
     }
     _seekTarget = null;
+    _doubleTapStep = 0;
+    _seekPulseForward = null;
     _levelHudBrightness = null;
   }
 
@@ -348,18 +357,51 @@ class _PlayerInteractionSurfaceState extends State<PlayerInteractionSurface>
     ),
   );
 
-  void _seekRelative(int seconds) {
+  void _seekRelative(int seconds, {bool fromDoubleTap = false}) {
     if (!_active || widget.duration <= Duration.zero) return;
-    final origin = _keyboardPosition ?? widget.position;
+    final origin = fromDoubleTap
+        ? widget.position
+        : _keyboardPosition ?? widget.position;
     final target = _clamp(origin + Duration(seconds: seconds));
-    if (_heldKey != null) _keyboardPosition = target;
+    if (fromDoubleTap && target == origin) return;
+    if (!fromDoubleTap && _heldKey != null) _keyboardPosition = target;
     setState(() {
       _seekTarget = target;
       _seekDelta = target - origin;
       _levelHudBrightness = null;
+      _seekPulseForward = fromDoubleTap ? seconds > 0 : null;
+      if (fromDoubleTap) _seekPulseId++;
     });
     widget.onSeek(target);
     _hideHudLater();
+  }
+
+  void _onDoubleTapDown(TapDownDetails details, double width) {
+    _doubleTapStep = 0;
+    if (!widget.doubleTapSeek ||
+        !PlayerSettings.supportsDoubleTapSeek ||
+        details.kind != PointerDeviceKind.touch) {
+      return;
+    }
+    final x = details.localPosition.dx;
+    // VLC: keep the center half for play/pause.
+    if (x < width / 4) {
+      _doubleTapStep = -15;
+    } else if (x > width * .75) {
+      _doubleTapStep = 15;
+    }
+  }
+
+  void _onDoubleTap() {
+    final step = _doubleTapStep;
+    _doubleTapStep = 0;
+    if (!_active) return;
+    if (step == 0) {
+      widget.onTogglePlay();
+    } else {
+      _clearKey();
+      _seekRelative(step, fromDoubleTap: true);
+    }
   }
 
   void _hideHudLater() {
@@ -368,6 +410,7 @@ class _PlayerInteractionSurfaceState extends State<PlayerInteractionSurface>
       if (mounted) {
         setState(() {
           _seekTarget = null;
+          _seekPulseForward = null;
           _levelHudBrightness = null;
         });
       }
@@ -378,6 +421,7 @@ class _PlayerInteractionSurfaceState extends State<PlayerInteractionSurface>
     _hudTimer?.cancel();
     setState(() {
       _seekTarget = null;
+      _seekPulseForward = null;
       _levelHudBrightness = brightness;
       _levelHudValue = value;
     });
@@ -394,6 +438,7 @@ class _PlayerInteractionSurfaceState extends State<PlayerInteractionSurface>
     setState(() {
       _seekTarget = _dragOrigin;
       _seekDelta = Duration.zero;
+      _seekPulseForward = null;
       _levelHudBrightness = null;
     });
   }
@@ -503,7 +548,7 @@ class _PlayerInteractionSurfaceState extends State<PlayerInteractionSurface>
 
   Widget _hud(IconData icon, String label, double progress, Key key) =>
       Positioned(
-        top: key == const ValueKey('player-seek-hud') ? widget.seekHudTop : 25,
+        top: widget.seekHudTop,
         left: 0,
         right: 0,
         child: IgnorePointer(
@@ -560,13 +605,62 @@ class _PlayerInteractionSurfaceState extends State<PlayerInteractionSurface>
           ),
         ),
       );
+
+  Widget _seekPulse(bool forward) => Positioned.fill(
+    child: IgnorePointer(
+      child: Align(
+        alignment: Alignment(forward ? .75 : -.75, 0),
+        child: RotatedBox(
+          quarterTurns: forward ? 0 : 2,
+          child: MediaQuery.disableAnimationsOf(context)
+              ? _seekArrows(1, 1)
+              : TweenAnimationBuilder<double>(
+                  key: ValueKey(_seekPulseId),
+                  tween: Tween(begin: 0, end: 1),
+                  duration: const Duration(milliseconds: 560),
+                  builder: (_, phase, _) {
+                    final t = phase * 560;
+                    double pulse(double delay) {
+                      final frame = t - delay;
+                      return (frame / 90).clamp(0.0, 1.0) *
+                          ((460 - frame) / 240).clamp(0.0, 1.0);
+                    }
+
+                    return _seekArrows(pulse(0), pulse(100));
+                  },
+                ),
+        ),
+      ),
+    ),
+  );
+
+  Widget _seekArrows(double first, double second) => Row(
+    key: const ValueKey('player-double-tap-arrows'),
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      for (final alpha in [first, second])
+        Opacity(
+          opacity: alpha,
+          child: const SizedBox(
+            width: 20,
+            child: Icon(
+              Icons.play_arrow_rounded,
+              size: 25,
+              color: Colors.white,
+              shadows: [Shadow(color: Colors.black87, blurRadius: 6)],
+            ),
+          ),
+        ),
+    ],
+  );
+
   double get _displayLevel =>
       _levelHudBrightness == false && widget.volumeFollowsDevice
       ? widget.volume
       : _levelHudValue;
 
   Widget _levelHud() => Positioned(
-    top: 25,
+    top: widget.seekHudTop,
     left: 0,
     right: 0,
     child: IgnorePointer(
@@ -709,9 +803,10 @@ class _PlayerInteractionSurfaceState extends State<PlayerInteractionSurface>
                   behavior: HitTestBehavior.opaque,
                   dragStartBehavior: DragStartBehavior.down,
                   onTap: widget.onTap,
-                  onDoubleTap: () {
-                    if (_active) widget.onTogglePlay();
-                  },
+                  onDoubleTapDown: (details) =>
+                      _onDoubleTapDown(details, constraints.maxWidth),
+                  onDoubleTap: _onDoubleTap,
+                  onDoubleTapCancel: () => _doubleTapStep = 0,
                   onHorizontalDragStart: _startScrub,
                   onHorizontalDragUpdate: (details) =>
                       _updateScrub(details, constraints.maxWidth),
@@ -731,6 +826,8 @@ class _PlayerInteractionSurfaceState extends State<PlayerInteractionSurface>
             ),
           ),
         if (_active && _holding) _speedHud(),
+        if (_seekPulseForward case final forward? when _active)
+          _seekPulse(forward),
         if (_active && _seekTarget != null)
           _hud(
             _seekDelta.isNegative

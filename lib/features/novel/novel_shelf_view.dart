@@ -14,12 +14,17 @@ import '../../core/source/source_api.dart';
 import '../../core/source/source_providers.dart';
 import '../../core/source/source_registry.dart';
 import '../../core/storage/preferences.dart';
-import '../../core/theme/app_tokens.dart';
+import '../../core/widgets/app_card.dart';
 import '../../core/widgets/page_scaffold.dart';
 import '../library/data/library_providers.dart';
 import '../library/data/library_repository.dart';
+import '../sources/source_account_entries.dart';
+import '../sources/sources_page.dart';
 import 'data/lk/lk_source.dart';
+import 'lk/lk_account_page.dart';
+import 'lns/lns_account_page.dart';
 import 'novel_book_card.dart';
+import 'novel_book_list.dart';
 import 'reader/chapter_font.dart';
 
 class _LocalNovel {
@@ -106,6 +111,7 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
   bool _remoteRegistryFailed = false;
   final _remoteSummary = <String, String>{};
   final _remoteAuthFailures = <String>{};
+  final _remoteAccountRoutes = <String, String>{};
   // Membership is an authenticated session snapshot, not a local favourite.
   final _remoteShelves = <String, List<MediaItem>>{};
   final _remoteProviders = <String, RemoteShelfProvider>{};
@@ -134,6 +140,7 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
         }
         _remoteSummary.clear();
         _remoteAuthFailures.clear();
+        _remoteAccountRoutes.clear();
         _refreshGeneration++;
         _refreshing = false;
       });
@@ -197,6 +204,29 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
       if (!_downloaded) _refreshRemote(),
     ]);
   }
+  Future<void> _openAccount(String route) async {
+    await openWorkspaceConfig(
+      context,
+      route: route,
+      fallback: (_) => route == AppRoutes.lkAccount
+          ? const LkAccountPage()
+          : route == AppRoutes.lnsAccount
+          ? const LnsAccountPage()
+          : const SourcesPage(initialType: MediaType.novel),
+    );
+    if (mounted) await _refreshRemote();
+  }
+
+  Widget? _remoteAccountAction(String source) {
+    final route = _remoteAccountRoutes[source];
+    if (route == null) return null;
+    return TextButton(
+      onPressed: () => _openAccount(route),
+      child: Text(
+        route.startsWith(AppRoutes.sources) ? '小说来源与账号' : '$source账号',
+      ),
+    );
+  }
 
   Future<void> _refreshRemote() async {
     if (!mounted || _refreshing) return;
@@ -206,6 +236,7 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
       _remoteRegistryFailed = false;
       _remoteSummary.clear();
       _remoteAuthFailures.clear();
+      _remoteAccountRoutes.clear();
     });
     try {
       final snapshot = await ref.read(sourcesProvider.future);
@@ -219,7 +250,10 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
           )
           .toList();
       if (entries.isEmpty) {
-        setState(() => _remoteSummary['小说来源'] = '没有已启用的站点书架来源');
+        setState(() {
+          _remoteSummary['小说来源'] = '没有已启用的站点书架来源';
+          _remoteAccountRoutes['小说来源'] = '${AppRoutes.sources}?type=novel';
+        });
       }
       await Future.wait(
         entries.map((entry) async {
@@ -313,6 +347,7 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
                   _remoteShelves.remove(sourceId);
                   _remoteSummary[name] = warnings.join('；');
                   _remoteAuthFailures.add(sourceId);
+                  _remoteAccountRoutes[name] = accountRouteFor(sourceId);
                 } else {
                   _remoteStale.add(sourceId);
                 }
@@ -339,6 +374,7 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
                 setState(() {
                   _remoteSummary[name] = warnings.join('；');
                   _remoteAuthFailures.add(sourceId);
+                  _remoteAccountRoutes[name] = accountRouteFor(sourceId);
                   if (!provider.isLoggedIn) {
                     _remoteShelves.remove(sourceId);
                   }
@@ -401,8 +437,10 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
           setState(() {
             if (authenticationFailed) {
               _remoteAuthFailures.add(sourceId);
+              _remoteAccountRoutes[name] = accountRouteFor(sourceId);
             } else {
               _remoteAuthFailures.remove(sourceId);
+              _remoteAccountRoutes.remove(name);
             }
             _remoteSummary[name] = [
               if (shelfCount != null) '站点收藏 $shelfCount 本',
@@ -524,6 +562,7 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               SegmentedButton<bool>(
+                showSelectedIcon: false,
                 segments: const [
                   ButtonSegment(value: false, label: Text('全部')),
                   ButtonSegment(value: true, label: Text('已下载')),
@@ -540,97 +579,137 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
                 },
               ),
               Text('${filtered.length} 本'),
+              if (!_downloaded &&
+                  filtered.any(
+                    (book) => entries.containsKey((
+                      book.item.sourceId,
+                      book.item.remoteId,
+                    )),
+                  ))
+                PopupMenuButton<void>(
+                  tooltip: '书架操作',
+                  itemBuilder: (_) => [
+                    PopupMenuItem<void>(
+                      onTap: () => unawaited(_markRead(filtered, entries)),
+                      child: const Text('本机收藏标为已读'),
+                    ),
+                  ],
+                ),
             ],
           ),
         ),
-        const SizedBox(height: AppSpacing.xs),
         const Divider(),
         Expanded(
           child: RefreshIndicator(
             onRefresh: _refresh,
-            child: ListView.separated(
-              key: PageStorageKey('novel-shelf-$_downloaded'),
-              padding: const EdgeInsets.all(AppSpacing.md),
-              separatorBuilder: (_, _) => const SizedBox(height: AppSpacing.sm),
-              physics: const AlwaysScrollableScrollPhysics(),
-              itemCount: filtered.length + 1,
-              itemBuilder: (context, index) {
-                if (index == 0) {
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Wrap(
-                        spacing: 12,
-                        runSpacing: 8,
-                        crossAxisAlignment: WrapCrossAlignment.center,
+            child: NovelBookList(
+              storageKey: PageStorageKey('novel-shelf-$_downloaded'),
+              itemCount: filtered.length,
+              header: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (!_downloaded && _remoteSummary.isNotEmpty)
+                    AppCard(
+                      padding: EdgeInsets.zero,
+                      child: ExpansionTile(
+                        key: const PageStorageKey('novel-shelf-site-status'),
+                        title: const Text('站点书架'),
+                        leading: const Icon(Icons.cloud_outlined),
+                        initiallyExpanded: filtered.isEmpty,
                         children: [
-                          if (!_downloaded)
-                            TextButton(
-                              onPressed: filtered.isEmpty
-                                  ? null
-                                  : () => _markRead(filtered, entries),
-                              child: const Text('本机收藏标为已读'),
+                          for (final summary in _remoteSummary.entries)
+                            ListTile(
+                              dense: true,
+                              title: Text(summary.key),
+                              subtitle: Text(summary.value),
+                              trailing: _remoteAccountAction(summary.key),
                             ),
                         ],
                       ),
-                      if (!_downloaded)
-                        for (final summary in _remoteSummary.entries) ...[
-                          const SizedBox(height: 8),
-                          Text('${summary.key}：${summary.value}'),
-                        ],
-                      if (error != null)
-                        Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: Column(
-                            children: [
-                              Text('本机收藏 / 下载加载失败：$error'),
-                              OutlinedButton(
-                                onPressed: () {
-                                  ref.invalidate(_localNovelsProvider);
-                                  ref.invalidate(
-                                    libraryByTypeProvider(MediaType.novel),
-                                  );
-                                  ref.invalidate(
-                                    libraryCategoriesForTypeProvider(
-                                      MediaType.novel,
-                                    ),
-                                  );
-                                },
-                                child: const Text('重试'),
-                              ),
-                            ],
+                    ),
+                  if (error != null)
+                    Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        children: [
+                          Text('本机收藏 / 下载加载失败：$error'),
+                          OutlinedButton(
+                            onPressed: () {
+                              ref.invalidate(_localNovelsProvider);
+                              ref.invalidate(
+                                libraryByTypeProvider(MediaType.novel),
+                              );
+                              ref.invalidate(
+                                libraryCategoriesForTypeProvider(
+                                  MediaType.novel,
+                                ),
+                              );
+                            },
+                            child: const Text('重试'),
                           ),
-                        )
-                      else if (filtered.isEmpty &&
-                          !_refreshing &&
-                          (local.isLoading ||
-                              library.isLoading ||
-                              categoryState.isLoading))
-                        const Padding(
-                          padding: EdgeInsets.all(24),
-                          child: Center(child: CircularProgressIndicator()),
-                        )
-                      else if (filtered.isEmpty &&
-                          !_refreshing &&
-                          !local.isLoading &&
-                          !library.isLoading &&
-                          !categoryState.isLoading &&
-                          (_downloaded ||
-                              (!_remoteRegistryFailed &&
-                                  _remoteStale.isEmpty &&
-                                  _remoteAuthFailures.isEmpty)))
-                        Padding(
-                          padding: const EdgeInsets.all(24),
-                          child: Text(
+                        ],
+                      ),
+                    )
+                  else if (filtered.isEmpty &&
+                      !_refreshing &&
+                      (local.isLoading ||
+                          library.isLoading ||
+                          categoryState.isLoading))
+                    const Padding(
+                      padding: EdgeInsets.all(24),
+                      child: Center(child: CircularProgressIndicator()),
+                    )
+                  else if (filtered.isEmpty &&
+                      !_refreshing &&
+                      !local.isLoading &&
+                      !library.isLoading &&
+                      !categoryState.isLoading &&
+                      (_downloaded ||
+                          (!_remoteRegistryFailed &&
+                              _remoteStale.isEmpty &&
+                              _remoteAuthFailures.isEmpty)))
+                    Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
                             _downloaded
                                 ? '暂无可离线阅读的小说。下载章节正文与所需字体后显示在这里。'
                                 : '书架暂无收藏。在作品详情加入本机收藏，或通过右上角设置管理站点收藏。',
                           ),
-                        ),
-                    ],
-                  );
-                }
-                final book = filtered[index - 1];
+                          if (!_downloaded) ...[
+                            const SizedBox(height: 12),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                OutlinedButton(
+                                  onPressed: () => _openAccount(
+                                    '${AppRoutes.sources}?type=novel',
+                                  ),
+                                  child: const Text('小说来源与账号'),
+                                ),
+                                TextButton(
+                                  onPressed: () =>
+                                      _openAccount(AppRoutes.lkAccount),
+                                  child: const Text('轻之国度账号'),
+                                ),
+                                TextButton(
+                                  onPressed: () =>
+                                      _openAccount(AppRoutes.lnsAccount),
+                                  child: const Text('轻书架账号'),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+              itemBuilder: (context, index) {
+                final book = filtered[index];
                 return NovelBookCard(
                   item: book.item,
                   onReturn: _refresh,

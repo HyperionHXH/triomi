@@ -8,7 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
 import 'package:path_provider/path_provider.dart';
 
-import '../../../core/backup/backup_import_recovery.dart';
+import '../../../core/backup/backup_artifact_recovery.dart';
 import '../../../core/db/app_database.dart';
 import '../../../core/db/database_provider.dart';
 import '../../../core/source/source_api.dart';
@@ -263,8 +263,9 @@ Future<void> runMangaUpdates(
         if (allowed()) {
           await c
               .read(downloadsProvider.notifier)
-              .enqueue(item: item, chapters: chapters, selectedChapterIds: ids);
+              .enqueueCachedChapters(item, chapters, ids);
         }
+        if (!allowed()) throw const MangaUpdateIncomplete();
         return;
       }
       final downloads = DownloadRepository(database);
@@ -272,15 +273,16 @@ Future<void> runMangaUpdates(
         (chapter) => ids.contains(chapter.remoteId) && !chapter.locked,
       )) {
         if (!allowed()) {
-          return;
+          throw const MangaUpdateIncomplete();
         }
         final id = await downloads.enqueue(
           sourceId: item.sourceId,
           remoteId: item.remoteId,
           chapter: chapter,
         );
-        autoDownloadIds.add(id);
-        await prefs.set('manga.updates.downloadIds', autoDownloadIds.toList());
+        if (Platform.isWindows && autoDownloadIds.add(id)) {
+          await prefs.set('manga.updates.downloadIds', autoDownloadIds.toList());
+        }
       }
     },
     constraintsAllow: () async {
@@ -362,7 +364,7 @@ Future<void> runMangaUpdates(
       service: service,
       shouldContinue: allowed,
       notify: () => notifyMangaUpdates(c, shouldContinue: allowed),
-      download: foreground || !options.autoDownload
+      download: foreground || !Platform.isWindows || !options.autoDownload
           ? null : () async {
         if (autoDownloadIds.isEmpty) return;
         await withMangaAutoDownloadLease(() async {
@@ -460,7 +462,9 @@ Future<void> runMangaUpdateEntrypoint() async {
     final secure = FlutterSecureStore();
     await secure.init();
     database = AppDatabase();
-    await BackupImportRecovery.recover(database, prefs);
+    if (!await BackupArtifactRecovery.recoverBeforeUse(database, prefs)) {
+      throw StateError('Profile recovery incomplete');
+    }
     container = ProviderContainer(
       overrides: [
         databaseProvider.overrideWithValue(database),
@@ -469,6 +473,7 @@ Future<void> runMangaUpdateEntrypoint() async {
       ],
     );
     await runMangaUpdates(container);
+    await prefs.remove('manga.updates.lastError');
   } catch (_) {
     await prefs?.set('manga.updates.lastError', '后台漫画更新失败；请检查来源、网络与存储后重试');
   } finally {

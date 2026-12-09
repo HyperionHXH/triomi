@@ -285,7 +285,18 @@ void main() {
               home: MangaReaderPage(
                 args: MangaReaderArgs(
                   item: work,
-                  chapters: catalog(),
+                  chapters: work == item
+                      ? catalog()
+                      : [
+                          for (final chapter in catalog())
+                            Chapter(
+                              sourceId: chapter.sourceId,
+                              remoteId: '${work.remoteId}/${chapter.remoteId}',
+                              title: chapter.title,
+                              number: chapter.number,
+                              sortIndex: chapter.sortIndex,
+                            ),
+                        ],
                   initialIndex: index,
                 ),
               ),

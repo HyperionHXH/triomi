@@ -289,78 +289,89 @@ class _NovelBookHeader extends StatelessWidget {
     }.length;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(6),
-            child: SizedBox(
-              width: (MediaQuery.sizeOf(context).width * .29)
-                  .clamp(82, 144)
-                  .toDouble(),
-              height:
-                  (MediaQuery.sizeOf(context).width * .29)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: SizedBox(
+                  width: (MediaQuery.sizeOf(context).width * .29)
                       .clamp(82, 144)
-                      .toDouble() *
-                  1.42,
-              child: MediaCover(
-                url: item.coverUrl,
-                sourceId: item.sourceId,
-                keepFrame: true,
-              ),
-            ),
-          ),
-          const SizedBox(width: 16),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _DetailSearchLink(
-                  item: item,
-                  query: item.title,
-                  style: theme.textTheme.titleLarge,
-                ),
-                if (item.author?.isNotEmpty == true) ...[
-                  const SizedBox(height: 8),
-                  _DetailSearchLink(
-                    item: item,
-                    query: item.author!,
-                    style: theme.textTheme.bodyMedium,
+                      .toDouble(),
+                  height:
+                      (MediaQuery.sizeOf(context).width * .29)
+                          .clamp(82, 144)
+                          .toDouble() *
+                      1.42,
+                  child: MediaCover(
+                    url: item.coverUrl,
+                    sourceId: item.sourceId,
+                    keepFrame: true,
                   ),
-                ],
-                const SizedBox(height: 8),
-                Text(
-                  [
-                    data.sourceName.isEmpty ? item.sourceId : data.sourceName,
-                    if (data.chapters.isNotEmpty && volumes > 0) '$volumes 卷',
-                    if (data.chapters.isNotEmpty) '${data.chapters.length} 章',
-                    ?item.statusLabel,
-                  ].join(' · '),
-                  style: theme.textTheme.bodySmall,
                 ),
-                const SizedBox(height: 8),
-                _ReadContinueButton(
-                  data: data,
-                  loading: directoryLoading,
-                  historyRevision: historyRevision,
-                  onReturned: onReturned,
-                ),
-                NovelCollectionButton(item: item),
-                Wrap(
-                  spacing: 4,
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    _AddRouteButton(item: item, iconOnly: true),
-                    if (onDownload != null)
-                      IconButton.outlined(
-                        key: const ValueKey('detail-chapter-download'),
-                        tooltip: '批量下载',
-                        onPressed: onDownload,
-                        icon: const Icon(Icons.download_outlined),
+                    _DetailSearchLink(
+                      item: item,
+                      query: item.title,
+                      style: theme.textTheme.titleLarge,
+                    ),
+                    if (item.author?.isNotEmpty == true) ...[
+                      const SizedBox(height: 8),
+                      _DetailSearchLink(
+                        item: item,
+                        query: item.author!,
+                        style: theme.textTheme.bodyMedium,
                       ),
+                    ],
+                    const SizedBox(height: 8),
+                    Text(
+                      [
+                        data.sourceName.isEmpty
+                            ? item.sourceId
+                            : data.sourceName,
+                        if (data.chapters.isNotEmpty && volumes > 0)
+                          '$volumes 卷',
+                        if (data.chapters.isNotEmpty)
+                          '${data.chapters.length} 章',
+                        ?item.statusLabel,
+                      ].join(' · '),
+                      style: theme.textTheme.bodySmall,
+                    ),
                   ],
                 ),
-              ],
-            ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Wrap(
+            spacing: AppSpacing.xs,
+            runSpacing: AppSpacing.xs,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              _ReadContinueButton(
+                data: data,
+                loading: directoryLoading,
+                historyRevision: historyRevision,
+                onReturned: onReturned,
+              ),
+              NovelCollectionButton(item: item),
+              _AddRouteButton(item: item, iconOnly: true),
+              if (onDownload != null)
+                IconButton.outlined(
+                  key: const ValueKey('detail-chapter-download'),
+                  tooltip: '批量下载',
+                  onPressed: onDownload,
+                  icon: const Icon(Icons.download_outlined),
+                ),
+            ],
           ),
         ],
       ),

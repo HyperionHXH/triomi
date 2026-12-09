@@ -176,6 +176,7 @@ class DownloadService {
 
     await repository.markRunning(row.id);
     final owner = cancellation;
+    ChapterContent? loadedContent;
     try {
       void check() {
         if (shouldContinue != null && !shouldContinue()) {
@@ -189,6 +190,8 @@ class DownloadService {
       final catalogChapter = await repository.chapterOf(
         row.chapterSourceId,
         row.chapterRemoteId,
+        itemSourceId: row.sourceId,
+        itemRemoteId: row.remoteId,
       );
       // 任务行本身保存了章节键；旧任务可能没有目录快照，仍可下载并
       // 以任务键 upsert 正文。目录存在时继续使用其 URL/锁定标记。
@@ -224,6 +227,7 @@ class DownloadService {
                   )
                 : provider.content(chapter),
           );
+      loadedContent = content;
       check();
       if (content.isEmpty) {
         throw StateError('正文为空（可能是锁定章节或选择器失配）');
@@ -482,7 +486,7 @@ class DownloadService {
             count: row.retryCount + 1,
             at: next,
             message:
-                '网络暂时不可用，将自动重试（${row.retryCount + 1}/${DownloadRetryPolicy.maxRetries}）：${_describe(error)}',
+                '${DownloadRetryPolicy.rateLimited(error) ? '来源限流' : '网络暂时不可用'}，将自动重试（${row.retryCount + 1}/${DownloadRetryPolicy.maxRetries}）：${_describe(error)}',
           );
         } else {
           await repository.markRetryExhausted(row.id, _describe(error));
@@ -491,6 +495,10 @@ class DownloadService {
         await repository.markFailed(row.id, _describe(error));
       }
       rethrow;
+    } finally {
+      if (loadedContent case final content?) {
+        MihonChapterContent.release(content);
+      }
     }
   }
 
@@ -605,7 +613,9 @@ class DownloadService {
   }
 
   static String _describe(Object error) {
-    final text = SourceException.sanitizeMessage(error.toString());
+    final text = SourceException.sanitizeMessage(
+      error is SourceException ? error.userMessage : error.toString(),
+    );
     return text.length > 160 ? '${text.substring(0, 160)}…' : text;
   }
 }

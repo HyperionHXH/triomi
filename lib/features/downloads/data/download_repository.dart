@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:drift/drift.dart';
-import 'package:path/path.dart' as p;
 
 import '../../../core/db/app_database.dart';
 import '../../../core/db/download_quality.dart';
@@ -110,46 +109,47 @@ class DownloadRepository {
     required String remoteId,
     required Chapter chapter,
     int? preferredHeight,
-  }) async {
+  }) => _db.transaction(() async {
+    // The first statement is a write, so another database connection cannot
+    // insert the same chapter between our lookup and publication.
+    await _db.customStatement('UPDATE downloads SET id = id WHERE 0');
     final existing = await findRow(
       sourceId: sourceId,
       remoteId: remoteId,
       chapterRemoteId: chapter.remoteId,
+      chapterSourceId: chapter.sourceId,
     );
     if (existing != null) {
-      if (existing.status == DownloadStatus.done.value ||
-          existing.status == DownloadStatus.running.value) {
-        return existing.id;
+      if (existing.status == DownloadStatus.paused.value ||
+          existing.status == DownloadStatus.failed.value) {
+        await markQueued(existing.id);
       }
-      await markQueued(existing.id);
       return existing.id;
     }
-    return _db
-        .into(_db.downloads)
-        .insert(
-          DownloadsCompanion.insert(
-            sourceId: sourceId,
-            remoteId: remoteId,
-            chapterSourceId: chapter.sourceId,
-            chapterRemoteId: chapter.remoteId,
-            status: DownloadStatus.queued.value,
-            createdAt: DateTime.now(),
-            queuePosition: Value(await _nextPosition()),
-            preferredHeight: Value(preferredHeight),
-          ),
-        );
-  }
+    return _db.into(_db.downloads).insert(DownloadsCompanion.insert(
+      sourceId: sourceId,
+      remoteId: remoteId,
+      chapterSourceId: chapter.sourceId,
+      chapterRemoteId: chapter.remoteId,
+      status: DownloadStatus.queued.value,
+      createdAt: DateTime.now(),
+      queuePosition: Value(await _nextPosition()),
+      preferredHeight: Value(preferredHeight),
+    ));
+  });
 
   Future<DownloadRow?> findRow({
     required String sourceId,
     required String remoteId,
     required String chapterRemoteId,
+    String? chapterSourceId,
   }) async {
     final query = _db.select(_db.downloads)
       ..where(
         (table) =>
             table.sourceId.equals(sourceId) &
             table.remoteId.equals(remoteId) &
+            table.chapterSourceId.equals(chapterSourceId ?? sourceId) &
             table.chapterRemoteId.equals(chapterRemoteId),
       );
     return query.getSingleOrNull();
@@ -542,6 +542,10 @@ class DownloadRepository {
             .getSingleOrNull();
     final contentJson = jsonEncode(chapter.content?.toJson());
     if (existing != null) {
+      if ((itemSourceId != null && existing.itemSourceId != itemSourceId) ||
+          (itemRemoteId != null && existing.itemRemoteId != itemRemoteId)) {
+        throw const FormatException('章节属于其他作品，已保留原正文');
+      }
       await (_db.update(_db.chapters)..where(
             (table) =>
                 table.sourceId.equals(chapter.sourceId) &
@@ -585,7 +589,12 @@ class DownloadRepository {
   }
 
   /// 章节行（含 url 与标题）：下载正文要用目录里的地址，不能只靠 remoteId。
-  Future<Chapter?> chapterOf(String sourceId, String chapterRemoteId) async {
+  Future<Chapter?> chapterOf(
+    String sourceId,
+    String chapterRemoteId, {
+    required String itemSourceId,
+    required String itemRemoteId,
+  }) async {
     final query = _db.select(_db.chapters)
       ..where(
         (table) =>
@@ -594,6 +603,9 @@ class DownloadRepository {
       );
     final row = await query.getSingleOrNull();
     if (row == null) return null;
+    if (row.itemSourceId != itemSourceId || row.itemRemoteId != itemRemoteId) {
+      throw const FormatException('章节属于其他作品，无法下载');
+    }
     return Chapter(
       sourceId: row.sourceId,
       remoteId: row.remoteId,
@@ -673,52 +685,31 @@ class DownloadRepository {
   /// Video is never exposed before its complete payload has been published.
   Future<String?> localVideoPath(
     String sourceId,
+    String remoteId,
     String chapterRemoteId, {
-    String? workId,
     String? chapterSourceId,
   }) async {
     final rows =
         await (_db.select(_db.downloads)..where(
               (table) =>
                   table.sourceId.equals(sourceId) &
+                  table.remoteId.equals(remoteId) &
+                  table.chapterSourceId.equals(chapterSourceId ?? sourceId) &
                   table.chapterRemoteId.equals(chapterRemoteId) &
-                  (workId == null ? const Constant(true) : table.remoteId.equals(workId)) &
-                  (chapterSourceId == null ? const Constant(true) : table.chapterSourceId.equals(chapterSourceId)) &
                   table.status.equals('done'),
             ))
             .get();
     for (final row in rows) {
       final saved = row.path;
       if (saved == null || saved.isEmpty) continue;
-      final recovered = await _readableVideoPath(saved);
-      if (recovered != null) return recovered;
-    }
-    return null;
-  }
-
-  static final _iosDownload = RegExp(
-    r'^/(?:private/)?var/mobile/Containers/Data/Application/[0-9a-fA-F-]{36}/Documents/(downloads/anime/.+)$',
-  );
-
-  Future<String?> _readableVideoPath(String saved) async {
-    Future<bool> isFile(String path) async =>
-        await FileSystemEntity.type(storageFilePath(path), followLinks: false) ==
-            FileSystemEntityType.file && await File(storageFilePath(path)).length() > 0;
-    try {
-      if (await isFile(saved)) return saved;
-      final documents = iosDocuments;
-      final suffix = _iosDownload.firstMatch(saved)?.group(1);
-      if (documents == null || suffix == null || p.posix.normalize(suffix) != suffix ||
-          suffix.contains('\\')) {
-        return null;
-      }
-      final root = await (await documents()).resolveSymbolicLinks();
-      final candidate = p.joinAll([root, ...suffix.split('/')]);
-      if (await isFile(candidate) && p.equals(await File(candidate).resolveSymbolicLinks(), candidate)) {
-        return candidate;
-      }
-    } on FileSystemException {
-      return null;
+      // Playback repairs only the anime subtree, so a manga directory that
+      // happens to share the suffix is never adopted as video.
+      final located = await locateStoredMedia(
+        saved,
+        iosDocuments: iosDocuments,
+        containerPrefix: 'downloads/anime',
+      );
+      if (located.state == StoredMediaState.readable) return located.path;
     }
     return null;
   }

@@ -1043,7 +1043,7 @@ void main() {
       await tapText(TourHttpClient.metadataTitle);
       await until(
         () =>
-            find.text('尚未选择播放来源').evaluate().isNotEmpty &&
+            find.text('开始观看').hitTestable().evaluate().isNotEmpty &&
             fixtures.http.metadataRequests.length == 2,
         'subject detail must load metadata separately from playback sources',
       );
@@ -1052,7 +1052,7 @@ void main() {
         '/anime/detail?source=bangumi-anime&id=${TourHttpClient.metadataSubjectId}',
         '生产资料详情保持公开资料身份，尚未选择播放站与剧集',
       );
-      await tapText('开始 / 继续观看');
+      await tapText('开始观看');
       // Keep the first item untouched for the later native player/danmaku tour.
       final playbackItem = fixtures.items[MediaType.anime]![1];
       await until(
@@ -1075,18 +1075,15 @@ void main() {
       expect(playbackItem.sourceId, isNot(subject?.sourceId));
       await screenshot(
         '03_anime_playback_selection.png',
-        '/anime/detail?source=bangumi-anime&id=${TourHttpClient.metadataSubjectId}',
-        '资料详情选择独立播放站后显示生产选集面板，未消费播放地址',
+        AppRoutes.player,
+        '资料详情选站后直接进入播放器，选集显示在播放器内',
       );
-      final episodeSheet = find.descendant(
-        of: find.byType(BottomSheet),
-        matching: find.byType(EpisodeSelector),
-      );
-      expect(episodeSheet, findsOneWidget);
-      Navigator.of(tester.element(episodeSheet), rootNavigator: true).pop();
+      expect(find.byType(PlayerPage), findsOneWidget);
+      expect(find.byType(EpisodeSelector), findsOneWidget);
+      router.pop();
       await until(
-        () => episodeSheet.evaluate().isEmpty,
-        'episode sheet must close before the next production route',
+        () => find.byType(PlayerPage).evaluate().isEmpty,
+        'player must close before the next production route',
       );
       expect(await identity.subjectFor(fixtures.item(MediaType.anime)), isNull);
 
@@ -1140,18 +1137,15 @@ void main() {
       expect(find.byTooltip('阅读菜单').hitTestable(), findsOneWidget);
       await tester.tap(find.byTooltip('阅读菜单'));
       await pumpFor();
-      expect(find.text('打开章节目录'), findsOneWidget);
+      expect(find.text('阅读设置'), findsOneWidget);
       await screenshot(
         '04_novel_reader_menu.png',
         AppRoutes.novelReader,
         '小说阅读菜单真实可见',
       );
-      final novelTextAction = find.descendant(
-        of: find.byType(Dialog),
-        matching: find.widgetWithText(ListTile, '文字样式'),
-      );
-      expect(novelTextAction, findsOneWidget);
-      await tester.tap(novelTextAction);
+      await tester.tapAt(const Offset(8, 8));
+      await pumpFor();
+      await tester.tap(find.byTooltip('文字样式'));
       await pumpFor();
       await until(
         () => find.textContaining('字号').evaluate().isNotEmpty,
@@ -1174,9 +1168,8 @@ void main() {
         fixtures.preferences.get<double>('novelReader.fontSize'),
         isNot(18.0),
       );
-      await tester.tap(find.byTooltip('阅读菜单'));
+      await tester.tap(find.byTooltip('章节目录'));
       await pumpFor();
-      await tapText('打开章节目录');
       expect(find.text('章节目录'), findsOneWidget);
       await screenshot(
         '04_novel_catalog.png',
@@ -1201,12 +1194,7 @@ void main() {
       );
       await tester.tap(find.byTooltip('阅读菜单'));
       await pumpFor();
-      final novelSettingsAction = find.descendant(
-        of: find.byType(Dialog),
-        matching: find.widgetWithText(ListTile, '阅读设置'),
-      );
-      expect(novelSettingsAction, findsOneWidget);
-      await tester.tap(novelSettingsAction);
+      await tapText('阅读设置');
       await pumpFor();
       for (final label in ['上下滚动', '夜间']) {
         final chip = find.widgetWithText(ChoiceChip, label);

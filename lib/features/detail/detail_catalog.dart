@@ -405,12 +405,14 @@ class _ChapterCatalogState extends ConsumerState<_ChapterCatalog> {
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-                child: Material(
-                  borderRadius: BorderRadius.circular(10),
-                  color: theme.colorScheme.surfaceContainerHigh,
-                  clipBehavior: Clip.antiAlias,
+                child: AppCard(
+                  padding: EdgeInsets.zero,
                   child: ListTile(
                     key: ValueKey('detail-volume:${volume.key}'),
+                    tileColor: _volume == volume.key
+                        ? theme.colorScheme.surfaceContainerHighest
+                        : null,
+                    dense: true,
                     title: Text(volume.key.isEmpty ? '未分卷' : volume.key),
                     subtitle: Text('${volume.value.length} 章'),
                     trailing: Row(

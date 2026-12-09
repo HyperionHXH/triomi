@@ -877,6 +877,32 @@ class LibraryRepository {
     required List<Chapter> chapters,
   }) async {
     await _db.transaction(() async {
+      final owned = <String, Chapter>{};
+      for (final chapter in chapters) {
+        if (chapter.sourceId == itemSourceId && chapter.remoteId.trim().isNotEmpty) {
+          owned.putIfAbsent(chapter.remoteId, () => chapter);
+        }
+      }
+      if (chapters.isNotEmpty && owned.isEmpty) {
+        throw const FormatException('未找到有效的本来源章节，已保留原目录');
+      }
+      // SQLite currently keys chapters by source and chapter, not by work.
+      // Check before deleting or upserting any rows, including large catalogs.
+      final keys = owned.keys.toList(growable: false);
+      const batchSize = 500;
+      for (var start = 0; start < keys.length; start += batchSize) {
+        final end = (start + batchSize).clamp(0, keys.length);
+        final collision = await (_db.selectOnly(_db.chapters)
+              ..addColumns([_db.chapters.remoteId])
+              ..where(_db.chapters.sourceId.equals(itemSourceId) &
+                _db.chapters.remoteId.isIn(keys.sublist(start, end)) &
+                (_db.chapters.itemSourceId.equals(itemSourceId).not() |
+                 _db.chapters.itemRemoteId.equals(itemRemoteId).not()))
+              ..limit(1)).getSingleOrNull();
+        if (collision != null) {
+          throw const FormatException('来源为不同作品返回了相同的章节标识，已保留原目录');
+        }
+      }
       // 目录刷新**不能抹掉已下载的正文**：先把已有的 content_json 读出来，
       // 重建目录行时原样带回（下载过的章节断网仍要能读）。
       final existing =
@@ -897,7 +923,7 @@ class LibraryRepository {
       };
       final addedChapterCount = existing.isEmpty
           ? 0
-          : chapters
+          : owned.values
                 .where(
                   (chapter) => !existingChapterIds.contains(chapter.remoteId),
                 )
@@ -911,10 +937,10 @@ class LibraryRepository {
         );
       await deleteStatement.go();
 
-      for (final chapter in chapters) {
+      for (final chapter in owned.values) {
         await _db
             .into(_db.chapters)
-            .insertOnConflictUpdate(
+            .insert(
               ChaptersCompanion.insert(
                 sourceId: chapter.sourceId,
                 remoteId: chapter.remoteId,

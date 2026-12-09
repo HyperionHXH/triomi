@@ -162,6 +162,12 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
   SourceRequestCancellation? _warmup;
   final _pageBuffer = MangaPageBuffer();
   final _warmedContents = <String, (ContentProvider, ChapterContent)>{};
+  ChapterContent? _activeContent;
+
+  void _releaseActiveContent() {
+    if (_activeContent case final content?) MihonChapterContent.release(content);
+    _activeContent = null;
+  }
   Future<void>? _chapterCacheFuture;
   int? _transitionOrigin;
   bool _openingNextChapter = false;
@@ -300,6 +306,11 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
     _wheelInertiaTimer?.cancel();
     _windowFullscreen.dispose();
     _warmup?.cancel();
+    _releaseActiveContent();
+    for (final (_, content) in _warmedContents.values) {
+      MihonChapterContent.release(content);
+    }
+    _warmedContents.clear();
     _pageBuffer.retain({});
     _autoScrollTimer?.cancel();
     _menuTimer?.cancel();
@@ -341,6 +352,7 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
   Future<void> _load() async {
     final seq = ++_requestSeq;
     _warmup?.cancel();
+    _releaseActiveContent();
     _geometry.clear();
     _geometryRevision++;
     _geometryPending = false;
@@ -480,18 +492,26 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
       }
 
       final warmed = _warmedContents.remove(mangaChapterKey(chapter));
+      if (warmed != null && !identical(warmed.$1, provider)) {
+        MihonChapterContent.release(warmed.$2);
+      }
       final content = warmed != null && identical(warmed.$1, provider)
           ? warmed.$2
           : await _chapterContent(provider, chapter);
-      if (!mounted || seq != _requestSeq) return;
+      if (!mounted || seq != _requestSeq) {
+        MihonChapterContent.release(content);
+        return;
+      }
 
       if (content.images.isEmpty && content.commentMode == null) {
+        MihonChapterContent.release(content);
         setState(() {
           _loading = false;
           _error = _unsupportedMessage(content);
         });
         return;
       }
+      _activeContent = content;
 
       setState(() {
         _images = content.images;
@@ -777,7 +797,11 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
       upcoming.add(_chapters[index]);
     }
     final keep = {for (final chapter in upcoming) mangaChapterKey(chapter)};
-    _warmedContents.removeWhere((key, _) => !keep.contains(key));
+    _warmedContents.removeWhere((key, value) {
+      if (keep.contains(key)) return false;
+      MihonChapterContent.release(value.$2);
+      return true;
+    });
     _pageBuffer.retain({
       for (final url in _images) (_chapter.sourceId, url),
       for (final chapter in upcoming)
@@ -807,11 +831,20 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
           }
           final key = mangaChapterKey(chapter);
           final warmed = _warmedContents[key];
+          if (warmed != null && !identical(warmed.$1, source)) {
+            _warmedContents.remove(key);
+            MihonChapterContent.release(warmed.$2);
+          }
           final content = warmed != null && identical(warmed.$1, source)
               ? warmed.$2
               : await owner.run(() => _chapterContent(source, chapter));
-          if (!active()) return;
-          if (content.images.isEmpty) continue;
+          if (!active() || content.images.isEmpty) {
+            if (warmed == null || !identical(content, warmed.$2)) {
+              MihonChapterContent.release(content);
+            }
+            if (!active()) return;
+            continue;
+          }
           _warmedContents[key] = (source, content);
           final headers = content.imageHeaders;
           if (headers.isNotEmpty) {

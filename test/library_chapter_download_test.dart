@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:triomi/core/db/app_database.dart';
 import 'package:triomi/core/db/database_provider.dart';
 import 'package:triomi/core/models/chapter.dart';
 import 'package:triomi/core/models/media_item.dart';
@@ -67,7 +68,6 @@ void main() {
           title: '选择章节的漫画',
         );
         const chapters = [
-          Chapter(sourceId: 'foreign-source', remoteId: 'b', title: '其他来源同号话'),
           Chapter(sourceId: 'comic-source', remoteId: 'a', title: '第一话'),
           Chapter(sourceId: 'comic-source', remoteId: 'b', title: '第二话'),
           Chapter(
@@ -83,6 +83,19 @@ void main() {
           itemRemoteId: item.remoteId,
           chapters: chapters,
         );
+        // Preserve the legacy mixed catalog scenario without asking the
+        // current catalog writer to create invalid chapter ownership.
+        await db
+            .into(db.chapters)
+            .insert(
+              ChaptersCompanion.insert(
+                sourceId: 'foreign-source',
+                remoteId: 'b',
+                itemSourceId: item.sourceId,
+                itemRemoteId: item.remoteId,
+                title: '其他来源同号话',
+              ),
+            );
         const restrictedBook = MediaItem(
           sourceId: 'comic-source',
           remoteId: 'restricted-book',
@@ -178,7 +191,7 @@ void main() {
               item.remoteId,
             )).map((c) => (c.sourceId, c.remoteId)).toSet(),
             {
-              ('foreign-source', 'b'),
+              if (scenario.cancel || scenario.removed) ('foreign-source', 'b'),
               ('comic-source', 'a'),
               ('comic-source', 'b'),
               ('comic-source', 'locked'),

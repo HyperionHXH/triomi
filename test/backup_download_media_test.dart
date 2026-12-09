@@ -375,7 +375,7 @@ void main() {
       downloadFiles: DownloadBackupFiles(Directory('${docs.path}/target-hls')),
     );
     await importer.importFromFile(backup.path);
-    final restored = await DownloadRepository(target).localVideoPath('s', 'c');
+    final restored = await DownloadRepository(target).localVideoPath('s', 'b', 'c');
     expect(await File(restored!).readAsString(), await playlist.readAsString());
     expect(await File('${File(restored).parent.path}/part.ts').readAsBytes(), [
       1,

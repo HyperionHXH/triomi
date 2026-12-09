@@ -21,6 +21,7 @@ import 'package:triomi/features/player/data/danmaku_overlay.dart';
 import 'package:triomi/features/player/data/danmaku_settings.dart';
 import 'package:triomi/features/player/data/hybrid_danmaku_models.dart';
 
+import 'fixtures/backup_bytes.dart';
 import 'fixtures/fake_http_client.dart';
 import 'fixtures/fake_preferences.dart';
 import 'fixtures/test_database.dart';
@@ -272,7 +273,7 @@ void main() {
         http: http,
         coverStore: CoverStore(Directory('${coverDir.path}/source')),
       );
-      final exported = await service.exportToBytes();
+      final exported = await service.exportFixtureBytes();
 
       final archive = ZipDecoder().decodeBytes(exported.bytes);
       final names = archive.files.map((file) => file.name).toList();

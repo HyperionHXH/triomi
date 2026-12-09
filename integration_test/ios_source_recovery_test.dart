@@ -21,6 +21,7 @@ import 'package:triomi/core/storage/preferences.dart';
 import 'package:triomi/features/profile/backup_restore_dialog.dart';
 import 'package:triomi/features/sources/sources_page.dart';
 
+import '../test/fixtures/backup_bytes.dart';
 import '../test/fixtures/fake_http_client.dart';
 import '../test/fixtures/fake_preferences.dart';
 import 'fixtures/ios_test_binding.dart';
@@ -129,7 +130,7 @@ void main() {
             preferences: memoryPreferences(),
             http: http,
           );
-          final slim = await exporter.exportToBytes(includeCovers: false);
+          final slim = await exporter.exportFixtureBytes(includeCovers: false);
           expect(
             BackupService.validatedPayload(slim.bytes)['sourceRuleDefinitions'],
             isNull,

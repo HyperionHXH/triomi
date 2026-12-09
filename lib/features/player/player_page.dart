@@ -30,6 +30,7 @@ import '../../core/storage/preferences.dart';
 import '../../core/storage/storage_paths.dart';
 import '../detail/anime_source_sheet.dart';
 import '../detail/chapter_download_picker.dart';
+import '../diagnostics/failure_diagnostic.dart';
 import '../downloads/data/download_providers.dart';
 import '../library/data/anime_identity_repository.dart';
 import '../library/data/library_providers.dart';
@@ -157,6 +158,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   VideoResolveCancellation? _desktopResolve;
   bool _loading = true;
   String? _error;
+  FailureDiagnostic? _errorDiagnostic;
   bool _sourceUnavailable = false;
   late PlayerArgs _args = widget.args;
   late SourceEntry? _catalogSource = _args.catalogSource;
@@ -495,6 +497,37 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     if (_isIOS) _updateSystemMedia();
   }
 
+  String _diagnosticSourceName() {
+    final catalogName = _catalogSource?.descriptor.name;
+    if (catalogName != null && catalogName.trim().isNotEmpty) {
+      return catalogName;
+    }
+    try {
+      final entry = ref
+          .read(sourcesProvider)
+          .asData
+          ?.value
+          .entries
+          .where((e) => e.descriptor.id == _item.sourceId)
+          .firstOrNull;
+      if (entry != null) return entry.descriptor.name;
+    } catch (_) {}
+    try {
+      final label = ref.read(librarySourceLabelsProvider)[_item.sourceId];
+      if (label != null && label.trim().isNotEmpty) {
+        return label.split(' · ').first;
+      }
+    } catch (_) {}
+    return 'unknown';
+  }
+
+  Future<void> _copyErrorDiagnostic() async {
+    final diagnostic = _errorDiagnostic;
+    if (diagnostic == null) return;
+    await Clipboard.setData(ClipboardData(text: diagnostic.format()));
+    if (mounted) _toast('已复制诊断信息');
+  }
+
   void _onNativeVideoError(String message) {
     if (!mounted) return;
     _prepareTimer?.cancel();
@@ -502,6 +535,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     setState(() {
       _loading = false;
       _error = SourceException.sanitizeMessage(message);
+      _errorDiagnostic = FailureDiagnostic.fromPlaybackMessage(
+        sourceName: _diagnosticSourceName(),
+        message: message,
+        sourceUnavailable: _sourceUnavailable,
+      );
     });
     _updateSystemMedia();
   }
@@ -515,6 +553,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     setState(() {
       _loading = true;
       _error = null;
+      _errorDiagnostic = null;
     });
     try {
       final args = await loadAnimePlayback(
@@ -539,6 +578,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
               ? error.userMessage
               : SourceException.sanitizeMessage('$error')
                     .replaceFirst('Bad state: ', '');
+          _errorDiagnostic = FailureDiagnostic.fromError(
+            phase: DiagnosticPhase.playerCatalog,
+            sourceName: _diagnosticSourceName(),
+            error: error,
+            sourceUnavailable: _sourceUnavailable,
+          );
         });
       }
       return;
@@ -557,6 +602,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       setState(() {
         _loading = false;
         _error = '尚未选择有效的本站剧集，请返回选择播放来源和剧集';
+        _errorDiagnostic = FailureDiagnostic(
+          phase: DiagnosticPhase.playerPlayback,
+          sourceName: _diagnosticSourceName(),
+          category: FailureDiagnosticCategory.notFound,
+          retryability: DiagnosticRetryability.nonRetryable,
+        );
       });
       _updateSystemMedia();
       return;
@@ -591,6 +642,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     setState(() {
       _loading = true;
       _error = null;
+      _errorDiagnostic = null;
       _sourceUnavailable = false;
       _lines = const <PlaySource>[];
       _lineIndex = 0;
@@ -619,8 +671,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       final localPath = await ref
           .read(downloadRepositoryProvider)
           .localVideoPath(
-            _item.sourceId, chapter.remoteId,
-            workId: _item.remoteId, chapterSourceId: chapter.sourceId,
+            _item.sourceId,
+            _item.remoteId,
+            chapter.remoteId,
+            chapterSourceId: chapter.sourceId,
           );
       if (!mounted || seq != _loadSeq) return;
       if (localPath != null) {
@@ -726,6 +780,14 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         setState(() {
           _loading = false;
           _error = SourceRegistry.describeError(error, _item.sourceId);
+          _errorDiagnostic = FailureDiagnostic.fromError(
+            phase: _lines.isEmpty
+                ? DiagnosticPhase.playerResolve
+                : DiagnosticPhase.playerPlayback,
+            sourceName: _diagnosticSourceName(),
+            error: error,
+            sourceUnavailable: _sourceUnavailable,
+          );
         });
       }
     } catch (error) {
@@ -736,6 +798,14 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             error is PlatformException
                 ? (error.message ?? '播放暂不可用，请重试或更换播放来源')
                 : '$error'.replaceFirst('Bad state: ', ''),
+          );
+          _errorDiagnostic = FailureDiagnostic.fromError(
+            phase: _lines.isEmpty
+                ? DiagnosticPhase.playerResolve
+                : DiagnosticPhase.playerPlayback,
+            sourceName: _diagnosticSourceName(),
+            error: error,
+            sourceUnavailable: _sourceUnavailable,
           );
         });
       }
@@ -1399,13 +1469,14 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           !_menuOpen,
       session: _loadSeq,
       position: _position,
-      duration: Duration(milliseconds: _sliderMax.toInt()),
+      duration: _effectiveDuration,
       volume: _displaySettings.volume,
       volumeEnabled: !_useNativeVideo || _mediaVolume.canSet,
       volumeFollowsDevice: _useNativeVideo,
       brightness: _brightness,
       brightnessEnabled: _useNativeVideo && _brightnessReady,
       holdSpeed: _settings.holdSpeed,
+      doubleTapSeek: _settings.doubleTapSeek,
       onTap: _toggleChrome,
       onTogglePlay: () => unawaited(_togglePlay()),
       onPlay: () => unawaited(_setPlayback(true)),
@@ -1449,6 +1520,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             onChangeSource: _sourceUnavailable || _args._needsCatalog
                 ? _changeSource
                 : null,
+            onCopyDiagnostic: _errorDiagnostic == null
+                ? null
+                : () => unawaited(_copyErrorDiagnostic()),
             errorTitle: _args._needsCatalog ? '暂时无法获取剧集' : '这一集暂时无法播放',
           ),
           if (danmakuFeatureEnabled &&
@@ -2061,6 +2135,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                     ),
                   ),
                   const Spacer(),
+                  if (_error == null)
                   Listener(
                     behavior: HitTestBehavior.opaque,
                     onPointerDown: (_) => _revealChrome(),
@@ -2372,6 +2447,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       _lineIndex = selected;
       _loading = true;
       _error = null;
+      _errorDiagnostic = null;
     });
     try {
       await _openLine(
@@ -2388,6 +2464,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         setState(() {
           _loading = false;
           _error = SourceException.sanitizeMessage('$error');
+          _errorDiagnostic = FailureDiagnostic.fromError(
+            phase: DiagnosticPhase.playerPlayback,
+            sourceName: _diagnosticSourceName(),
+            error: error,
+          );
         });
       }
     } finally {
@@ -2438,7 +2519,14 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       );
     } catch (error) {
       if (mounted && seq == _loadSeq) {
-        setState(() => _error = SourceException.sanitizeMessage('$error'));
+        setState(() {
+          _error = SourceException.sanitizeMessage('$error');
+          _errorDiagnostic = FailureDiagnostic.fromError(
+            phase: DiagnosticPhase.playerPlayback,
+            sourceName: _diagnosticSourceName(),
+            error: error,
+          );
+        });
       }
     } finally {
       if (mounted && seq == _loadSeq) {
@@ -2828,6 +2916,7 @@ class _VideoArea extends StatelessWidget {
     required this.onRetry,
     required this.onEpisodes,
     required this.onChangeSource,
+    this.onCopyDiagnostic,
   });
 
   final VideoController? controller;
@@ -2841,6 +2930,7 @@ class _VideoArea extends StatelessWidget {
   final VoidCallback onRetry;
   final VoidCallback onEpisodes;
   final VoidCallback? onChangeSource;
+  final VoidCallback? onCopyDiagnostic;
 
   @override
   Widget build(BuildContext context) => Stack(
@@ -2876,16 +2966,17 @@ class _VideoArea extends StatelessWidget {
       ),
       if (error != null)
         Positioned.fill(
+          top: 48,
           child: ColoredBox(
             color: Colors.black.withValues(alpha: 0.78),
             child: SafeArea(
               child: Center(
                 child: Padding(
-                  padding: const EdgeInsets.all(20),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 460),
                     child: Container(
-                      padding: const EdgeInsets.all(24),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                       decoration: BoxDecoration(
                         color: const Color(0xF21B1D22),
                         borderRadius: BorderRadius.circular(24),
@@ -2905,21 +2996,6 @@ class _VideoArea extends StatelessWidget {
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.center,
                           children: [
-                            Container(
-                              width: 56,
-                              height: 56,
-                              decoration: BoxDecoration(
-                                color: Theme.of(context).colorScheme.error
-                                    .withValues(alpha: 0.16),
-                                shape: BoxShape.circle,
-                              ),
-                              child: Icon(
-                                Icons.play_disabled_rounded,
-                                color: Theme.of(context).colorScheme.error,
-                                size: 28,
-                              ),
-                            ),
-                            const SizedBox(height: 18),
                             Text(
                               errorTitle,
                               textAlign: TextAlign.center,
@@ -2929,31 +3005,15 @@ class _VideoArea extends StatelessWidget {
                                     fontWeight: FontWeight.w700,
                                   ),
                             ),
-                            const SizedBox(height: 8),
+                            const SizedBox(height: 4),
                             Text(
-                              onChangeSource == null
-                                  ? '请查看下方具体原因，重试或切换其他线路与剧集。'
-                                  : '请选择仍可用的播放来源。',
+                              error!,
                               textAlign: TextAlign.center,
-                              style: Theme.of(context).textTheme.bodyMedium
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall
                                   ?.copyWith(color: Colors.white70),
                             ),
-                            const SizedBox(height: 16),
-                            Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.06),
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Text(
-                                error!,
-                                textAlign: TextAlign.center,
-                                style: Theme.of(context).textTheme.bodySmall
-                                    ?.copyWith(color: Colors.white70),
-                              ),
-                            ),
-                            const SizedBox(height: 20),
                             Wrap(
                               alignment: WrapAlignment.center,
                               spacing: 10,
@@ -2964,25 +3024,24 @@ class _VideoArea extends StatelessWidget {
                                   icon: const Icon(Icons.refresh_rounded),
                                   label: const Text('重新加载'),
                                 ),
-                                OutlinedButton.icon(
+                                IconButton(
                                   onPressed: onChangeSource ?? onEpisodes,
-                                  style: OutlinedButton.styleFrom(
-                                    foregroundColor: Colors.white,
-                                    side: BorderSide(
-                                      color: Colors.white.withValues(
-                                        alpha: 0.32,
-                                      ),
-                                    ),
-                                  ),
-                                  icon: const Icon(
-                                    Icons.video_library_outlined,
-                                  ),
-                                  label: Text(
-                                    onChangeSource == null
-                                        ? '选择其他集数 / 线路'
-                                        : '更换来源',
-                                  ),
+                                  color: Colors.white,
+                                  icon: const Icon(Icons.video_library_outlined),
+                                  tooltip: onChangeSource == null ? '选集 / 线路' : '更换来源',
                                 ),
+                                if (onCopyDiagnostic != null)
+                                  TextButton.icon(
+                                    onPressed: onCopyDiagnostic,
+                                    style: TextButton.styleFrom(
+                                      foregroundColor: Colors.white70,
+                                    ),
+                                    icon: const Icon(
+                                      Icons.copy_outlined,
+                                      size: 18,
+                                    ),
+                                    label: const Text('复制诊断'),
+                                  ),
                               ],
                             ),
                           ],

@@ -10,12 +10,14 @@ import '../../../core/models/chapter.dart';
 import '../../../core/models/media_item.dart';
 import '../../../core/models/media_type.dart';
 import '../../../core/models/source_exception.dart';
+import '../../../core/source/js/js_source.dart';
 import '../../../core/source/source_api.dart';
 import '../../../core/source/source_providers.dart';
 import '../../../core/source/source_registry.dart';
 import '../../../core/storage/preferences.dart';
 import '../../downloads/data/download_providers.dart';
 import 'library_repository.dart';
+import 'manga_smart_update_policy.dart';
 
 typedef MangaUpdateChapter = ({
   MangaUpdateChapterRow update,
@@ -78,28 +80,27 @@ class MangaUpdateOptions {
     this.batteryNotLow = true,
     this.skipCompleted = true,
     this.autoDownload = false,
+    this.smartUpdate = false,
   });
   final Set<int> categories;
   final Set<String> sources;
   final int perSource;
-  final bool wifiOnly, batteryNotLow, skipCompleted, autoDownload;
+  final bool wifiOnly, batteryNotLow, skipCompleted, autoDownload, smartUpdate;
   factory MangaUpdateOptions.load(Preferences prefs) {
     final raw = prefs.get<Object?>('manga.updates.options');
     final row = raw is Map ? raw : const <String, Object?>{};
+    final categories = row['categories'];
+    final sources = row['sources'];
+    final lanes = row['perSource'];
     return MangaUpdateOptions(
-      categories: {
-        for (final v in row['categories'] as List? ?? [])
-          if (v is int) v,
-      },
-      sources: {
-        for (final v in row['sources'] as List? ?? [])
-          if (v is String) v,
-      },
-      perSource: ((row['perSource'] as num?)?.toInt() ?? 1).clamp(1, 3),
+      categories: categories is List ? categories.whereType<int>().toSet() : const {},
+      sources: sources is List ? sources.whereType<String>().toSet() : const {},
+      perSource: lanes is num && lanes.isFinite ? lanes.toInt().clamp(1, 3) : 1,
       wifiOnly: row['wifiOnly'] != false,
       batteryNotLow: row['batteryNotLow'] != false,
       skipCompleted: row['skipCompleted'] != false,
       autoDownload: row['autoDownload'] == true,
+      smartUpdate: row['smartUpdate'] == true,
     );
   }
   Map<String, Object?> toJson() => {
@@ -110,6 +111,7 @@ class MangaUpdateOptions {
     'batteryNotLow': batteryNotLow,
     'skipCompleted': skipCompleted,
     'autoDownload': autoDownload,
+    'smartUpdate': smartUpdate,
   };
 }
 
@@ -156,11 +158,30 @@ class MangaUpdateService {
     Set<String>? itemKeys,
     bool onlyFailed = false,
     bool preservePending = false,
+    bool? applySmartPolicy,
+    DateTime? now,
   }) async {
     final library = await LibraryRepository(db)
         .listLibrary(type: MediaType.manga, revealHidden: true);
     final snapshot = await LibraryRepository(db)
         .categorySnapshot(type: MediaType.manga);
+    final useSmartPolicy =
+        options.smartUpdate &&
+        (applySmartPolicy ?? preservePending) &&
+        itemKeys == null &&
+        !onlyFailed;
+    final latestDiscovered = <(String, String), DateTime>{};
+    if (useSmartPolicy) {
+      final table = db.mangaUpdateChapters;
+      final latest = table.discoveredAt.max();
+      final query = db.selectOnly(table)
+        ..addColumns([table.sourceId, table.remoteId, latest])
+        ..groupBy([table.sourceId, table.remoteId]);
+      for (final row in await query.get()) {
+        latestDiscovered[(row.read(table.sourceId)!, row.read(table.remoteId)!)] =
+            row.read(latest)!;
+      }
+    }
     final eligible = {
       for (final item in library)
         if (snapshot.categories.any(
@@ -178,8 +199,7 @@ class MangaUpdateService {
         continue;
       }
       if (options.categories.isNotEmpty && !eligible.contains(key)) continue;
-      if (options.skipCompleted &&
-          ['completed', '2', '已完结'].contains(item.item.status)) {
+      if (options.skipCompleted && item.item.statusLabel == '已完结') {
         continue;
       }
       final old =
@@ -198,6 +218,18 @@ class MangaUpdateService {
               old.status == 'running' ||
               old.status == 'deferred')) {
         continue;
+      }
+      if (useSmartPolicy) {
+        final decision = MangaSmartUpdatePolicy.evaluate(
+          unreadCount: item.entry.unreadCount,
+          checkedAt: old?.checkedAt,
+          lastNewChapterAt:
+              latestDiscovered[(item.item.sourceId, item.item.remoteId)],
+          lastAdded: old?.added ?? 0,
+          lastStatus: old?.status,
+          now: now,
+        );
+        if (!decision.shouldCheck) continue;
       }
       await db
           .into(db.mangaUpdates)
@@ -219,6 +251,7 @@ class MangaUpdateService {
     completed = 0;
     _done = Completer<void>();
     try {
+      await _drainAutoDownloads(itemKeys: itemKeys);
       final queued =
           await (db.select(db.mangaUpdates)..where(
                 (t) =>
@@ -231,8 +264,7 @@ class MangaUpdateService {
           .listLibrary(type: MediaType.manga, revealHidden: true);
       final eligible = {
         for (final entry in entries)
-          if (!options.skipCompleted ||
-              !['completed', '2', '已完结'].contains(entry.item.status))
+          if (!options.skipCompleted || entry.item.statusLabel != '已完结')
             '${entry.item.sourceId}\u0000${entry.item.remoteId}',
       };
       final snapshot = await LibraryRepository(db)
@@ -335,15 +367,19 @@ class MangaUpdateService {
     await _state(row, 'running', null);
     try {
       final registry = await snapshot();
-      final source = registry.enabledEntries
+      final entry = registry.enabledEntries
           .where((e) => e.descriptor.id == row.sourceId)
-          .firstOrNull
-          ?.source;
-      if (source is! DetailProvider) throw StateError('来源已停用、移除或无目录能力');
+          .firstOrNull;
+      final source = entry?.source;
+      if (entry == null || source is! DetailProvider) {
+        throw StateError('来源已停用、移除或无目录能力');
+      }
       final library = LibraryRepository(db);
       final item = await library.itemByKey(row.sourceId, row.remoteId);
       if (item == null) throw StateError('作品缓存已移除');
-      final chapters = await source.chapters(item.sourceSnapshot);
+      final chapters = await (source is JsSource
+          ? source.chapters(item.sourceSnapshot, refresh: true)
+          : source.chapters(item.sourceSnapshot));
       if (_cancelled) {
         await _state(row, 'queued', null);
         return;
@@ -358,8 +394,8 @@ class MangaUpdateService {
         await _state(row, 'deferred', '网络/电量条件已变化，未提交更新');
         return;
       }
-      if (!latest.enabledEntries.any((e) => e.descriptor.id == row.sourceId)) {
-        throw StateError('来源已停用，未提交更新');
+      if (!latest.enabledEntries.any((e) => e.sameRevisionAs(entry))) {
+        throw StateError('来源已变更，未提交更新');
       }
       if (chapters.isEmpty) throw StateError('目录为空，保留已有目录和未读数');
       if (chapters.any(
@@ -368,17 +404,17 @@ class MangaUpdateService {
           chapters.map((c) => c.remoteId).toSet().length != chapters.length) {
         throw StateError('目录身份或章节键冲突');
       }
-      final current = await library.loadChapters(row.sourceId, row.remoteId);
-      final ids = current.map((c) => c.remoteId).toSet();
-      final added = current.isEmpty
-          ? <Chapter>[]
-          : chapters.where((c) => !ids.contains(c.remoteId)).toList();
       await db.transaction(() async {
         if (_cancelled || shouldContinue?.call() == false) {
           _cancelled = true;
           await _state(row, 'queued', null);
           return;
         }
+        final current = await library.loadChapters(row.sourceId, row.remoteId);
+        final ids = {for (final chapter in current) chapter.remoteId};
+        final added = current.isEmpty
+            ? const <Chapter>[]
+            : chapters.where((chapter) => !ids.contains(chapter.remoteId)).toList();
         await library.saveChapters(
           itemSourceId: row.sourceId,
           itemRemoteId: row.remoteId,
@@ -401,6 +437,16 @@ class MangaUpdateService {
                   discoveredAt: now,
                 ),
             ], mode: InsertMode.insertOrIgnore);
+            if (options.autoDownload && downloadNew != null) {
+              batch.insertAll(db.mangaAutoDownloadIntents, [
+                for (final chapter in added)
+                  if (!chapter.locked) MangaAutoDownloadIntentsCompanion.insert(
+                    sourceId: row.sourceId,
+                    remoteId: row.remoteId,
+                    chapterId: chapter.remoteId,
+                  ),
+              ], mode: InsertMode.insertOrIgnore);
+            }
             batch.deleteWhere(
               db.mangaUpdateChapters,
               (entry) => entry.discoveredAt.isSmallerThanValue(
@@ -414,26 +460,59 @@ class MangaUpdateService {
           throw const _MangaUpdateCancelled();
         }
       });
-      if (_cancelled) return;
-      final readable = {
-        for (final chapter in added)
-          if (!chapter.locked) chapter.remoteId,
-      };
-      if (options.autoDownload &&
-          readable.isNotEmpty &&
-          downloadNew != null &&
-          !_cancelled) {
-        try {
-          await downloadNew!(item, chapters, readable);
-        } catch (_) {
-          await _state(row, 'success', '目录更新成功；自动下载入队失败，可在下载页重试');
-        }
-      }
+      await _drainAutoDownloads(itemKeys: {'${row.sourceId}\u0000${row.remoteId}'});
     } on _MangaUpdateCancelled {
       // saveChapters and unread/generation changes were rolled back together.
       await _state(row, 'queued', null);
     } catch (error) {
       await _state(row, 'failed', SourceException.sanitizeMessage('$error'));
+    }
+  }
+
+  Future<void> _drainAutoDownloads({Set<String>? itemKeys}) async {
+    final enqueue = downloadNew;
+    if (!options.autoDownload || enqueue == null || _cancelled) return;
+    final pending = await db.select(db.mangaAutoDownloadIntents).get();
+    final groups = <(String, String), Set<String>>{};
+    for (final row in pending) {
+      if (itemKeys == null || itemKeys.contains('${row.sourceId}\u0000${row.remoteId}')) {
+        groups.putIfAbsent((row.sourceId, row.remoteId), () => {}).add(row.chapterId);
+      }
+    }
+    final library = LibraryRepository(db);
+    for (final entry in groups.entries) {
+      if (_cancelled || shouldContinue?.call() == false) return;
+      if (!await constraintsAllow()) {
+        _constraintsInterrupted = true;
+        return;
+      }
+      final (sourceId, remoteId) = entry.key;
+      final item = await library.itemByKey(sourceId, remoteId);
+      if (item == null || !await library.isInLibrary(sourceId, remoteId)) {
+        await (db.delete(db.mangaAutoDownloadIntents)..where((t) =>
+          t.sourceId.equals(sourceId) & t.remoteId.equals(remoteId))).go();
+        continue;
+      }
+      final chapters = await library.loadChapters(sourceId, remoteId);
+      final available = {for (final chapter in chapters) if (!chapter.locked) chapter.remoteId};
+      final requested = entry.value.intersection(available);
+      try {
+        if (requested.isNotEmpty) await enqueue(item, chapters, requested);
+        if (_cancelled || shouldContinue?.call() == false) return;
+        for (final chapterId in entry.value) {
+          await (db.delete(db.mangaAutoDownloadIntents)..where((t) =>
+            t.sourceId.equals(sourceId) & t.remoteId.equals(remoteId) & t.chapterId.equals(chapterId))).go();
+        }
+        await (db.update(db.mangaUpdates)..where((t) => t.sourceId.equals(sourceId) &
+          t.remoteId.equals(remoteId) & t.status.equals('success'))).write(
+          const MangaUpdatesCompanion(error: Value(null)),
+        );
+      } catch (_) {
+        await (db.update(db.mangaUpdates)..where((t) => t.sourceId.equals(sourceId) &
+          t.remoteId.equals(remoteId) & t.status.equals('success'))).write(
+          const MangaUpdatesCompanion(error: Value('自动下载待入队，可在更新页重试')),
+        );
+      }
     }
   }
 }
@@ -464,7 +543,7 @@ final mangaUpdateServiceProvider = Provider((ref) {
     downloadNew: (item, chapters, ids) async {
       await ref
           .read(downloadsProvider.notifier)
-          .enqueue(item: item, chapters: chapters, selectedChapterIds: ids);
+          .enqueueCachedChapters(item, chapters, ids);
     },
   );
   ref.onDispose(service.dispose);

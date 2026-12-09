@@ -16,6 +16,7 @@ import '../../core/widgets/page_scaffold.dart';
 import '../library/data/library_providers.dart';
 import '../sources/source_account_entries.dart';
 import 'novel_book_card.dart';
+import 'novel_book_list.dart';
 
 /// 远端书架：聚合各来源站点收藏的入口。
 ///
@@ -267,9 +268,10 @@ class _RemoteShelfPageState extends ConsumerState<RemoteShelfPage> {
                   Expanded(
                     child: RefreshIndicator(
                       onRefresh: _reloadCurrent,
-                      child: ListView.builder(
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        padding: const EdgeInsets.all(AppSpacing.md),
+                      child: NovelBookList(
+                        storageKey: PageStorageKey(
+                          'remote-novel-shelf-${entry.descriptor.id}',
+                        ),
                         itemCount: result.books.length,
                         itemBuilder: (context, index) {
                           final book = result.books[index];

@@ -35,8 +35,8 @@ class _HistoryDownloads extends DownloadRepository {
   @override
   Future<String?> localVideoPath(
     String sourceId,
+    String remoteId,
     String chapterRemoteId, {
-    String? workId,
     String? chapterSourceId,
   }) async =>
       sourceId == 'test-source' &&

@@ -27,6 +27,7 @@ import 'package:triomi/features/discover/widgets/media_item_card.dart';
 import 'package:triomi/features/library/data/library_repository.dart';
 import 'package:triomi/features/search/search_page.dart';
 
+import 'fixtures/backup_bytes.dart';
 import 'fixtures/fake_http_client.dart';
 import 'fixtures/fake_preferences.dart';
 import 'fixtures/test_database.dart';
@@ -294,9 +295,7 @@ void main() {
         }),
       ),
     );
-    final enriched = await page.canonical!.timeout(
-      const Duration(seconds: 1),
-    );
+    final enriched = await page.canonical!.timeout(const Duration(seconds: 1));
     expect(enriched, isNotNull);
     final row = enriched!.rows.single;
     expect(row['name_cn'], '完整中文名');
@@ -312,84 +311,84 @@ void main() {
     expect(payload['info'], 'Next 资料');
   });
 
-  test('v0 failure keeps Next overview and cached fields without erasing them', () async {
-    final db = openTestDatabase();
-    addTearDown(db.close);
-    await LibraryRepository(db).cacheItem(
-      const MediaItem(
-        sourceId: 'bangumi-anime',
-        remoteId: '400602',
-        type: MediaType.anime,
-        title: '旧缓存',
-      ),
-    );
-    final stale = {
-      'info:0': {
-        'format': 'bangumi-public-v1',
-        'updatedAt': DateTime.now()
-            .subtract(const Duration(minutes: 30))
-            .toUtc()
-            .toIso8601String(),
-        'canonical': true,
-        'payload': [
-          {
-            'id': 400602,
-            'type': 2,
-            'name_cn': '旧完整资料',
-            'eps': 28,
-            'info': '旧资料',
-            'infobox': [
-              {'key': '话数', 'value': '28'},
-            ],
-          },
-        ],
-      },
-    };
-    await (db.update(db.mediaItems)..where(
-          (t) =>
-              t.sourceId.equals('bangumi-anime') & t.remoteId.equals('400602'),
-        ))
-        .write(MediaItemsCompanion(detailJson: Value(jsonEncode(stale))));
-    final http = FakeHttpClient((request) async {
-      if (request.url.contains('/p1/subjects/400602')) {
-        return SourceResponse(
-          statusCode: 200,
-          body: jsonEncode({
-            'id': 400602,
-            'type': 2,
-            'name_cn': '新快速资料',
-            'summary': '新简介',
-          }),
-        );
-      }
-      if (request.url.contains('/v0/subjects/400602')) {
-        throw const SourceException(
+  test(
+    'v0 failure keeps Next overview and cached fields without erasing them',
+    () async {
+      final db = openTestDatabase();
+      addTearDown(db.close);
+      await LibraryRepository(db).cacheItem(
+        const MediaItem(
           sourceId: 'bangumi-anime',
-          type: SourceErrorType.network,
-          statusCode: 500,
-        );
-      }
-      return const SourceResponse(statusCode: 404, body: '未登记');
-    });
-    final repo = AnimeInfoRepository(BangumiPublicClient(http), db);
-    final page = await repo.section(
-      '400602',
-      'info',
-      fastOverview: true,
-    );
-    expect(page.rows.single['name_cn'], '新快速资料');
-    expect(page.rows.single['eps'], 28);
-    final canonical = await page.canonical!.timeout(
-      const Duration(seconds: 1),
-    );
-    expect(canonical, isNull);
-    final stored = (await db.select(db.mediaItems).getSingle()).detailJson!;
-    final cached = (jsonDecode(stored) as Map)['info:0'] as Map;
-    expect(cached['canonical'], isFalse);
-    final payload = (cached['payload'] as List).single as Map;
-    expect(payload['name_cn'], '新快速资料');
-    expect(payload['eps'], 28);
-  });
+          remoteId: '400602',
+          type: MediaType.anime,
+          title: '旧缓存',
+        ),
+      );
+      final stale = {
+        'info:0': {
+          'format': 'bangumi-public-v1',
+          'updatedAt': DateTime.now()
+              .subtract(const Duration(minutes: 30))
+              .toUtc()
+              .toIso8601String(),
+          'canonical': true,
+          'payload': [
+            {
+              'id': 400602,
+              'type': 2,
+              'name_cn': '旧完整资料',
+              'eps': 28,
+              'info': '旧资料',
+              'infobox': [
+                {'key': '话数', 'value': '28'},
+              ],
+            },
+          ],
+        },
+      };
+      await (db.update(db.mediaItems)..where(
+            (t) =>
+                t.sourceId.equals('bangumi-anime') &
+                t.remoteId.equals('400602'),
+          ))
+          .write(MediaItemsCompanion(detailJson: Value(jsonEncode(stale))));
+      final http = FakeHttpClient((request) async {
+        if (request.url.contains('/p1/subjects/400602')) {
+          return SourceResponse(
+            statusCode: 200,
+            body: jsonEncode({
+              'id': 400602,
+              'type': 2,
+              'name_cn': '新快速资料',
+              'summary': '新简介',
+            }),
+          );
+        }
+        if (request.url.contains('/v0/subjects/400602')) {
+          throw const SourceException(
+            sourceId: 'bangumi-anime',
+            type: SourceErrorType.network,
+            statusCode: 500,
+          );
+        }
+        return const SourceResponse(statusCode: 404, body: '未登记');
+      });
+      final repo = AnimeInfoRepository(BangumiPublicClient(http), db);
+      final page = await repo.section('400602', 'info', fastOverview: true);
+      expect(page.rows.single['name_cn'], '新快速资料');
+      expect(page.rows.single['eps'], 28);
+      final canonical = await page.canonical!.timeout(
+        const Duration(seconds: 1),
+      );
+      expect(canonical, isNull);
+      final stored = (await db.select(db.mediaItems).getSingle()).detailJson!;
+      final cached = (jsonDecode(stored) as Map)['info:0'] as Map;
+      expect(cached['canonical'], isFalse);
+      final payload = (cached['payload'] as List).single as Map;
+      expect(payload['name_cn'], '新快速资料');
+      expect(payload['eps'], 28);
+    },
+  );
 
   test('cancelled canonical does not replace persisted overview', () async {
     final db = openTestDatabase();
@@ -463,11 +462,7 @@ void main() {
       return const SourceResponse(statusCode: 404, body: '未登记');
     });
     final repo = AnimeInfoRepository(BangumiPublicClient(http), db);
-    final page = await repo.section(
-      '400602',
-      'info',
-      fastOverview: true,
-    );
+    final page = await repo.section('400602', 'info', fastOverview: true);
     expect(page.rows.single['name_cn'], '完整回退资料');
     expect(page.rows.single['eps'], 28);
     expect(page.canonical, isNull);
@@ -477,67 +472,58 @@ void main() {
     expect(cached['canonical'], isTrue);
   });
 
-  test('fast overview reuses a fresh canonical cache and refresh bypasses it', () async {
-    final db = openTestDatabase();
-    addTearDown(db.close);
-    var nextTitle = '快速一';
-    var canonicalTitle = '完整一';
-    final http = FakeHttpClient((request) async {
-      if (request.url.contains('/p1/subjects/400602')) {
-        return SourceResponse(
-          statusCode: 200,
-          body: jsonEncode({
-            'id': 400602,
-            'type': 2,
-            'name_cn': nextTitle,
-          }),
-        );
-      }
-      if (request.url.contains('/v0/subjects/400602')) {
-        return SourceResponse(
-          statusCode: 200,
-          body: jsonEncode({
-            'id': 400602,
-            'type': 2,
-            'name_cn': canonicalTitle,
-            'eps': 28,
-          }),
-        );
-      }
-      return const SourceResponse(statusCode: 404, body: '未登记');
-    });
-    final repo = AnimeInfoRepository(BangumiPublicClient(http), db);
-    final first = await repo.section(
-      '400602',
-      'info',
-      fastOverview: true,
-    );
-    expect(first.rows.single['name_cn'], '快速一');
-    final enriched = await first.canonical!;
-    expect(enriched!.rows.single['name_cn'], '完整一');
-    final requests = http.requests.length;
-    final cached = await repo.section(
-      '400602',
-      'info',
-      fastOverview: true,
-    );
-    expect(cached.cached, isTrue);
-    expect(cached.rows.single['name_cn'], '完整一');
-    expect(cached.canonical, isNull);
-    expect(http.requests, hasLength(requests));
-    nextTitle = '快速二';
-    canonicalTitle = '完整二';
-    final refreshed = await repo.section(
-      '400602',
-      'info',
-      fastOverview: true,
-      refresh: true,
-    );
-    expect(refreshed.rows.single['name_cn'], '快速二');
-    final refreshedCanonical = await refreshed.canonical!;
-    expect(refreshedCanonical!.rows.single['name_cn'], '完整二');
-    expect(http.requests.length, greaterThan(requests));
-  });
+  test(
+    'fast overview reuses a fresh canonical cache and refresh bypasses it',
+    () async {
+      final db = openTestDatabase();
+      addTearDown(db.close);
+      var nextTitle = '快速一';
+      var canonicalTitle = '完整一';
+      final http = FakeHttpClient((request) async {
+        if (request.url.contains('/p1/subjects/400602')) {
+          return SourceResponse(
+            statusCode: 200,
+            body: jsonEncode({'id': 400602, 'type': 2, 'name_cn': nextTitle}),
+          );
+        }
+        if (request.url.contains('/v0/subjects/400602')) {
+          return SourceResponse(
+            statusCode: 200,
+            body: jsonEncode({
+              'id': 400602,
+              'type': 2,
+              'name_cn': canonicalTitle,
+              'eps': 28,
+            }),
+          );
+        }
+        return const SourceResponse(statusCode: 404, body: '未登记');
+      });
+      final repo = AnimeInfoRepository(BangumiPublicClient(http), db);
+      final first = await repo.section('400602', 'info', fastOverview: true);
+      expect(first.rows.single['name_cn'], '快速一');
+      final enriched = await first.canonical!;
+      expect(enriched!.rows.single['name_cn'], '完整一');
+      final requests = http.requests.length;
+      final cached = await repo.section('400602', 'info', fastOverview: true);
+      expect(cached.cached, isTrue);
+      expect(cached.rows.single['name_cn'], '完整一');
+      expect(cached.canonical, isNull);
+      expect(http.requests, hasLength(requests));
+      nextTitle = '快速二';
+      canonicalTitle = '完整二';
+      final refreshed = await repo.section(
+        '400602',
+        'info',
+        fastOverview: true,
+        refresh: true,
+      );
+      expect(refreshed.rows.single['name_cn'], '快速二');
+      final refreshedCanonical = await refreshed.canonical!;
+      expect(refreshedCanonical!.rows.single['name_cn'], '完整二');
+      expect(http.requests.length, greaterThan(requests));
+    },
+  );
 
   testWidgets('详情先显示 Next 概览，v0 到达后替换为完整资料', (tester) async {
     final db = openTestDatabase();
@@ -716,7 +702,7 @@ void main() {
       preferences: memoryPreferences(),
       http: http,
     );
-    final bytes = (await backup.exportToBytes(includeCovers: false)).bytes;
+    final bytes = (await backup.exportFixtureBytes(includeCovers: false)).bytes;
     await BackupService(
       database: restored,
       preferences: memoryPreferences(),

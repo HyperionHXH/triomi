@@ -244,7 +244,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('暂时无法获取剧集'), findsOneWidget);
     expect(find.text('目录请求失败'), findsOneWidget);
-    expect(find.text('更换来源'), findsOneWidget);
+    final switchSource = find.byWidgetPredicate(
+      (widget) =>
+          widget is IconButton &&
+          widget.tooltip == '更换来源' &&
+          widget.onPressed != null,
+    );
+    expect(switchSource.hitTestable(), findsOneWidget);
 
     site.directoryGate = Completer<void>();
     await tester.tap(find.text('重新加载'));

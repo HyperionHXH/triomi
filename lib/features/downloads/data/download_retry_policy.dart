@@ -13,6 +13,14 @@ class DownloadRetryPolicy {
     Duration(seconds: 30),
   ];
 
+  static const novelSpacing = Duration(milliseconds: 700);
+  static const _rateLimitMinimum = Duration(seconds: 30);
+
+  static bool rateLimited(Object error) =>
+      error is SourceException &&
+      (error.statusCode == 429 || error.type == SourceErrorType.rateLimited) &&
+      transient(error);
+
   static bool transient(Object error) {
     if (error is SocketException || error is TimeoutException) return true;
     if (error is! SourceException) return false;
@@ -39,8 +47,11 @@ class DownloadRetryPolicy {
     DateTime? now,
   }) {
     final instant = now ?? DateTime.now();
+    final delay = delays[previousRetries.clamp(0, delays.length - 1)];
     final minimum = instant.add(
-      delays[previousRetries.clamp(0, delays.length - 1)],
+      rateLimited(error) && delay < _rateLimitMinimum
+          ? _rateLimitMinimum
+          : delay,
     );
     final server = error is SourceException ? error.retryAfter : null;
     return server != null && server.isAfter(minimum) ? server : minimum;

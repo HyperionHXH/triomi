@@ -22,6 +22,7 @@ import 'ios_source_recovery_test.dart' as source_recovery;
 import 'ios_storage_live_test.dart' as storage;
 import 'ios_update_live_test.dart' as update_native;
 import 'ios_video_live_test.dart' as video;
+import 'novel_layout_live_test.dart' as novel_layout;
 
 /// One simulator launch, all existing real-runtime scenarios. Keep individual
 /// entrypoints runnable for focused diagnosis without rebuilding three apps in CI.
@@ -36,6 +37,7 @@ void main() {
   reader_state.main();
   manga_zoom.main();
   manga_updates.main();
+  novel_layout.main();
   ios_plugins.main();
   profile_routes.main();
   history_resume.main();

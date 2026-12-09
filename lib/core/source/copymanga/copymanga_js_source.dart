@@ -268,8 +268,8 @@ class CopyMangaJsSource extends JsSource implements AccountProvider {
     ),
   );
   @override
-  Future<MediaItem> detail(MediaItem item) =>
-      _guard(() async => _convertItem(await super.detail(item)));
+  Future<MediaItem> detail(MediaItem item, {bool refresh = false}) =>
+      _guard(() async => _convertItem(await super.detail(item, refresh: refresh)));
   @override
   Future<List<SearchTag>> searchTags() => _guard(() async {
     final tags = await super.searchTags();
@@ -289,8 +289,8 @@ class CopyMangaJsSource extends JsSource implements AccountProvider {
   });
 
   @override
-  Future<List<Chapter>> chapters(MediaItem item) => _guard(() async {
-    final chapters = await super.chapters(item);
+  Future<List<Chapter>> chapters(MediaItem item, {bool refresh = false}) => _guard(() async {
+    final chapters = await super.chapters(item, refresh: refresh);
     final mode = _mode;
     if (mode == ZhConversionMode.off) return chapters;
     final converter = await ZhConverter.instance();

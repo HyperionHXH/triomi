@@ -1,3 +1,6 @@
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
 import '../../core/router/app_router.dart';
 
 /// 来源 → 账号入口路由（D95）。
@@ -10,3 +13,20 @@ String accountRouteFor(String sourceId) => switch (sourceId) {
   'light-novel-shelf' => AppRoutes.lnsAccount,
   _ => AppRoutes.sources,
 };
+
+/// Opens an existing source or account configuration screen while keeping the
+/// caller mounted (preserving in-progress search queries or workspace state).
+Future<void> openWorkspaceConfig(
+  BuildContext context, {
+  required String route,
+  required WidgetBuilder fallback,
+}) {
+  final router = GoRouter.maybeOf(context);
+  final modal = ModalRoute.of(context);
+  if (router != null && modal?.settings is Page<dynamic>) {
+    return router.push<void>(route);
+  }
+  return Navigator.of(
+    context,
+  ).push<void>(MaterialPageRoute<void>(builder: fallback));
+}

@@ -2,10 +2,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/models/media_type.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/app_tokens.dart';
 import '../profile/backup_location_settings.dart';
 import '../profile/backup_page.dart';
+import '../sources/sources_page.dart';
 import 'onboarding_controller.dart';
 import 'settings_controller.dart';
 
@@ -154,12 +156,19 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
                               ),
                             ],
                             if (_step == 2) ...[
-                              _note(
-                                context,
-                                Icons.extension_outlined,
-                                '按内容配置来源',
-                                '漫画、番剧和小说来源分别管理。仅启用可信插件；缺少原插件时可重新安装或迁移作品。',
-                              ),
+                              for (final (type, icon, label) in const [
+                                (MediaType.anime, Icons.live_tv_outlined, '番剧来源'),
+                                (MediaType.manga, Icons.collections_bookmark_outlined, '漫画来源'),
+                                (MediaType.novel, Icons.menu_book_outlined, '小说来源'),
+                              ])
+                                ListTile(
+                                  leading: Icon(icon),
+                                  title: Text(label),
+                                  trailing: const Icon(Icons.chevron_right),
+                                  onTap: _saving ? null : () => Navigator.of(context).push<void>(
+                                    MaterialPageRoute(builder: (_) => SourcesPage(initialType: type)),
+                                  ),
+                                ),
                               const SizedBox(height: AppSpacing.md),
                               _note(
                                 context,

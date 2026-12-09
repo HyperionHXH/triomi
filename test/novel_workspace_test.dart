@@ -434,6 +434,9 @@ void main() {
       await pullRefresh(tester);
       await tester.pumpAndSettle();
       expect(remoteBookCard(), findsOneWidget);
+      await tester.ensureVisible(find.text('站点书架'));
+      await tester.tap(find.text('站点书架'));
+      await tester.pumpAndSettle();
       expect(find.textContaining('保留上次成功结果'), findsOneWidget);
       lk.shelfError = null;
       lk.books = [];
@@ -570,6 +573,8 @@ void main() {
         ..unreadError = StateError('unread unavailable');
       await pumpShelf(tester, sources: [source]);
       expect(remoteBookCard(), findsOneWidget);
+      await tester.tap(find.text('站点书架'));
+      await tester.pumpAndSettle();
       expect(find.textContaining('unread unavailable'), findsOneWidget);
       expect(await repository.isInLibrary('lk', 'remote'), false);
       expect(source.remoteWrites, 0);
@@ -761,12 +766,12 @@ void main() {
       expect(lk.listingCalls, ['hot/1', 'hot/2']);
       expect(find.text('lk hot book'), findsOneWidget);
       expect(find.text('已经到底了'), findsOneWidget);
-      await tester.tap(find.byType(DropdownMenu<String>));
+      await tester.tap(find.byTooltip('切换小说来源'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('lns test').last);
       await tester.pumpAndSettle();
       expect(lns.listingCalls, ['hot/1']);
-      await tester.tap(find.byType(DropdownMenu<String>));
+      await tester.tap(find.byTooltip('切换小说来源'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('lk test').last);
       await tester.pumpAndSettle();

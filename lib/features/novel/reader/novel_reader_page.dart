@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show IOException;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -150,7 +151,11 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
     // 屏幕方向（B4）：进入锁定，退出恢复跟随系统。
     unawaited(_applyOrientation(_settings.orientation));
     // 自定义字体先进引擎（幂等），正文样式才能立刻生效。
-    unawaited(UserFontStore.instance.ensureLoaded());
+    unawaited(
+      UserFontStore.instance.ensureLoaded().then((_) {
+        if (mounted && _settings.fontFamily != null) setState(() {});
+      }),
+    );
     unawaited(_load());
   }
 
@@ -423,8 +428,10 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
       _withSourceFont(_settings.headingStyle(context));
 
   TextStyle _withSourceFont(TextStyle style) {
-    final font = _sourceFont;
-    return font == null ? style : style.copyWith(fontFamily: font);
+    final font =
+        _sourceFont ?? UserFontStore.instance.renderFamily(style.fontFamily);
+    if (font == style.fontFamily) return style;
+    return style.copyWith(fontFamily: font ?? '');
   }
 
   Future<void> _unlock() async {
@@ -990,7 +997,7 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
         final layoutKey =
             '$_chapterIndex|${_settings.mode}|'
             '${_settings.fontSize}|${_settings.lineHeight}|${_settings.pageMargin}|'
-            '${_settings.zhMode.name}|${_settings.fontFamily ?? 'default'}|'
+            '${_settings.zhMode.name}|${UserFontStore.instance.renderFamily(_settings.fontFamily) ?? 'default'}|'
             '${_sourceFont ?? 'default'}|'
             '${contentWidth.round()}x${contentHeight.round()}';
         if (_layoutKey != layoutKey) {
@@ -1290,10 +1297,24 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
                       ),
                     ),
                   IconButton(
+                    tooltip: '章节目录',
+                    onPressed: _showCatalog,
+                    icon: const Icon(Icons.list),
+                  ),
+                  IconButton(
+                    tooltip: '文字样式',
+                    onPressed: () => _showSettings(textOnly: true),
+                    icon: const Icon(Icons.text_fields),
+                  ),
+                  PopupMenuButton<bool>(
                     tooltip: '阅读菜单',
-                    color: _settings.theme.foreground,
-                    onPressed: _showMenu,
-                    icon: const Icon(Icons.more_vert),
+                    iconColor: _settings.theme.foreground,
+                    onSelected: (reload) =>
+                        unawaited(reload ? _load() : _showSettings()),
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: false, child: Text('阅读设置')),
+                      PopupMenuItem(value: true, child: Text('重新加载')),
+                    ],
                   ),
                 ],
               ),
@@ -1306,54 +1327,49 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
               elevation: 4,
               child: SafeArea(
                 top: false,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
+                child: Row(
                   children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                      child: Text(
-                        scrolling
-                            ? '${_chapter.title} · 已读 $_percent%'
-                            : '${_chapter.title} · ${_pages.isEmpty ? 0 : _pageIndex + 1} / ${_pages.length}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    Slider(
-                      value: position.clamp(0, max).toDouble(),
-                      max: max > 0 ? max.toDouble() : 1,
-                      onChanged: canSeek && max > 0
-                          ? (value) {
-                              if (scrolling) {
-                                if (_itemScroll.isAttached) {
-                                  _itemScroll.jumpTo(index: value.round());
-                                }
-                              } else {
-                                setState(() => _pageIndex = value.round());
-                                _scheduleSave();
-                              }
-                            }
+                    IconButton(
+                      tooltip: '上一章',
+                      icon: const Icon(Icons.skip_previous),
+                      onPressed: _chapterIndex > 0 && !_loading
+                          ? () => unawaited(_switchChapter(-1))
                           : null,
                     ),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                      children: [
-                        IconButton(
-                          tooltip: '上一章',
-                          icon: const Icon(Icons.skip_previous),
-                          onPressed: _chapterIndex > 0 && !_loading
-                              ? () => unawaited(_switchChapter(-1))
+                    Expanded(
+                      child: SizedBox(
+                        height: 48,
+                        child: Slider(
+                          value: position.clamp(0, max).toDouble(),
+                          max: max > 0 ? max.toDouble() : 1,
+                          onChanged: canSeek && max > 0
+                              ? (value) {
+                                  if (scrolling) {
+                                    if (_itemScroll.isAttached) {
+                                      _itemScroll.jumpTo(index: value.round());
+                                    }
+                                  } else {
+                                    setState(() => _pageIndex = value.round());
+                                    _scheduleSave();
+                                  }
+                                }
                               : null,
                         ),
-                        IconButton(
-                          tooltip: '下一章',
-                          icon: const Icon(Icons.skip_next),
-                          onPressed:
-                              _chapterIndex < _chapters.length - 1 && !_loading
-                              ? () => unawaited(_switchChapter(1))
-                              : null,
-                        ),
-                      ],
+                      ),
+                    ),
+                    Text(
+                      scrolling
+                          ? '$_percent%'
+                          : '${_pages.isEmpty ? 0 : _pageIndex + 1}/${_pages.length}',
+                      style: Theme.of(context).textTheme.labelSmall,
+                    ),
+                    IconButton(
+                      tooltip: '下一章',
+                      icon: const Icon(Icons.skip_next),
+                      onPressed:
+                          _chapterIndex < _chapters.length - 1 && !_loading
+                          ? () => unawaited(_switchChapter(1))
+                          : null,
                     ),
                   ],
                 ),
@@ -1363,53 +1379,6 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
         ],
       ),
     );
-  }
-
-  Future<void> _showMenu() async {
-    final action = await showDialog<String>(
-      context: context,
-      builder: (context) => Dialog(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 420, maxHeight: 640),
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(vertical: 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                ListTile(
-                  title: Text(_item.title),
-                  subtitle: Text(
-                    '${_chapter.title}\n${_settings.mode.label} · $_percent%',
-                  ),
-                ),
-                for (final entry in const [
-                  ('catalog', Icons.list, '章节目录'),
-                  ('text', Icons.text_fields, '文字样式'),
-                  ('settings', Icons.settings_outlined, '阅读设置'),
-                  ('reload', Icons.refresh, '重新加载'),
-                ])
-                  ListTile(
-                    leading: Icon(entry.$2),
-                    title: Text(entry.$3),
-                    onTap: () => Navigator.pop(context, entry.$1),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-    if (!mounted) return;
-    switch (action) {
-      case 'catalog':
-        await _showCatalog();
-      case 'text':
-        await _showSettings(textOnly: true);
-      case 'settings':
-        await _showSettings();
-      case 'reload':
-        await _load();
-    }
   }
 
   Future<void> _showCatalog() async {
@@ -1753,9 +1722,15 @@ class _SettingsSheetState extends State<_SettingsSheet> {
   }
 
   Future<void> _loadFonts() async {
-    await UserFontStore.instance.ensureLoaded();
-    final fonts = await UserFontStore.instance.list();
-    if (mounted) setState(() => _fonts = fonts);
+    try {
+      final fonts = await UserFontStore.instance.list();
+      await UserFontStore.instance.ensureLoaded(fonts);
+      if (mounted) setState(() => _fonts = fonts);
+    } on IOException {
+      // The dedicated font manager exposes storage errors and retry.
+    } on MissingPluginException {
+      // The reader options still offer the platform font.
+    }
   }
 
   void _change(NovelReaderSettings next) => setState(() => _draft = next);

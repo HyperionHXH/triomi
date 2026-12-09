@@ -11,6 +11,7 @@ import 'package:triomi/core/models/media_item.dart';
 import 'package:triomi/core/models/media_type.dart';
 import 'package:triomi/features/library/data/library_repository.dart';
 
+import 'fixtures/backup_bytes.dart';
 import 'fixtures/fake_http_client.dart';
 import 'fixtures/fake_preferences.dart';
 import 'fixtures/test_database.dart';
@@ -533,7 +534,7 @@ void main() {
         chapters: [_otherWork],
         bookmarked: true,
       );
-      final exported = await _backup(db).exportToBytes(includeCovers: false);
+      final exported = await _backup(db).exportFixtureBytes(includeCovers: false);
       final payload = BackupService.validatedPayload(exported.bytes);
       final exportedStates = (payload['mangaChapterStates'] as List)
           .map((row) => Map<String, Object?>.from(row as Map))
@@ -656,7 +657,7 @@ void main() {
       totalPages: 16,
     );
     final before = await _state(library);
-    final exported = await _backup(db).exportToBytes(includeCovers: false);
+    final exported = await _backup(db).exportFixtureBytes(includeCovers: false);
     final legacy = BackupService.validatedPayload(exported.bytes)
       ..remove('mangaChapterStates');
     legacy['histories'] = [
@@ -700,7 +701,7 @@ void main() {
     );
     final oldHistory =
         (await library.watchChapterHistories('manga-a', 'work').first).single;
-    final older = await _backup(db).exportToBytes(includeCovers: false);
+    final older = await _backup(db).exportFixtureBytes(includeCovers: false);
 
     await library.setChapterRead(
       sourceId: 'manga-a',
@@ -725,7 +726,7 @@ void main() {
     final freshDb = openTestDatabase();
     addTearDown(freshDb.close);
     final backupAfterReset = await _backup(db)
-        .exportToBytes(includeCovers: false);
+        .exportFixtureBytes(includeCovers: false);
     await _backup(freshDb).importFromBytes(backupAfterReset.bytes);
     await _backup(freshDb).importFromBytes(older.bytes);
     final fresh = LibraryRepository(freshDb);
@@ -749,7 +750,7 @@ void main() {
       chapters: [_first],
       read: true,
     );
-    final original = await _backup(db).exportToBytes(includeCovers: false);
+    final original = await _backup(db).exportFixtureBytes(includeCovers: false);
     final remoteDb = openTestDatabase();
     addTearDown(remoteDb.close);
     await _backup(remoteDb).importFromBytes(original.bytes);
@@ -762,7 +763,7 @@ void main() {
     );
     final reset = await _state(remote);
     final remoteBackup = await _backup(remoteDb)
-        .exportToBytes(includeCovers: false);
+        .exportFixtureBytes(includeCovers: false);
     for (var i = 0; i < 3; i++) {
       await library.setChapterBookmarked(
         sourceId: 'manga-a',
@@ -812,7 +813,7 @@ void main() {
       chapters: [_first],
       read: true,
     );
-    final older = await _backup(db).exportToBytes(includeCovers: false);
+    final older = await _backup(db).exportFixtureBytes(includeCovers: false);
     await library.setChapterRead(
       sourceId: 'manga-a',
       itemRemoteId: 'work',
@@ -834,7 +835,7 @@ void main() {
       isFalse,
       reason: 'A genuine revisit is still not proof of completion',
     );
-    final revisited = await _backup(db).exportToBytes(includeCovers: false);
+    final revisited = await _backup(db).exportFixtureBytes(includeCovers: false);
     final restoredDb = openTestDatabase();
     addTearDown(restoredDb.close);
     await _backup(restoredDb).importFromBytes(older.bytes);
@@ -888,6 +889,11 @@ void main() {
         } else {
           await library.saveChapters(
             itemSourceId: 'manga-a',
+            itemRemoteId: 'work',
+            chapters: [_second],
+          );
+          await library.saveChapters(
+            itemSourceId: 'manga-a',
             itemRemoteId: 'other-work',
             chapters: [_otherWork, _first],
           );
@@ -897,7 +903,7 @@ void main() {
           isTrue,
           reason: 'The fixture must contain the orphan, not silently delete it',
         );
-        final exported = await _backup(db).exportToBytes(includeCovers: false);
+        final exported = await _backup(db).exportFixtureBytes(includeCovers: false);
         final rows =
             BackupService.validatedPayload(exported.bytes)['mangaChapterStates']
                 as List;

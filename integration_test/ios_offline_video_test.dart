@@ -128,7 +128,7 @@ void main() {
       final database = AppDatabase.forTesting(NativeDatabase.memory());
       final prefs = memoryPreferences();
       await prefs.set(DownloadService.storageRootKey, root.path);
-      await const PlayerSettings(autoNext: false).save(prefs);
+      await PlayerSettings(autoNext: false, doubleTapSeek: hls).save(prefs);
       await const DanmakuSettings(enabled: false).save(prefs);
       final scope = ProviderContainer(overrides: [
         databaseProvider.overrideWithValue(database),
@@ -193,6 +193,26 @@ void main() {
               'AVPlayer opens the selected stream and stays paused');
           await tester.pump(const Duration(milliseconds: 600));
           expect(position(), closeTo(pausedAt, 350));
+          final target = tester.getRect(find.byKey(const ValueKey('player-blank-input')));
+          Future<void> doubleTapAt(double fraction) async {
+            final point = Offset(target.left + target.width * fraction, target.center.dy);
+            await tester.tapAt(point);
+            await tester.pump(const Duration(milliseconds: 80));
+            await tester.tapAt(point);
+            await tester.pump();
+          }
+          await doubleTapAt(.9);
+          await until(() => (position() - pausedAt - 15000).abs() < 350,
+              'Right-side double tap seeks ahead 15 seconds');
+          await tester.pump(const Duration(milliseconds: 700));
+          expect(position(), closeTo(pausedAt + 15000, 350));
+          expect(find.byTooltip('播放').hitTestable(), findsOneWidget);
+          await doubleTapAt(.1);
+          await until(() => (position() - pausedAt).abs() < 350,
+              'Left-side double tap seeks back 15 seconds');
+          await tester.pump(const Duration(milliseconds: 700));
+          expect(position(), closeTo(pausedAt, 350));
+          expect(find.byTooltip('播放').hitTestable(), findsOneWidget);
           await tester.tap(find.byTooltip('播放').hitTestable());
           await until(() => position() > pausedAt + 500, 'The selected variant advances after resume');
           if (quality.hitTestable().evaluate().isEmpty) {
@@ -234,8 +254,8 @@ void main() {
               '01234567-89ab-cdef-0123-456789abcdef/Documents/$suffix');
           expect(
             await repo.localVideoPath(
-              _item.sourceId, chapter.remoteId,
-              workId: _item.remoteId, chapterSourceId: chapter.sourceId,
+              _item.sourceId, _item.remoteId, chapter.remoteId,
+              chapterSourceId: chapter.sourceId,
             ),
             await File(done.path!).resolveSymbolicLinks(),
           );

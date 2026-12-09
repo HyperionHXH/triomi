@@ -8019,6 +8019,282 @@ class MangaUpdateChaptersCompanion
   }
 }
 
+class $MangaAutoDownloadIntentsTable extends MangaAutoDownloadIntents
+    with TableInfo<$MangaAutoDownloadIntentsTable, MangaAutoDownloadIntent> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $MangaAutoDownloadIntentsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _sourceIdMeta = const VerificationMeta(
+    'sourceId',
+  );
+  @override
+  late final GeneratedColumn<String> sourceId = GeneratedColumn<String>(
+    'source_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _remoteIdMeta = const VerificationMeta(
+    'remoteId',
+  );
+  @override
+  late final GeneratedColumn<String> remoteId = GeneratedColumn<String>(
+    'remote_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _chapterIdMeta = const VerificationMeta(
+    'chapterId',
+  );
+  @override
+  late final GeneratedColumn<String> chapterId = GeneratedColumn<String>(
+    'chapter_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [sourceId, remoteId, chapterId];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'manga_auto_download_intents';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<MangaAutoDownloadIntent> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('source_id')) {
+      context.handle(
+        _sourceIdMeta,
+        sourceId.isAcceptableOrUnknown(data['source_id']!, _sourceIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_sourceIdMeta);
+    }
+    if (data.containsKey('remote_id')) {
+      context.handle(
+        _remoteIdMeta,
+        remoteId.isAcceptableOrUnknown(data['remote_id']!, _remoteIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_remoteIdMeta);
+    }
+    if (data.containsKey('chapter_id')) {
+      context.handle(
+        _chapterIdMeta,
+        chapterId.isAcceptableOrUnknown(data['chapter_id']!, _chapterIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_chapterIdMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {sourceId, remoteId, chapterId};
+  @override
+  MangaAutoDownloadIntent map(
+    Map<String, dynamic> data, {
+    String? tablePrefix,
+  }) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return MangaAutoDownloadIntent(
+      sourceId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}source_id'],
+      )!,
+      remoteId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}remote_id'],
+      )!,
+      chapterId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}chapter_id'],
+      )!,
+    );
+  }
+
+  @override
+  $MangaAutoDownloadIntentsTable createAlias(String alias) {
+    return $MangaAutoDownloadIntentsTable(attachedDatabase, alias);
+  }
+}
+
+class MangaAutoDownloadIntent extends DataClass
+    implements Insertable<MangaAutoDownloadIntent> {
+  final String sourceId;
+  final String remoteId;
+  final String chapterId;
+  const MangaAutoDownloadIntent({
+    required this.sourceId,
+    required this.remoteId,
+    required this.chapterId,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['source_id'] = Variable<String>(sourceId);
+    map['remote_id'] = Variable<String>(remoteId);
+    map['chapter_id'] = Variable<String>(chapterId);
+    return map;
+  }
+
+  MangaAutoDownloadIntentsCompanion toCompanion(bool nullToAbsent) {
+    return MangaAutoDownloadIntentsCompanion(
+      sourceId: Value(sourceId),
+      remoteId: Value(remoteId),
+      chapterId: Value(chapterId),
+    );
+  }
+
+  factory MangaAutoDownloadIntent.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return MangaAutoDownloadIntent(
+      sourceId: serializer.fromJson<String>(json['sourceId']),
+      remoteId: serializer.fromJson<String>(json['remoteId']),
+      chapterId: serializer.fromJson<String>(json['chapterId']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'sourceId': serializer.toJson<String>(sourceId),
+      'remoteId': serializer.toJson<String>(remoteId),
+      'chapterId': serializer.toJson<String>(chapterId),
+    };
+  }
+
+  MangaAutoDownloadIntent copyWith({
+    String? sourceId,
+    String? remoteId,
+    String? chapterId,
+  }) => MangaAutoDownloadIntent(
+    sourceId: sourceId ?? this.sourceId,
+    remoteId: remoteId ?? this.remoteId,
+    chapterId: chapterId ?? this.chapterId,
+  );
+  MangaAutoDownloadIntent copyWithCompanion(
+    MangaAutoDownloadIntentsCompanion data,
+  ) {
+    return MangaAutoDownloadIntent(
+      sourceId: data.sourceId.present ? data.sourceId.value : this.sourceId,
+      remoteId: data.remoteId.present ? data.remoteId.value : this.remoteId,
+      chapterId: data.chapterId.present ? data.chapterId.value : this.chapterId,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('MangaAutoDownloadIntent(')
+          ..write('sourceId: $sourceId, ')
+          ..write('remoteId: $remoteId, ')
+          ..write('chapterId: $chapterId')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(sourceId, remoteId, chapterId);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is MangaAutoDownloadIntent &&
+          other.sourceId == this.sourceId &&
+          other.remoteId == this.remoteId &&
+          other.chapterId == this.chapterId);
+}
+
+class MangaAutoDownloadIntentsCompanion
+    extends UpdateCompanion<MangaAutoDownloadIntent> {
+  final Value<String> sourceId;
+  final Value<String> remoteId;
+  final Value<String> chapterId;
+  final Value<int> rowid;
+  const MangaAutoDownloadIntentsCompanion({
+    this.sourceId = const Value.absent(),
+    this.remoteId = const Value.absent(),
+    this.chapterId = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  MangaAutoDownloadIntentsCompanion.insert({
+    required String sourceId,
+    required String remoteId,
+    required String chapterId,
+    this.rowid = const Value.absent(),
+  }) : sourceId = Value(sourceId),
+       remoteId = Value(remoteId),
+       chapterId = Value(chapterId);
+  static Insertable<MangaAutoDownloadIntent> custom({
+    Expression<String>? sourceId,
+    Expression<String>? remoteId,
+    Expression<String>? chapterId,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (sourceId != null) 'source_id': sourceId,
+      if (remoteId != null) 'remote_id': remoteId,
+      if (chapterId != null) 'chapter_id': chapterId,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  MangaAutoDownloadIntentsCompanion copyWith({
+    Value<String>? sourceId,
+    Value<String>? remoteId,
+    Value<String>? chapterId,
+    Value<int>? rowid,
+  }) {
+    return MangaAutoDownloadIntentsCompanion(
+      sourceId: sourceId ?? this.sourceId,
+      remoteId: remoteId ?? this.remoteId,
+      chapterId: chapterId ?? this.chapterId,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (sourceId.present) {
+      map['source_id'] = Variable<String>(sourceId.value);
+    }
+    if (remoteId.present) {
+      map['remote_id'] = Variable<String>(remoteId.value);
+    }
+    if (chapterId.present) {
+      map['chapter_id'] = Variable<String>(chapterId.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('MangaAutoDownloadIntentsCompanion(')
+          ..write('sourceId: $sourceId, ')
+          ..write('remoteId: $remoteId, ')
+          ..write('chapterId: $chapterId, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 class $MigrationPlansTable extends MigrationPlans
     with TableInfo<$MigrationPlansTable, MigrationPlanRow> {
   @override
@@ -9760,6 +10036,8 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   late final $MangaUpdatesTable mangaUpdates = $MangaUpdatesTable(this);
   late final $MangaUpdateChaptersTable mangaUpdateChapters =
       $MangaUpdateChaptersTable(this);
+  late final $MangaAutoDownloadIntentsTable mangaAutoDownloadIntents =
+      $MangaAutoDownloadIntentsTable(this);
   late final $MigrationPlansTable migrationPlans = $MigrationPlansTable(this);
   late final $MergedMangaReferencesTable mergedMangaReferences =
       $MergedMangaReferencesTable(this);
@@ -9786,6 +10064,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     mangaFeeds,
     mangaUpdates,
     mangaUpdateChapters,
+    mangaAutoDownloadIntents,
     migrationPlans,
     mergedMangaReferences,
     animeFollowSyncStates,
@@ -13884,6 +14163,199 @@ typedef $$MangaUpdateChaptersTableProcessedTableManager =
       MangaUpdateChapterRow,
       PrefetchHooks Function()
     >;
+typedef $$MangaAutoDownloadIntentsTableCreateCompanionBuilder =
+    MangaAutoDownloadIntentsCompanion Function({
+      required String sourceId,
+      required String remoteId,
+      required String chapterId,
+      Value<int> rowid,
+    });
+typedef $$MangaAutoDownloadIntentsTableUpdateCompanionBuilder =
+    MangaAutoDownloadIntentsCompanion Function({
+      Value<String> sourceId,
+      Value<String> remoteId,
+      Value<String> chapterId,
+      Value<int> rowid,
+    });
+
+class $$MangaAutoDownloadIntentsTableFilterComposer
+    extends Composer<_$AppDatabase, $MangaAutoDownloadIntentsTable> {
+  $$MangaAutoDownloadIntentsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get sourceId => $composableBuilder(
+    column: $table.sourceId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get remoteId => $composableBuilder(
+    column: $table.remoteId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get chapterId => $composableBuilder(
+    column: $table.chapterId,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$MangaAutoDownloadIntentsTableOrderingComposer
+    extends Composer<_$AppDatabase, $MangaAutoDownloadIntentsTable> {
+  $$MangaAutoDownloadIntentsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get sourceId => $composableBuilder(
+    column: $table.sourceId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get remoteId => $composableBuilder(
+    column: $table.remoteId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get chapterId => $composableBuilder(
+    column: $table.chapterId,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$MangaAutoDownloadIntentsTableAnnotationComposer
+    extends Composer<_$AppDatabase, $MangaAutoDownloadIntentsTable> {
+  $$MangaAutoDownloadIntentsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get sourceId =>
+      $composableBuilder(column: $table.sourceId, builder: (column) => column);
+
+  GeneratedColumn<String> get remoteId =>
+      $composableBuilder(column: $table.remoteId, builder: (column) => column);
+
+  GeneratedColumn<String> get chapterId =>
+      $composableBuilder(column: $table.chapterId, builder: (column) => column);
+}
+
+class $$MangaAutoDownloadIntentsTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $MangaAutoDownloadIntentsTable,
+          MangaAutoDownloadIntent,
+          $$MangaAutoDownloadIntentsTableFilterComposer,
+          $$MangaAutoDownloadIntentsTableOrderingComposer,
+          $$MangaAutoDownloadIntentsTableAnnotationComposer,
+          $$MangaAutoDownloadIntentsTableCreateCompanionBuilder,
+          $$MangaAutoDownloadIntentsTableUpdateCompanionBuilder,
+          (
+            MangaAutoDownloadIntent,
+            BaseReferences<
+              _$AppDatabase,
+              $MangaAutoDownloadIntentsTable,
+              MangaAutoDownloadIntent
+            >,
+          ),
+          MangaAutoDownloadIntent,
+          PrefetchHooks Function()
+        > {
+  $$MangaAutoDownloadIntentsTableTableManager(
+    _$AppDatabase db,
+    $MangaAutoDownloadIntentsTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$MangaAutoDownloadIntentsTableFilterComposer(
+                $db: db,
+                $table: table,
+              ),
+          createOrderingComposer: () =>
+              $$MangaAutoDownloadIntentsTableOrderingComposer(
+                $db: db,
+                $table: table,
+              ),
+          createComputedFieldComposer: () =>
+              $$MangaAutoDownloadIntentsTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<String> sourceId = const Value.absent(),
+                Value<String> remoteId = const Value.absent(),
+                Value<String> chapterId = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => MangaAutoDownloadIntentsCompanion(
+                sourceId: sourceId,
+                remoteId: remoteId,
+                chapterId: chapterId,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String sourceId,
+                required String remoteId,
+                required String chapterId,
+                Value<int> rowid = const Value.absent(),
+              }) => MangaAutoDownloadIntentsCompanion.insert(
+                sourceId: sourceId,
+                remoteId: remoteId,
+                chapterId: chapterId,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<
+                    $MangaAutoDownloadIntentsTable,
+                    MangaAutoDownloadIntent
+                  >(table),
+                  BaseReferences<
+                    _$AppDatabase,
+                    $MangaAutoDownloadIntentsTable,
+                    MangaAutoDownloadIntent
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$MangaAutoDownloadIntentsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $MangaAutoDownloadIntentsTable,
+      MangaAutoDownloadIntent,
+      $$MangaAutoDownloadIntentsTableFilterComposer,
+      $$MangaAutoDownloadIntentsTableOrderingComposer,
+      $$MangaAutoDownloadIntentsTableAnnotationComposer,
+      $$MangaAutoDownloadIntentsTableCreateCompanionBuilder,
+      $$MangaAutoDownloadIntentsTableUpdateCompanionBuilder,
+      (
+        MangaAutoDownloadIntent,
+        BaseReferences<
+          _$AppDatabase,
+          $MangaAutoDownloadIntentsTable,
+          MangaAutoDownloadIntent
+        >,
+      ),
+      MangaAutoDownloadIntent,
+      PrefetchHooks Function()
+    >;
 typedef $$MigrationPlansTableCreateCompanionBuilder =
     MigrationPlansCompanion Function({
       required String id,
@@ -14909,6 +15381,11 @@ class $AppDatabaseManager {
       $$MangaUpdatesTableTableManager(_db, _db.mangaUpdates);
   $$MangaUpdateChaptersTableTableManager get mangaUpdateChapters =>
       $$MangaUpdateChaptersTableTableManager(_db, _db.mangaUpdateChapters);
+  $$MangaAutoDownloadIntentsTableTableManager get mangaAutoDownloadIntents =>
+      $$MangaAutoDownloadIntentsTableTableManager(
+        _db,
+        _db.mangaAutoDownloadIntents,
+      );
   $$MigrationPlansTableTableManager get migrationPlans =>
       $$MigrationPlansTableTableManager(_db, _db.migrationPlans);
   $$MergedMangaReferencesTableTableManager get mergedMangaReferences =>

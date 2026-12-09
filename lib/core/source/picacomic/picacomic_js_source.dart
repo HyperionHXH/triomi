@@ -124,10 +124,11 @@ class PicacomicJsSource extends JsSource implements AccountProvider {
   @override
   Future<List<SearchTag>> searchTags() => _guard(super.searchTags);
   @override
-  Future<MediaItem> detail(MediaItem item) => _guard(() => super.detail(item));
+  Future<MediaItem> detail(MediaItem item, {bool refresh = false}) =>
+      _guard(() => super.detail(item, refresh: refresh));
   @override
-  Future<List<Chapter>> chapters(MediaItem item) =>
-      _guard(() => super.chapters(item));
+  Future<List<Chapter>> chapters(MediaItem item, {bool refresh = false}) =>
+      _guard(() => super.chapters(item, refresh: refresh));
   @override
   Future<ChapterContent> content(Chapter chapter) =>
       _guard(() => super.content(chapter));

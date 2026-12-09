@@ -361,8 +361,8 @@ class _LocalPlayback extends DownloadRepository {
   @override
   Future<String?> localVideoPath(
     String sourceId,
+    String remoteId,
     String chapterRemoteId, {
-    String? workId,
     String? chapterSourceId,
   }) async => 'D:/fixture.mp4';
 }
@@ -1590,7 +1590,7 @@ void main() {
       final catalog = await LibraryRepository(db).loadChapters('site', 'book');
       expect(
         catalog.map((chapter) => (chapter.sourceId, chapter.remoteId)).toSet(),
-        {('other', 'x'), ('site', 'x')},
+        {('site', 'x')},
       );
       expect(source.contentCalls, 0);
       // Existing queue/database continuations belong to FakeAsync. Moving

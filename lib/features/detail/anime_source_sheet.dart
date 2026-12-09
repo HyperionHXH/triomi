@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -10,12 +11,13 @@ import '../../core/models/media_type.dart';
 import '../../core/models/source_descriptor.dart';
 import '../../core/models/source_exception.dart';
 import '../../core/router/app_router.dart';
-import '../../core/source/http_client.dart';
 import '../../core/source/kazumi_source.dart';
 import '../../core/source/source_api.dart';
 import '../../core/source/source_providers.dart';
 import '../../core/source/source_registry.dart';
+import '../../core/source/source_search_requests.dart';
 import '../../core/theme/app_tokens.dart';
+import '../diagnostics/failure_diagnostic.dart';
 import '../library/data/anime_identity_repository.dart';
 import '../player/player_page.dart';
 
@@ -37,23 +39,23 @@ class AnimeSourceSheet extends ConsumerStatefulWidget {
 
 enum _SourceDisplay { preview, expanded, collapsed }
 
-enum _SourceAction { alias, retry, verify }
+enum _SourceAction { alias, retry, verify, copyDiagnostic }
 
 class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
   static const _searchTimeout = Duration(seconds: 30);
-  static const _maxConcurrentSearches = 4;
   static const _previewCount = 1;
 
   String get _title => widget.item.title.trim();
 
   final _results = <String, List<MediaItem>>{};
   final _errors = <String, String>{};
+  final _failures = <String, Object>{};
   final _verification = <String, KazumiVerificationRequired>{};
   final _pending = <String>{};
   final _queued = <String>{};
   final _keywords = <String, String>{};
   final _sessions = <String, int>{};
-  final _owners = <String, SourceRequestCancellation>{};
+  final _requests = SourceSearchRequests();
   final _display = <String, _SourceDisplay>{};
   List<SourceEntry> _sources = [];
   List<AnimeSourceLinkRow> _saved = [];
@@ -77,10 +79,7 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
       _keywords[sourceId] ?? _aliasFor(_saved, sourceId) ?? _title;
 
   void _cancelSearches() {
-    for (final owner in _owners.values) {
-      owner.cancel('搜索已取消');
-    }
-    _owners.clear();
+    _requests.cancelAll();
     _sessions.clear();
     _queued.clear();
     _pending.clear();
@@ -116,6 +115,7 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
       _results.clear();
       _display.clear();
       _errors.clear();
+      _failures.clear();
       _verification.clear();
       _loadError = null;
       _actionError = null;
@@ -152,22 +152,8 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
         _loaded = true;
         _queued.addAll(keywords.keys);
       });
-      final queue = List<SourceEntry>.of(sources);
-      Future<void> worker() async {
-        while (mounted && generation == _generation && queue.isNotEmpty) {
-          final entry = queue.removeAt(0);
-          final id = entry.descriptor.id;
-          if (!_queued.contains(id)) continue;
-          await _search(entry, generation, query: _keywords[id]);
-        }
-      }
-
-      await Future.wait(
-        List.generate(
-          sources.length.clamp(0, _maxConcurrentSearches),
-          (_) => worker(),
-        ),
-      );
+      await Future.wait(sources.map((entry) =>
+          _search(entry, generation, query: _keywords[entry.descriptor.id])));
     } catch (error) {
       if (mounted && generation == _generation) {
         setState(() {
@@ -188,26 +174,29 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
     final keyword = query ?? _keywordFor(id);
     final session = (_sessions[id] ?? 0) + 1;
     _sessions[id] = session;
-    _owners.remove(id)?.cancel('搜索已替换');
-    final owner = _owners[id] = SourceRequestCancellation();
     _keywords[id] = keyword;
     setState(() {
-      _queued.remove(id);
-      _pending.add(id);
       _results.remove(id);
       _errors.remove(id);
+      _failures.remove(id);
       _verification.remove(id);
     });
     try {
-      final result = await owner
-          .run(() => (entry.source as SearchProvider).search(keyword))
-          .timeout(
-            _searchTimeout,
-            onTimeout: () {
-              owner.cancel('搜索来源超时');
-              throw TimeoutException('搜索来源超时');
-            },
-          );
+      final (_, result) = await _requests.run(
+        id: id,
+        type: MediaType.anime,
+        snapshot: () => ref.read(sourcesProvider.future),
+        timeout: (_) => _searchTimeout,
+        search: (_, provider) {
+          if (mounted && generation == _generation && session == _sessions[id]) {
+            setState(() {
+              _queued.remove(id);
+              _pending.add(id);
+            });
+          }
+          return provider.search(keyword);
+        },
+      );
       if (!mounted || generation != _generation || session != _sessions[id]) {
         return;
       }
@@ -230,6 +219,7 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
     } catch (error) {
       if (mounted && generation == _generation && session == _sessions[id]) {
         if (error is KazumiVerificationRequired) _verification[id] = error;
+        _failures[id] = error;
         setState(
           () => _errors[id] = error is SourceException
               ? error.userMessage
@@ -238,10 +228,23 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
       }
     } finally {
       if (mounted && generation == _generation && session == _sessions[id]) {
-        _owners.remove(id);
+        _queued.remove(id);
         setState(() => _pending.remove(id));
       }
     }
+  }
+
+  Future<void> _copyDiagnostic(SourceEntry entry) async {
+    final diagnostic = FailureDiagnostic.fromError(
+      phase: DiagnosticPhase.sourceSearch,
+      sourceName: entry.descriptor.name,
+      error: _failures[entry.descriptor.id],
+    );
+    await Clipboard.setData(ClipboardData(text: diagnostic.format()));
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(
+      context,
+    )?.showSnackBar(const SnackBar(content: Text('已复制诊断信息')));
   }
 
   Future<void> _verify(SourceEntry entry) async {
@@ -439,6 +442,8 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
                       );
                     case _SourceAction.verify:
                       unawaited(_verify(entry));
+                    case _SourceAction.copyDiagnostic:
+                      unawaited(_copyDiagnostic(entry));
                   }
                 },
                 itemBuilder: (context) => [
@@ -454,6 +459,11 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
                     const PopupMenuItem(
                       value: _SourceAction.verify,
                       child: Text('打开站点验证'),
+                    ),
+                  if (_errors.containsKey(id))
+                    const PopupMenuItem(
+                      value: _SourceAction.copyDiagnostic,
+                      child: Text('复制诊断'),
                     ),
                 ],
               ),
@@ -507,6 +517,15 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
                 ),
               ),
             ),
+            if (error != null)
+              TextButton(
+                onPressed: () => unawaited(_copyDiagnostic(entry)),
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(0, 32),
+                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
+                ),
+                child: const Text('复制诊断'),
+              ),
           ],
         ),
       );

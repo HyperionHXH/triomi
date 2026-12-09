@@ -34,6 +34,7 @@ class FlutterSecureStore implements SecureStore {
 
   final Map<String, String> _cache = <String, String>{};
   bool _ready = false;
+  bool get ready => _ready;
   final FlutterSecureStorage _storage = const FlutterSecureStorage(
     // Android 用 EncryptedSharedPreferences（Keystore 加密）。
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
@@ -95,6 +96,36 @@ final secureStoreProvider = Provider<SecureStore>(
       throw UnimplementedError('secureStoreProvider 必须在 main() 中 override'),
 );
 
+final secureStoreRecoveryProvider = NotifierProvider<SecureStoreRecovery, bool>(SecureStoreRecovery.new);
+
+/// Only the real app overrides the initial state; no secrets enter UI state.
+final secureStoreStartupFailureProvider = Provider<bool>((_) => false);
+
+class SecureStoreRecovery extends Notifier<bool> {
+  bool _retrying = false;
+
+  @override
+  bool build() => ref.watch(secureStoreStartupFailureProvider);
+
+  Future<void> retry() async {
+    if (_retrying) return;
+    _retrying = true;
+    try {
+      final store = ref.read(secureStoreProvider);
+      await store.init();
+      await migrateCredentialsToSecureStore(
+        preferences: ref.read(preferencesProvider),
+        secureStore: store,
+      );
+      state = false;
+    } catch (_) {
+      state = true;
+    } finally {
+      _retrying = false;
+    }
+  }
+}
+
 // ---------------------------------------------------------------- 一次性迁移
 
 /// 旧凭据迁移标记；追踪/WebDAV 的升级迁移仍会检查明文残留。
@@ -125,6 +156,9 @@ Future<void> migrateCredentialsToSecureStore({
   required Preferences preferences,
   required SecureStore secureStore,
 }) async {
+  if (secureStore is FlutterSecureStore && !secureStore.ready) {
+    throw StateError('安全存储暂不可用');
+  }
   final alreadyMigrated = preferences.get<bool>(kSecureMigratedKey) == true;
   for (final key in kSensitiveHiveKeys) {
     if (alreadyMigrated && !key.startsWith('tracking.')) continue;

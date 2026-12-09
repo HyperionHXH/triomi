@@ -16,6 +16,7 @@ import 'package:triomi/features/library/data/library_repository.dart';
 import 'package:triomi/features/library/data/merged_manga_repository.dart';
 import 'package:triomi/features/library/data/source_migration_repository.dart';
 
+import 'fixtures/backup_bytes.dart';
 import 'fixtures/fake_http_client.dart';
 import 'fixtures/fake_preferences.dart';
 
@@ -330,7 +331,7 @@ void main() {
         (_) async => const SourceResponse(statusCode: 200, body: ''),
       ),
     );
-    final bytes = (await backup(db).exportToBytes(includeCovers: false)).bytes;
+    final bytes = (await backup(db).exportFixtureBytes(includeCovers: false)).bytes;
     final restored = AppDatabase.forTesting(NativeDatabase.memory());
     try {
       await backup(restored).importFromBytes(bytes);

@@ -25,6 +25,7 @@ class _PlayerHarnessState extends State<_PlayerHarness> {
   bool deviceVolume = false;
   bool volumeEnabled = true;
   bool mediaActionsEnabled = true;
+  bool doubleTapSeek = false;
   final mediaActions = <String>[];
   double? requestedVolume;
   int session = 0;
@@ -66,6 +67,7 @@ class _PlayerHarnessState extends State<_PlayerHarness> {
             brightness: brightness,
             brightnessEnabled: true,
             holdSpeed: 2.5,
+            doubleTapSeek: doubleTapSeek,
             seekHudTop: widget.topToolbar ? 58 : 25,
             onTap: () {},
             onTogglePlay: () => toggles++,
@@ -812,6 +814,114 @@ void main() {
       expect(key.currentState!.toggles, 3);
       await tester.pumpWidget(const SizedBox());
     },
+  );
+
+  testWidgets(
+    'enabled side taps seek with directional feedback only on mobile touch',
+    (tester) async {
+      final key = GlobalKey<_PlayerHarnessState>();
+      await tester.pumpWidget(_PlayerHarness(key: key, topToolbar: true));
+      final state = key.currentState!;
+      state.update(() => state.doubleTapSeek = true);
+      await tester.pump();
+      final area = tester.getRect(
+        find.byKey(const ValueKey('player-blank-input')),
+      );
+      Future<void> doubleTap(
+        double fraction, {
+        PointerDeviceKind kind = PointerDeviceKind.touch,
+      }) async {
+        final point = Offset(area.left + area.width * fraction, area.center.dy);
+        await tester.tapAt(point, kind: kind);
+        await tester.pump(const Duration(milliseconds: 60));
+        await tester.tapAt(point, kind: kind);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 130));
+      }
+
+      final arrows = find.byKey(const ValueKey('player-double-tap-arrows'));
+      if (defaultTargetPlatform == TargetPlatform.windows) {
+        await doubleTap(.9, kind: PointerDeviceKind.mouse);
+        await doubleTap(.1);
+        expect(state.toggles, 2);
+        expect(state.seeks, isEmpty);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        expect(state.seeks.single, const Duration(seconds: 135));
+        expect(arrows, findsNothing);
+      } else {
+        final hud = find.byKey(const ValueKey('player-seek-hud'));
+        await doubleTap(.249);
+        expect(state.seeks.single, const Duration(seconds: 105));
+        expect(find.text('1:45 / 10:00\n-15 秒'), findsOneWidget);
+        expect(
+          tester.getCenter(arrows).dx,
+          lessThan(area.left + area.width / 4),
+        );
+        List<double> opacities() => tester
+            .widgetList<Opacity>(
+              find.descendant(of: arrows, matching: find.byType(Opacity)),
+            )
+            .map((w) => w.opacity)
+            .toList();
+        final first = opacities();
+        expect(first, hasLength(2));
+        expect(first.first, greaterThan(first.last));
+        await tester.pump(const Duration(milliseconds: 120));
+        final second = opacities();
+        expect(second.first, lessThan(second.last));
+        final seekTop = tester.getTopLeft(hud).dy;
+
+        await doubleTap(.751);
+        expect(state.seeks.last, const Duration(seconds: 120));
+        expect(find.text('2:00 / 10:00\n+15 秒'), findsOneWidget);
+        expect(
+          tester.getCenter(arrows).dx,
+          greaterThan(area.left + area.width * .75),
+        );
+        await tester.pump(const Duration(milliseconds: 1200));
+        expect(hud, findsNothing);
+        expect(arrows, findsNothing);
+
+        for (final fraction in [.25, .5, .75]) {
+          await doubleTap(fraction);
+        }
+        await doubleTap(.9, kind: PointerDeviceKind.mouse);
+        expect(state.toggles, 4);
+        expect(state.seeks, hasLength(2));
+
+        for (final (position, fraction, target) in [
+          (4, .1, 0),
+          (594, .9, 600),
+        ]) {
+          state.update(() => state.position = Duration(seconds: position));
+          await tester.pump();
+          await doubleTap(fraction);
+          expect(state.seeks.last, Duration(seconds: target));
+          final count = state.seeks.length;
+          await doubleTap(fraction);
+          expect(state.seeks, hasLength(count));
+        }
+        final drag = await tester.startGesture(
+          area.center + const Offset(70, 0),
+        );
+        await drag.moveBy(const Offset(0, 60));
+        await tester.pump();
+        expect(hud, findsNothing);
+        expect(arrows, findsNothing);
+        expect(
+          tester.getTopLeft(find.byKey(const ValueKey('player-level-hud'))).dy,
+          seekTop,
+        );
+        await drag.up();
+      }
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 50));
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+      TargetPlatform.windows,
+    }),
   );
 
   testWidgets('focus loss stops repeats and hold without waiting for key-up', (
