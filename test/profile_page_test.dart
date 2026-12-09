@@ -87,11 +87,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(PlayerSettings.load(prefs).doubleTapSeek, isFalse);
     },
-    variant: TargetPlatformVariant({
-      TargetPlatform.android,
-      TargetPlatform.iOS,
-      TargetPlatform.windows,
-    }),
+    variant: kDebugMode
+        ? TargetPlatformVariant({
+            TargetPlatform.android,
+            TargetPlatform.iOS,
+            TargetPlatform.windows,
+          })
+        : const DefaultTestVariant(),
   );
   for (final type in MediaType.values) {
     testWidgets(

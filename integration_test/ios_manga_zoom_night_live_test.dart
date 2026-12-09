@@ -70,10 +70,6 @@ void main() {
       sourcesProvider.overrideWith(_NoRemoteSources.new),
     ]);
     var container = createContainer();
-    const chapters = [
-      Chapter(sourceId: 'local-comic', remoteId: '1', title: '第一话', number: 1, sortIndex: 0),
-      Chapter(sourceId: 'local-comic', remoteId: '2', title: '第二话', number: 2, sortIndex: 1),
-    ];
     final zoom = find.byType(MangaZoomView);
     final scrim = find.byKey(const ValueKey('manga-night-scrim'));
     Future<void> until(bool Function() ready, String reason) async {
@@ -84,6 +80,11 @@ void main() {
       expect(ready(), isTrue, reason: reason);
     }
     Future<void> open(String book, {int chapter = 0}) async {
+      // The library keys chapters by source and chapter ID across works.
+      final chapters = [
+        Chapter(sourceId: 'local-comic', remoteId: '$book:1', title: '第一话', number: 1, sortIndex: 0),
+        Chapter(sourceId: 'local-comic', remoteId: '$book:2', title: '第二话', number: 2, sortIndex: 1),
+      ];
       await tester.pumpWidget(UncontrolledProviderScope(
         container: container,
         child: MaterialApp(home: MangaReaderPage(args: MangaReaderArgs(
@@ -96,7 +97,7 @@ void main() {
       await until(() => zoom.evaluate().isNotEmpty &&
           find.byType(MangaPageImage).evaluate().isNotEmpty &&
           find.byType(CircularProgressIndicator).evaluate().isEmpty,
-          'Production FileImage must decode the local PNG before touching it');
+          'Production FileImage must decode the local PNG for $book before touching it');
       expect(find.descendant(of: find.byType(MangaPageImage).first,
           matching: find.byType(CustomPaint)), findsWidgets);
       expect(tester.takeException(), isNull);
