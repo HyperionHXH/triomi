@@ -6,6 +6,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+// ignore: depend_on_referenced_packages
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:triomi/core/db/database_provider.dart';
 import 'package:triomi/core/models/chapter.dart';
 import 'package:triomi/core/models/media_item.dart';
@@ -23,6 +25,15 @@ import 'package:triomi/features/novel/novel_book_card.dart';
 
 import '../test/fixtures/fake_preferences.dart';
 import '../test/fixtures/test_database.dart';
+
+class _NovelPaths extends PathProviderPlatform {
+  _NovelPaths(this.path);
+
+  final String path;
+
+  @override
+  Future<String?> getApplicationDocumentsPath() async => path;
+}
 
 const _books = [
   MediaItem(
@@ -117,6 +128,15 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
+      final documents = await Directory.systemTemp.createTemp(
+        'triomi-novel-live-',
+      );
+      final previousPaths = PathProviderPlatform.instance;
+      PathProviderPlatform.instance = _NovelPaths(documents.path);
+      addTearDown(() async {
+        PathProviderPlatform.instance = previousPaths;
+        await documents.delete(recursive: true);
+      });
       final db = openTestDatabase();
       await LibraryRepository(db).addToLibrary(_books.first);
       final router = AppRouter.create(initialLocation: AppRoutes.novel);
