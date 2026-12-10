@@ -12,6 +12,7 @@ import 'package:triomi/features/library/data/library_providers.dart';
 import 'package:triomi/features/player/danmaku_settings_page.dart';
 import 'package:triomi/features/player/danmaku_sources_panel.dart';
 import 'package:triomi/features/player/data/danmaku_density.dart';
+import 'package:triomi/features/player/data/danmaku_settings.dart';
 import 'package:triomi/features/player/data/hybrid_danmaku_client.dart';
 import 'package:triomi/features/player/data/hybrid_danmaku_models.dart';
 
@@ -22,9 +23,7 @@ import 'fixtures/test_database.dart';
 class _EmptyDanmakuClient extends HybridDanmakuClient {
   _EmptyDanmakuClient()
     : this._(
-        FakeHttpClient(
-          (_) async => throw StateError('No real HTTP in tests'),
-        ),
+        FakeHttpClient((_) async => throw StateError('No real HTTP in tests')),
       );
 
   _EmptyDanmakuClient._(FakeHttpClient http)
@@ -61,10 +60,9 @@ void main() {
 
   test('buildDanmakuDensityBuckets uses fixed buckets and shifted times', () {
     expect(
-      buildDanmakuDensityBuckets(
-        const [DanmakuComment(time: 10, text: 'a')],
-        Duration.zero,
-      ),
+      buildDanmakuDensityBuckets(const [
+        DanmakuComment(time: 10, text: 'a'),
+      ], Duration.zero),
       isEmpty,
     );
     expect(
@@ -109,7 +107,18 @@ void main() {
           ),
         ),
       );
-      await tester.tap(find.text('播放'));
+      expect(find.text('屏蔽类型'), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilterChip, '滚动'));
+      await tester.pump();
+      expect(container.read(danmakuSettingsProvider).showScroll, isFalse);
+      expect(
+        tester
+            .widget<FilterChip>(find.widgetWithText(FilterChip, '滚动'))
+            .selected,
+        isTrue,
+      );
+      expect(find.text('来源匹配'), findsNothing);
+      await tester.tap(find.byTooltip('更多弹幕选项'));
       await tester.pumpAndSettle();
       expect(find.text('来源匹配'), findsOneWidget);
       expect(find.text('时间校准'), findsOneWidget);

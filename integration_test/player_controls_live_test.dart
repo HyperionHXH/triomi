@@ -111,13 +111,16 @@ void main() {
       expect(player.state.rate, 1.5);
       await tester.tap(find.byTooltip('弹幕设置'));
       await frames();
-      expect(find.text('外观'), findsOneWidget);
+      expect(find.text('屏蔽类型'), findsOneWidget);
       expect(find.byType(TextField), findsNothing);
-      await tester.tap(find.text('播放'));
+      expect(find.text('来源匹配'), findsNothing);
+      await tester.tap(find.byTooltip('更多弹幕选项'));
       await frames();
       expect(find.text('时间校准'), findsOneWidget);
       expect(find.text('来源匹配'), findsOneWidget);
       expect(find.text('弹幕切换'), findsNothing);
+      await tester.binding.handlePopRoute();
+      await frames();
       await tester.tap(find.byType(CloseButton));
       await frames();
       // Focus video surface, test M mute/restore, wheel volume, F fullscreen, and Esc priority.
@@ -129,7 +132,9 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.keyM);
       await frames();
       expect(player.state.volume, closeTo(100, 0.5));
-      final area = tester.getRect(find.byKey(const ValueKey('player-blank-input')));
+      final area = tester.getRect(
+        find.byKey(const ValueKey('player-blank-input')),
+      );
       await tester.sendEventToBinding(
         PointerScrollEvent(
           position: area.center,

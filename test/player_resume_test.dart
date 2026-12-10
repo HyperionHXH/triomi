@@ -964,18 +964,12 @@ void main() {
       await tester.tap(find.byTooltip('弹幕设置'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
-      await tester.tap(find.text('播放'));
+      await tester.tap(find.byTooltip('更多弹幕选项'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.text('来源匹配'), findsOneWidget);
       expect(find.text('弹幕切换'), findsNothing);
-      await tester.scrollUntilVisible(
-        find.text('本地弹幕'),
-        120,
-        scrollable: find.byType(Scrollable).last,
-      );
-      await tester.pump(const Duration(milliseconds: 200));
-      await tester.tap(find.widgetWithText(ListTile, '本地弹幕'));
+      await tester.tap(find.text('本地弹幕'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       await tester.tap(find.widgetWithText(ListTile, '导入本地弹幕'));

@@ -149,105 +149,7 @@ class _DanmakuSettingsPanelState extends ConsumerState<DanmakuSettingsPanel> {
   @override
   Widget build(BuildContext context) {
     final s = ref.watch(danmakuSettingsProvider);
-    if (widget.onCalibrate != null) {
-      return DefaultTabController(
-        length: 2,
-        child: Column(
-          children: [
-            const ListTile(
-              dense: true,
-              title: Text('弹幕设置'),
-              trailing: CloseButton(),
-            ),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
-              child: _QuickDanmakuTabs(),
-            ),
-            Expanded(
-              child: TabBarView(
-                children: [
-                  _list('appearance', [
-                    SettingsGroup(
-                      title: '显示效果',
-                      children: [
-                        _font(s),
-                        _opacity(s),
-                        _area(s),
-                        _lineHeight(s),
-                      ],
-                    ),
-                    SettingsGroup(
-                      title: '弹幕类型',
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.all(12),
-                          child: Wrap(
-                            spacing: 8,
-                            children: [
-                              _chip(
-                                '滚动',
-                                s.showScroll,
-                                (v) => s.copyWith(showScroll: v),
-                              ),
-                              _chip(
-                                '顶部',
-                                s.showTop,
-                                (v) => s.copyWith(showTop: v),
-                              ),
-                              _chip(
-                                '底部',
-                                s.showBottom,
-                                (v) => s.copyWith(showBottom: v),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ]),
-                  _list('playback', [
-                    SettingsGroup(
-                      title: '速度',
-                      children: [_duration(s), _followRate(s)],
-                    ),
-                    SettingsGroup(
-                      title: '校准与过滤',
-                      children: [
-                        _conversion(s),
-                        if (widget.onSources != null)
-                          ListTile(
-                            dense: true,
-                            leading: const Icon(Icons.manage_search_rounded),
-                            title: const Text('来源匹配'),
-                            onTap: widget.onSources,
-                          ),
-                        ListTile(
-                          leading: const Icon(Icons.sync_rounded),
-                          title: const Text('时间校准'),
-                          onTap: widget.onCalibrate,
-                        ),
-                        if (widget.onLocal != null)
-                          ListTile(
-                            dense: true,
-                            leading: const Icon(Icons.file_open_outlined),
-                            title: const Text('本地弹幕'),
-                            onTap: widget.onLocal,
-                          ),
-                        ListTile(
-                          leading: const Icon(Icons.block_rounded),
-                          title: const Text('关键词屏蔽'),
-                          onTap: _showRules,
-                        ),
-                      ],
-                    ),
-                  ]),
-                ],
-              ),
-            ),
-          ],
-        ),
-      );
-    }
+    if (widget.onCalibrate != null) return _playerPanel(s);
     final preferences = ref.watch(preferencesProvider);
     ref.watch(_sourceChanges);
     final sources = readDanmakuSources(preferences);
@@ -400,6 +302,78 @@ class _DanmakuSettingsPanelState extends ConsumerState<DanmakuSettingsPanel> {
     ]);
   }
 
+  Widget _playerPanel(DanmakuSettings s) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return ListView(
+      shrinkWrap: true,
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+      children: [
+        Row(
+          children: [
+            Expanded(child: Text('弹幕设置', style: theme.textTheme.titleMedium)),
+            PopupMenuButton<VoidCallback>(
+              tooltip: '更多弹幕选项',
+              onSelected: (action) => action(),
+              itemBuilder: (_) => [
+                PopupMenuItem(value: _showRules, child: const Text('关键词屏蔽')),
+                if (widget.onCalibrate case final action?)
+                  PopupMenuItem(value: action, child: const Text('时间校准')),
+                if (widget.onSources case final action?)
+                  PopupMenuItem(value: action, child: const Text('来源匹配')),
+                if (widget.onLocal case final action?)
+                  PopupMenuItem(value: action, child: const Text('本地弹幕')),
+              ],
+            ),
+            const CloseButton(),
+          ],
+        ),
+        Text('屏蔽类型', style: theme.textTheme.labelMedium),
+        Wrap(
+          spacing: 8,
+          runSpacing: 2,
+          children: [
+            _chip(
+              '滚动',
+              Icons.swap_horiz,
+              !s.showScroll,
+              (v) => s.copyWith(showScroll: !v),
+            ),
+            _chip(
+              '顶部',
+              Icons.vertical_align_top,
+              !s.showTop,
+              (v) => s.copyWith(showTop: !v),
+            ),
+            _chip(
+              '底部',
+              Icons.vertical_align_bottom,
+              !s.showBottom,
+              (v) => s.copyWith(showBottom: !v),
+            ),
+            _chip(
+              '彩色',
+              Icons.palette_outlined,
+              !s.showColor,
+              (v) => s.copyWith(showColor: !v),
+            ),
+          ],
+        ),
+        Divider(height: 16, color: colors.outlineVariant),
+        _opacity(s),
+        _area(s),
+        _font(s),
+        _duration(s),
+        ExpansionTile(
+          dense: true,
+          tilePadding: EdgeInsets.zero,
+          title: const Text('更多显示选项'),
+          children: [_lineHeight(s), _followRate(s), _conversion(s)],
+        ),
+      ],
+    );
+  }
+
   Widget _list(String key, List<Widget> children) => ListView(
     key: PageStorageKey('danmaku-$key'),
     padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
@@ -490,46 +464,92 @@ class _DanmakuSettingsPanelState extends ConsumerState<DanmakuSettingsPanel> {
     DanmakuSettings Function(double) next, {
     required IconData icon,
     bool enabled = true,
-  }) => Padding(
-    padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            if (widget.onCalibrate == null) ...[
+  }) {
+    final slider = Slider(
+      key: ValueKey(label),
+      value: value.clamp(min, max).toDouble(),
+      min: min,
+      max: max,
+      divisions: divisions,
+      padding: EdgeInsets.zero,
+      label: valueLabel,
+      semanticFormatterCallback: (_) => '$label $valueLabel',
+      onChanged: enabled ? (v) => unawaited(_update(next(v))) : null,
+    );
+    if (widget.onCalibrate != null) {
+      final style = Theme.of(context).textTheme.labelMedium;
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final inline =
+              constraints.maxWidth >= 280 &&
+              MediaQuery.textScalerOf(context).scale(14) <= 18;
+          final valueText = Text(valueLabel, style: style);
+          final labelText = Text(label, style: style);
+          final track = SliderTheme(
+            data: SliderTheme.of(context).copyWith(trackHeight: 3),
+            child: slider,
+          );
+          return inline
+              ? Row(
+                  children: [
+                    SizedBox(width: 98, child: labelText),
+                    Expanded(child: track),
+                    SizedBox(
+                      width: 64,
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: valueText,
+                      ),
+                    ),
+                  ],
+                )
+              : Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(child: labelText),
+                        valueText,
+                      ],
+                    ),
+                    track,
+                  ],
+                );
+        },
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
               Icon(icon, size: 20),
               const SizedBox(width: 12),
-            ],
-            Expanded(child: Text(label)),
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.secondaryContainer,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-                child: Text(
-                  valueLabel,
-                  style: Theme.of(context).textTheme.labelMedium,
+              Expanded(child: Text(label)),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.secondaryContainer,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 3,
+                  ),
+                  child: Text(
+                    valueLabel,
+                    style: Theme.of(context).textTheme.labelMedium,
+                  ),
                 ),
               ),
-            ),
-          ],
-        ),
-        Slider(
-          key: ValueKey(label),
-          value: value.clamp(min, max).toDouble(),
-          min: min,
-          max: max,
-          divisions: divisions,
-          padding: EdgeInsets.zero,
-          label: valueLabel,
-          onChanged: enabled ? (v) => unawaited(_update(next(v))) : null,
-        ),
-      ],
-    ),
-  );
+            ],
+          ),
+          slider,
+        ],
+      ),
+    );
+  }
 
   Widget _switch(
     String title,
@@ -546,10 +566,13 @@ class _DanmakuSettingsPanelState extends ConsumerState<DanmakuSettingsPanel> {
 
   Widget _chip(
     String title,
+    IconData icon,
     bool selected,
     DanmakuSettings Function(bool) next,
   ) => FilterChip(
     label: Text(title),
+    avatar: Icon(icon, size: 16),
+    showCheckmark: false,
     selected: selected,
     onSelected: (v) => unawaited(_update(next(v))),
   );
@@ -575,34 +598,6 @@ class _DanmakuSettingsPanelState extends ConsumerState<DanmakuSettingsPanel> {
     if (confirmed == true && mounted) {
       await _update(ref.read(danmakuSettingsProvider).restoreDefaults());
     }
-  }
-}
-
-class _QuickDanmakuTabs extends StatelessWidget {
-  const _QuickDanmakuTabs();
-
-  @override
-  Widget build(BuildContext context) {
-    final controller = DefaultTabController.of(context);
-    return AnimatedBuilder(
-      animation: controller,
-      builder: (context, _) => SizedBox(
-        width: double.infinity,
-        child: SegmentedButton<int>(
-          showSelectedIcon: false,
-          style: const ButtonStyle(
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            visualDensity: VisualDensity.compact,
-          ),
-          segments: const [
-            ButtonSegment(value: 0, label: Text('外观')),
-            ButtonSegment(value: 1, label: Text('播放')),
-          ],
-          selected: {controller.index},
-          onSelectionChanged: (value) => controller.animateTo(value.single),
-        ),
-      ),
-    );
   }
 }
 

@@ -19,10 +19,15 @@ class KazumiCatalogEntry {
     this.updated = '',
     this.archived = false,
     this.inspectedRule,
+    this.apiLevel,
+    this.website,
   });
   final String name, version, author, updated;
   final bool archived;
   final KazumiRule? inspectedRule;
+  final int? apiLevel;
+  final String? website;
+  bool get supported => apiLevel == null || (apiLevel! >= 1 && apiLevel! <= 9);
   String get updatedLabel {
     final milliseconds = int.tryParse(updated);
     if (milliseconds == null || milliseconds <= 0) return updated;
@@ -55,6 +60,16 @@ class KazumiRepository {
   final bool allowPublicFallback;
   static const defaultRepository =
       'https://raw.githubusercontent.com/Predidit/KazumiRules/main/index.json';
+  static const triomiRepository =
+      'https://raw.githubusercontent.com/HyperionHXH/triomi-anime-rules/main/catalog/index.json';
+
+  static const initialRepositories = {
+    triomiRepository: true,
+    defaultRepository: true,
+  };
+
+  static bool hasArchive(String? repository) =>
+      repository == triomiRepository || repository == defaultRepository;
 
   // Only byte-identical shipped rules may recover their historical origin.
   // A manually imported/edited rule never acquires repository trust by name.
@@ -84,12 +99,10 @@ class KazumiRepository {
     return null;
   }
 
-  /// Historical builds saved the retired third-party mirror before the
-  /// canonical catalog. Keep every saved repository, but never let map
-  /// insertion order make a lagging mirror the default view when the official
-  /// source is also enabled.
+  /// Prefer Triomi's synchronized catalog when enabled; preserve saved choices.
   static String? preferredEnabled(Iterable<String> enabled) {
     final repositories = enabled.toList();
+    if (repositories.contains(triomiRepository)) return triomiRepository;
     return repositories.contains(defaultRepository)
         ? defaultRepository
         : repositories.firstOrNull;
@@ -211,8 +224,14 @@ class KazumiRepository {
     return utf8.decode(bytes);
   }
 
-  Future<List<KazumiCatalogEntry>> load(String repository) async {
-    final raw = jsonDecode(await _download(normalize(repository)));
+  Future<List<KazumiCatalogEntry>> load(String repository) =>
+      _loadIndex(normalize(repository));
+
+  Future<List<KazumiCatalogEntry>> _loadIndex(
+    String url, {
+    bool archived = false,
+  }) async {
+    final raw = jsonDecode(await _download(url));
     if (raw is! List) throw const FormatException('Kazumi 仓库索引应为数组');
     final names = <String>{};
     return [
@@ -227,6 +246,13 @@ class KazumiRepository {
             version: '${entry['version']}',
             author: '${entry['author'] ?? ''}',
             updated: '${entry['lastUpdate'] ?? ''}',
+            apiLevel: int.tryParse('${entry['api'] ?? ''}'),
+            archived: archived,
+            website:
+                (url == triomiRepository || archived) &&
+                    entry['website'] is String
+                ? entry['website'] as String
+                : null,
           ),
     ];
   }
@@ -247,11 +273,19 @@ class KazumiRepository {
     bool Function()? isCancelled,
   }) async {
     final origin = normalize(repository);
-    if (origin != defaultRepository) {
-      throw StateError('此仓库没有已知的归档目录；可手动导入经过核对的规则');
-    }
     if (isCancelled?.call() == true) {
       return (entries: <KazumiCatalogEntry>[], failures: <String>[]);
+    }
+    if (origin == triomiRepository) {
+      final url = Uri.parse(origin).resolve('archive.json').toString();
+      final entries = await _loadIndex(url, archived: true);
+      return (
+        entries: isCancelled?.call() == true ? <KazumiCatalogEntry>[] : entries,
+        failures: <String>[],
+      );
+    }
+    if (origin != defaultRepository) {
+      throw StateError('此仓库没有已知的归档目录；可手动导入经过核对的规则');
     }
     final active = (await load(origin))
         .map((entry) => entry.name.toLowerCase())
@@ -339,6 +373,12 @@ class KazumiRepository {
     String repository,
     String name,
   ) async {
+    if (repository == triomiRepository) {
+      final url = Uri.parse(repository).resolve('archive.json').toString();
+      final entries = await _loadIndex(url, archived: true);
+      return entries.where((entry) => entry.name == name).firstOrNull ??
+          (throw StateError('刷新后的归档目录已无此规则'));
+    }
     if (repository != defaultRepository ||
         name.contains('/') ||
         name.contains(r'\')) {
@@ -436,6 +476,7 @@ class KazumiRepository {
     final entries = await load(origin);
     final results = <KazumiUpdateResult>[];
     for (final entry in entries) {
+      if (!entry.supported) continue;
       final id = KazumiRule.idForName(entry.name);
       if (existing.contains(id)) continue;
       try {
@@ -491,6 +532,9 @@ class KazumiRepository {
     KazumiCatalogEntry entry,
     SourceRow? old,
   ) async {
+    if (!entry.supported) {
+      throw StateError('需要 Kazumi API ${entry.apiLevel}，当前支持 API 1–9');
+    }
     if (old != null && originFor(old) != repository) {
       throw StateError('同名来源属于其他仓库或手动规则，拒绝覆盖；请先明确移除旧来源');
     }
@@ -563,9 +607,7 @@ class KazumiRepository {
         var entry = catalogs[origin]!
             .where((entry) => KazumiRule.idForName(entry.name) == old.id)
             .firstOrNull;
-        if (entry == null &&
-            origin == defaultRepository &&
-            old.ruleText != null) {
+        if (entry == null && hasArchive(origin) && old.ruleText != null) {
           final previous = KazumiRule.parse(
             old.ruleText!,
             allowDeprecated: true,
@@ -575,6 +617,9 @@ class KazumiRepository {
           }
         }
         if (entry == null) throw StateError('原仓库已无此规则，保留已安装来源');
+        if (!entry.supported) {
+          throw StateError('需要 Kazumi API ${entry.apiLevel}，当前支持 API 1–9');
+        }
         final comparison = compareVersions(entry.version, old.version ?? '');
         final newer = comparison > 0;
         if (update) await _install(origin, entry, old);

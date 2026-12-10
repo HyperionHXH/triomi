@@ -1,5 +1,9 @@
 # Triomi 主线执行清单
 
+## 当前增量：0.18.27 弹幕面板与番剧规则仓库
+
+播放器弹幕面板采用紧凑滑杆和类型屏蔽按钮。番剧规则默认浏览 Triomi 仓库，旧仓库配置和已安装规则保留。KazumiRules 现役和归档索引分别同步，自有规则独立维护。详见 [Triomi 番剧规则](https://github.com/HyperionHXH/triomi-anime-rules)。
+
 ## 当前增量：0.18.26 小说界面、下载与可靠性
 
 整合小说发现、书架、分卷及阅读器布局；小说下载按来源节流，限流时不影响其他来源。[Android 与 Windows 0.18.26 已发布](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.26)，安装包及更新清单已核验。详见 [CURRENT_STATUS](CURRENT_STATUS.md)。

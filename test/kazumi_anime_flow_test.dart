@@ -72,6 +72,51 @@ class _EmptySources extends SourceRegistryController {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('Triomi catalog skips newer API versions and only imports archived rules explicitly', () async {
+    const active = 'TriomiActive';
+    const archived = 'TriomiArchived';
+    final db = openTestDatabase();
+    final http = SecureFake((request) async {
+      final file = Uri.parse(request.url).pathSegments.last;
+      final Object body = switch (file) {
+        'index.json' => [
+          {'name': active, 'version': '1.1', 'api': 5},
+          {'name': 'Future', 'version': '1.0', 'api': 10},
+        ],
+        'archive.json' => [
+          {'name': archived, 'version': '1.1', 'api': 5},
+        ],
+        '$active.json' => {...rule(), 'name': active},
+        '$archived.json' => {...rule(), 'name': archived, 'deprecated': true},
+        _ => throw StateError('Unexpected download: $file'),
+      };
+      return SourceResponse(
+        statusCode: 200,
+        url: request.url,
+        body: jsonEncode(body),
+      );
+    });
+    final registry = SourceRegistry(
+      repository: SourceRepository(db),
+      http: http,
+    );
+    addTearDown(() async {
+      registry.dispose();
+      await db.close();
+    });
+    final client = KazumiRepository(registry);
+    const repository = KazumiRepository.triomiRepository;
+    expect((await client.installMissing(repository)).map((item) => item.name), [
+      active,
+    ]);
+    final archive = await client.loadArchived(repository);
+    expect(archive.entries.single.archived, isTrue);
+    final archivedId = KazumiRule.idForName(archived);
+    expect(await registry.repository.byId(archivedId), isNull);
+    await client.installLatest(repository, archived, archived: true);
+    expect((await registry.repository.byId(archivedId))!.enabled, isFalse);
+  });
+
   test('public acceleration still prioritizes canonical catalog and preserves custom origins', () async {
     final db = openTestDatabase();
     final http = SecureFake(
@@ -183,13 +228,13 @@ void main() {
       preferences.get<Map<dynamic, dynamic>>('kazumi.repositories'),
       isNull,
     );
-    expect(find.text('管理仓库 · 1'), findsOneWidget);
+    expect(find.text('管理仓库 · 2'), findsOneWidget);
     expect(
       http.requests
           .where((request) => request.url.endsWith('/index.json'))
           .single
           .url,
-      KazumiRepository.defaultRepository,
+      KazumiRepository.triomiRepository,
     );
     await tester.tap(find.byTooltip('添加仓库'));
     await tester.pumpAndSettle();
@@ -209,7 +254,7 @@ void main() {
     }
     expect(find.text('Manual rule'), findsOneWidget);
     expect(preferences.get<Object?>('kazumi.repositories'), {
-      KazumiRepository.defaultRepository: true,
+      ...KazumiRepository.initialRepositories,
       'https://manual.example/rules/index.json': true,
     });
     expect(
@@ -219,7 +264,7 @@ void main() {
           .url,
       'https://manual.example/rules/index.json',
     );
-    await tester.tap(find.text('管理仓库 · 2'));
+    await tester.tap(find.text('管理仓库 · 3'));
     await tester.pumpAndSettle();
     final removeCustom = removeRepository(
       'https://manual.example/rules/index.json',
@@ -228,12 +273,21 @@ void main() {
     await tester.ensureVisible(removeCustom);
     await tester.tap(removeCustom);
     await settleRepository();
-    expect(find.text('管理仓库 · 1'), findsOneWidget);
-    // Switching back to the official catalog inserts the incomplete-profile
-    // hint, but must not collapse repository management or hide its controls.
+    expect(find.text('管理仓库 · 2'), findsOneWidget);
+    final removeTriomi = removeRepository(KazumiRepository.triomiRepository);
+    await tester.pumpAndSettle();
+    await Scrollable.ensureVisible(tester.element(removeTriomi), alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.tap(removeTriomi);
+    await settleRepository();
+    expect(preferences.get<Map<dynamic, dynamic>>('kazumi.repositories'), {
+      KazumiRepository.defaultRepository: true,
+    });
     final removeOfficial = removeRepository(KazumiRepository.defaultRepository);
     expect(removeOfficial, findsOneWidget);
-    await tester.ensureVisible(removeOfficial);
+    await tester.pumpAndSettle();
+    await Scrollable.ensureVisible(tester.element(removeOfficial), alignment: .5);
+    await tester.pumpAndSettle();
     await tester.tap(removeOfficial);
     await settleRepository();
     expect(
