@@ -1,11 +1,13 @@
 # Triomi 当前状态
 
-## 0.18.27：弹幕面板与番剧规则（构建 232）
+## 0.18.27：弹幕面板与番剧规则（构建 232，已发布）
 
 - 播放器显示弹幕屏蔽类型及常用滑杆。关键词屏蔽、校准、匹配和本地 XML 集中在更多菜单。
 - 「番剧规则与来源 → 添加插件来源」优先显示 [Triomi 番剧规则](https://github.com/HyperionHXH/triomi-anime-rules)。已有自定义仓库配置可在「管理仓库」添加 Triomi。已安装规则继续从原仓库更新。归档单独浏览，导入后默认停用。API 10 规则在本版仅展示。
 
 规则同步任务已通过。目录含 13 条现役规则和 77 条归档。Android API 35 覆盖安装后实测目录、归档、Blender 来源安装与《HERO》播放。Windows 原生播放器用本地视频验证弹幕面板和菜单。定向回归 68 项通过，改动范围静态分析无问题。
+
+标签构建与正式发布流程均通过。Android APK、Windows MSI、ZIP 和更新清单已回下载，SHA-256 均与发布清单一致。Android 版本为 0.18.27（232），签名证书与 0.18.26 一致，128 项 Mihon ABI 检查通过。Windows ZIP 内 466 个文件与更新清单一致。[标签构建](https://github.com/HyperionHXH/triomi/actions/runs/48491578264) · [正式发布流程](https://github.com/HyperionHXH/triomi/actions/runs/48493133982) · [正式附件](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.27)
 
 ## 0.18.26：小说界面、下载与可靠性（构建 231，已发布并完成公开核验）
 
