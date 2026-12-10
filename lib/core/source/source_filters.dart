@@ -31,6 +31,7 @@ String sourceContentLabel(bool? nsfw) => switch (nsfw) {
 String sourceLanguage(String value) => value.trim().toLowerCase().replaceAll('_', '-');
 String sourceLanguageLabel(String value) => switch (value) {
   '' => '未知语言',
+  'local' => '本地',
   'all' => '多语言 (all)',
   'zh' => '中文 (zh)',
   _ => value,

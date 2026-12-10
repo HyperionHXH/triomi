@@ -15,6 +15,7 @@ import '../detail/chapter_download_picker.dart';
 import '../discover/widgets/media_item_card.dart';
 import '../downloads/data/download_providers.dart';
 import '../downloads/data/download_repository.dart';
+import '../local/local_manga_source.dart';
 import '../manga/manga_item_actions.dart';
 import '../search/search_page.dart';
 import '../sources/source_account_entries.dart';
@@ -1011,7 +1012,7 @@ class LibraryPageState extends ConsumerState<LibraryPage> {
               onPressed: _assignSelected,
               icon: const Icon(Icons.folder_outlined),
             ),
-            if (_scopedSelection().any((key) => key.$1 != 'local-comic'))
+            if (_scopedSelection().any((key) => !isLocalMangaSourceId(key.$1)))
               IconButton(
                 tooltip: '下载',
                 onPressed: _downloadSelected,
@@ -1350,7 +1351,7 @@ class LibraryPageState extends ConsumerState<LibraryPage> {
       final item = await repository.itemByKey(key.$1, key.$2);
       if (!mounted) return;
       if (item == null || item.type != widget.type) continue;
-      if (item.sourceId == 'local-comic') {
+      if (isLocalMangaSourceId(item.sourceId)) {
         unavailable++;
         continue;
       }

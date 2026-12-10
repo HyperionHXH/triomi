@@ -80,13 +80,13 @@ void main() {
       final file = Uri.parse(request.url).pathSegments.last;
       final Object body = switch (file) {
         'index.json' => [
-          {'name': active, 'version': '1.1', 'api': 5},
-          {'name': 'Future', 'version': '1.0', 'api': 10},
+          {'name': active, 'version': '1.1', 'api': 10},
+          {'name': 'Future', 'version': '1.0', 'api': 11},
         ],
         'archive.json' => [
           {'name': archived, 'version': '1.1', 'api': 5},
         ],
-        '$active.json' => {...rule(), 'name': active},
+        '$active.json' => {...rule(), 'name': active, 'api': '10'},
         '$archived.json' => {...rule(), 'name': archived, 'deprecated': true},
         _ => throw StateError('Unexpected download: $file'),
       };
@@ -286,7 +286,10 @@ void main() {
     final removeOfficial = removeRepository(KazumiRepository.defaultRepository);
     expect(removeOfficial, findsOneWidget);
     await tester.pumpAndSettle();
-    await Scrollable.ensureVisible(tester.element(removeOfficial), alignment: .5);
+    await Scrollable.ensureVisible(
+      tester.element(removeOfficial),
+      alignment: .5,
+    );
     await tester.pumpAndSettle();
     await tester.tap(removeOfficial);
     await settleRepository();

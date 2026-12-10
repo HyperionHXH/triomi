@@ -202,8 +202,10 @@ void main() {
     final custom = '${temporary.path}/custom-source';
     final targetRoot = '${temporary.path}/custom-target';
     await prefs.set('downloads.storageRootPath', custom);
+    await prefs.set('localManga.rootPath', '$custom/manga');
     await prefs.set('setup.onboarding.state', 'pending');
     await restoredPrefs.set('downloads.storageRootPath', targetRoot);
+    await restoredPrefs.set('localManga.rootPath', '$targetRoot/manga');
     await restoredPrefs.set('setup.onboarding.state', 'complete');
     for (final base in [custom, temporary.path]) {
       final media = await Directory('$base/downloads/chapter')
@@ -243,6 +245,7 @@ void main() {
     );
     final settings = payload['settingsValues'] as Map;
     expect(settings.containsKey('downloads.storageRootPath'), isFalse);
+    expect(settings.containsKey('localManga.rootPath'), isFalse);
     expect(settings.containsKey('setup.onboarding.state'), isFalse);
     await service(target, restoredPrefs).importFromFile(backup.path);
     final restored = await target.select(target.downloads).get();
@@ -256,6 +259,7 @@ void main() {
       isTrue,
     );
     expect(restoredPrefs.get<String>('downloads.storageRootPath'), targetRoot);
+    expect(restoredPrefs.get<String>('localManga.rootPath'), '$targetRoot/manga');
     expect(restoredPrefs.get<String>('setup.onboarding.state'), 'complete');
   });
 

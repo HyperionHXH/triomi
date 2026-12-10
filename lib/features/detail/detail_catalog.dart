@@ -249,12 +249,14 @@ class _ChapterCatalogState extends ConsumerState<_ChapterCatalog> {
                   : enabled
                   ? () => unawaited(widget.onSelected(index))
                   : null;
-              final download = _ChapterDownloadStatus(
-                chapter: chapter,
-                index: index,
-                status: entry?.status,
-                onPressed: _downloadAction(index, entry),
-              );
+              final download = isLocalMangaSourceId(widget.item.sourceId)
+                  ? null
+                  : _ChapterDownloadStatus(
+                      chapter: chapter,
+                      index: index,
+                      status: entry?.status,
+                      onPressed: _downloadAction(index, entry),
+                    );
               final date = _chapterDate(chapter);
               final details = [
                 if (!_novel && date != null) date,

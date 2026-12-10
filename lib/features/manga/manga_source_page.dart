@@ -5,10 +5,13 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:path/path.dart' as p;
 
 import '../../core/db/app_database.dart' hide MediaItemRow;
 import '../../core/models/media_item.dart';
 import '../../core/models/media_type.dart';
+import '../../core/models/source_exception.dart';
+import '../../core/platform/platform_channel.dart';
 import '../../core/router/app_router.dart';
 import '../../core/source/http_client.dart';
 import '../../core/source/mihon_source.dart';
@@ -17,10 +20,13 @@ import '../../core/source/source_providers.dart';
 import '../../core/source/source_registry.dart';
 import '../../core/source/tag_search.dart';
 import '../../core/storage/preferences.dart';
+import '../../core/storage/storage_paths.dart';
 import '../../core/widgets/scroll_pagination.dart';
 import '../discover/manga_feed_repository.dart';
 import '../discover/widgets/media_item_card.dart';
 import '../library/batch_collection_page.dart';
+import '../local/local_comic_library_page.dart';
+import '../local/local_manga_source.dart';
 import '../sources/sources_page.dart';
 import 'manga_extension_details_page.dart';
 import 'manga_filter_snapshot.dart';
@@ -94,7 +100,7 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
       widget.query.isNotEmpty ||
       widget.initialTags.isNotEmpty ||
       widget.listing == 'search';
-  String? _error, _filterError;
+  String? _error, _filterError, _localRootPath;
   SourceRequestCancellation? _request, _filterRequest;
 
   String get _filtersKey => 'manga.source.filters.${widget.sourceId}';
@@ -186,10 +192,11 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
     super.dispose();
   }
 
-  void _toast(String message) {
+  void _toast(String message, {SnackBarAction? action}) {
     if (mounted) {
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(message)));
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(message), action: action));
     }
   }
 
@@ -308,8 +315,13 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
           );
       if (loaded == null || owner.cancelled) return;
       final result = loaded.result, source = loaded.source;
+      String? localRootPath;
+      if (source is LocalMangaSource) {
+        localRootPath = source.lastResolvedRootPath ?? await source.localRootPath();
+      }
       if (!mounted || epoch != _epoch) return;
       setState(() {
+        if (localRootPath != null) _localRootPath = localRootPath;
         if (reset) _items.clear();
         final ids = _items.map((item) => item.remoteId).toSet();
         final added = result.items
@@ -331,8 +343,31 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
       });
     } on Object catch (error) {
       if (mounted && epoch == _epoch) {
+        final activeSource = ref
+            .read(sourcesProvider)
+            .asData
+            ?.value
+            .entries
+            .where(
+              (e) =>
+                  e.descriptor.id == sourceId &&
+                  e.descriptor.type == MediaType.manga,
+            )
+            .firstOrNull
+            ?.source;
+        final message = error is SourceException
+            ? (activeSource is LocalMangaSource &&
+                      error.type != SourceErrorType.permission &&
+                      error.message != null &&
+                      error.message!.isNotEmpty
+                  ? error.message!
+                  : error.userMessage)
+            : '$error';
         setState(() {
-          _error = '$error';
+          if (activeSource is LocalMangaSource) {
+            _localRootPath = activeSource.lastResolvedRootPath;
+          }
+          _error = message;
           _retryReset = reset;
         });
       }
@@ -641,11 +676,101 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
     unawaited(_load(reset: true));
   }
 
+  bool get _canPickLocalRoot =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+
+  Future<void> _chooseLocalMangaRoot() async {
+    final String? picked;
+    try {
+      picked = await platformChannel.pickDirectory();
+    } on Object catch (_) {
+      if (!mounted) return;
+      _toast(
+        '无法打开目录选择器',
+        action: SnackBarAction(
+          label: '重试',
+          onPressed: () => unawaited(_chooseLocalMangaRoot()),
+        ),
+      );
+      return;
+    }
+    if (!mounted || picked == null || picked.trim().isEmpty) return;
+    final trimmed = picked.trim();
+    if (trimmed.startsWith('content://') || !p.isAbsolute(trimmed)) {
+      _toast('所选目录不支持直接扫描');
+      return;
+    }
+    final normalized = storagePathIdentity(trimmed);
+    await _saveLocalMangaRoot(normalized);
+  }
+
+  Future<void> _saveLocalMangaRoot(String normalized) async {
+    final prefs = ref.read(preferencesProvider);
+    final previous = prefs.get<String>(localMangaRootPathKey);
+    try {
+      await prefs.set(localMangaRootPathKey, normalized);
+      await prefs.flush();
+    } on Object catch (_) {
+      try {
+        if (previous == null) {
+          await prefs.remove(localMangaRootPathKey);
+        } else {
+          await prefs.set(localMangaRootPathKey, previous);
+        }
+      } catch (_) {}
+      if (!mounted) return;
+      setState(() {});
+      _toast(
+        '本地目录保存失败',
+        action: SnackBarAction(
+          label: '重试',
+          onPressed: () => unawaited(_saveLocalMangaRoot(normalized)),
+        ),
+      );
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _localRootPath = null);
+    await _load(reset: true);
+  }
+
+  Future<void> _resetLocalMangaRoot() async {
+    final prefs = ref.read(preferencesProvider);
+    final previous = prefs.get<String>(localMangaRootPathKey);
+    try {
+      await prefs.remove(localMangaRootPathKey);
+      await prefs.flush();
+    } on Object catch (_) {
+      try {
+        if (previous != null) {
+          await prefs.set(localMangaRootPathKey, previous);
+        }
+      } catch (_) {}
+      if (!mounted) return;
+      setState(() {});
+      _toast(
+        '恢复默认目录失败',
+        action: SnackBarAction(
+          label: '重试',
+          onPressed: () => unawaited(_resetLocalMangaRoot()),
+        ),
+      );
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _localRootPath = null);
+    await _load(reset: true);
+  }
+
   Future<void> _action(String value, SourceEntry? entry) async {
     final sourceId = widget.sourceId, epoch = _epoch;
     switch (value) {
       case 'refresh':
         await _load(reset: true);
+      case 'local-root':
+        await _chooseLocalMangaRoot();
+      case 'local-root-reset':
+        await _resetLocalMangaRoot();
       case 'save':
         if (entry != null) await _saveSearch(entry);
       case 'web':
@@ -718,6 +843,13 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
             .toList() ??
         <MangaFeedRow>[];
     final searchable = entry?.enabled == true && source is SearchProvider;
+    final hasCustomLocalRoot =
+        (ref
+                    .watch(preferencesProvider)
+                    .get<String>(localMangaRootPathKey) ??
+                '')
+            .trim()
+            .isNotEmpty;
     return Scaffold(
       appBar: AppBar(
         title: Text(
@@ -732,7 +864,17 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
               onPressed: searchable ? () => unawaited(_openSearch()) : null,
               icon: const Icon(Icons.search),
             ),
-          if (entry != null)
+          if (entry != null && source is LocalMangaSource)
+            IconButton(
+              tooltip: '本地导入库',
+              icon: const Icon(Icons.folder_open_outlined),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const LocalComicLibraryPage(),
+                ),
+              ),
+            ),
+          if (entry != null && source is! LocalMangaSource)
             IconButton(
               tooltip: mangaSourceSettingsLabel(entry),
               icon: const Icon(Icons.settings_outlined),
@@ -761,6 +903,16 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
             onSelected: (value) => unawaited(_action(value, entry)),
             itemBuilder: (_) => [
               const PopupMenuItem(value: 'refresh', child: Text('刷新目录')),
+              if (source is LocalMangaSource && _canPickLocalRoot)
+                const PopupMenuItem(
+                  value: 'local-root',
+                  child: Text('选择漫画目录'),
+                ),
+              if (source is LocalMangaSource && hasCustomLocalRoot)
+                const PopupMenuItem(
+                  value: 'local-root-reset',
+                  child: Text('恢复默认目录'),
+                ),
               if (entry?.enabled == true &&
                   _listing == 'search' &&
                   _tags.isEmpty)
@@ -779,13 +931,17 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
             child: Text(
-              '${entry?.descriptor.lang ?? '语言未知'} · ${entry == null
-                  ? '来源不可用，配置保留'
-                  : !entry.enabled
-                  ? '已停用'
-                  : searchable
-                  ? '搜索仅限此来源'
-                  : '此来源不支持搜索，可浏览频道'}',
+              source is LocalMangaSource
+                  ? '离线目录 · ${_localRootPath ?? source.lastResolvedRootPath ?? 'downloads/local'}'
+                  : '${entry?.descriptor.lang ?? '语言未知'} · ${entry == null
+                      ? '来源不可用，配置保留'
+                      : !entry.enabled
+                      ? '已停用'
+                      : searchable
+                      ? '搜索仅限此来源'
+                      : '此来源不支持搜索，可浏览频道'}',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ),
@@ -963,6 +1119,20 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
                                     ),
                                     child: const Text('重试当前来源'),
                                   ),
+                                  if (source is LocalMangaSource &&
+                                      _canPickLocalRoot)
+                                    TextButton(
+                                      onPressed: () =>
+                                          unawaited(_chooseLocalMangaRoot()),
+                                      child: const Text('更换漫画目录'),
+                                    ),
+                                  if (source is LocalMangaSource &&
+                                      hasCustomLocalRoot)
+                                    TextButton(
+                                      onPressed: () =>
+                                          unawaited(_resetLocalMangaRoot()),
+                                      child: const Text('恢复默认目录'),
+                                    ),
                                   if (source is MihonSource)
                                     TextButton(
                                       onPressed: () => _editFilters(entry!),
@@ -982,8 +1152,59 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
                       SliverFillRemaining(
                         hasScrollBody: false,
                         child: Center(
-                          child: Text(
-                            _submitted ? '此来源没有返回作品' : '输入关键词，搜索当前来源',
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: source is LocalMangaSource &&
+                                    _listing != 'search'
+                                ? Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Text('未发现本地漫画'),
+                                      const SizedBox(height: 8),
+                                      Text(
+                                        '目录：${_localRootPath ?? source.lastResolvedRootPath ?? 'downloads/local'}\n每个子目录一部作品，内含图片目录或 ZIP/CBZ。',
+                                        textAlign: TextAlign.center,
+                                        style: Theme.of(
+                                          context,
+                                        ).textTheme.bodySmall,
+                                      ),
+                                      const SizedBox(height: 12),
+                                      Wrap(
+                                        spacing: 8,
+                                        children: [
+                                          FilledButton.tonal(
+                                            onPressed: () =>
+                                                unawaited(_load(reset: true)),
+                                            child: const Text('刷新目录'),
+                                          ),
+                                          if (_canPickLocalRoot)
+                                            OutlinedButton(
+                                              onPressed: () => unawaited(
+                                                _chooseLocalMangaRoot(),
+                                              ),
+                                              child: const Text('选择漫画目录'),
+                                            ),
+                                          OutlinedButton(
+                                            onPressed: () =>
+                                                Navigator.of(context).push(
+                                                  MaterialPageRoute<void>(
+                                                    builder: (_) =>
+                                                        const LocalComicLibraryPage(),
+                                                  ),
+                                                ),
+                                            child: const Text('本地导入库'),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  )
+                                : Text(
+                                    _submitted
+                                        ? (source is LocalMangaSource
+                                              ? '没有匹配的本地漫画'
+                                              : '此来源没有返回作品')
+                                        : '输入关键词，搜索当前来源',
+                                  ),
                           ),
                         ),
                       ),

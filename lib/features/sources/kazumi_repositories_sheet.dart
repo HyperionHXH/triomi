@@ -526,7 +526,7 @@ class _KazumiRepositoriesSheetState
                 child: ListView(
                   children: [
                     Text(
-                      'Kazumi api 1–9 · 网站验证需手动完成',
+                      'Kazumi API 1–${KazumiRule.maxApiLevel}',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                     if (_archived) const Text('归档规则由上游停用，新安装默认停用。'),

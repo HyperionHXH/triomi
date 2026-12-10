@@ -10,10 +10,12 @@ import '../../core/source/mihon_source.dart';
 import '../../core/source/source_registry.dart';
 import '../../core/source/source_website.dart';
 import '../../core/source/windows_source_session.dart';
+import '../local/local_comic_library_page.dart';
+import '../local/local_manga_source.dart';
 import '../sources/sources_page.dart';
 import 'windows_mihon_settings_page.dart';
 
-enum MangaSourceAction { settings, browser, session }
+enum MangaSourceAction { settings, browser, session, localImport }
 
 String mangaSourceSettingsLabel(SourceEntry entry) =>
     entry.source is MihonSource ? '插件来源设置' : '规则与来源设置';
@@ -36,6 +38,13 @@ Future<void> performMangaSourceAction(
 
   try {
     final source = entry.source;
+    if (action == MangaSourceAction.localImport) {
+      await Navigator.push(
+        context,
+        MaterialPageRoute<void>(builder: (_) => const LocalComicLibraryPage()),
+      );
+      return;
+    }
     if (action == MangaSourceAction.settings && source is! MihonSource) {
       await Navigator.push(
         context,
@@ -120,6 +129,13 @@ Future<MangaSourceAction?> showMangaSourceActionMenu(
                 Navigator.pop(sheetContext);
                 onExtensionDetails();
               },
+            ),
+          if (entry.source is LocalMangaSource)
+            ListTile(
+              leading: const Icon(Icons.folder_open_outlined),
+              title: const Text('本地导入库'),
+              onTap: () =>
+                  Navigator.pop(sheetContext, MangaSourceAction.localImport),
             ),
           ListTile(
             leading: const Icon(Icons.settings_outlined),

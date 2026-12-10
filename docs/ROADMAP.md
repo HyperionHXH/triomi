@@ -1,5 +1,11 @@
 # Triomi 主线执行清单
 
+## 0.18.28：本地漫画、弹幕密度与规则兼容
+
+内置「本地来源」（`local-manga`）挂载至「漫画 → 浏览」，优先直接扫描本地专属目录 `localManga.rootPath`（不追加 `downloads/local`），未设置时回退 `<应用下载根>/local/` 及平台默认目录（Android 11+ 下 `Android/data` 受文件管理器访问限制，USB/非 root `adb` 验收已证明，系统任意目录仍用现有 SAF 导入）：子目录作作品，自动识别 `cover.*` 或首话首图，图片目录与 `.zip`/`.cbz` 作章节（忽略包内目录、自然排序、刷新重扫），流式有界单页解码并防符号链接循环与路径穿越；保留既有手动复制导入与普通来源行为。验证结果见 [CURRENT_STATUS](CURRENT_STATUS.md)。
+便携备份不迁移设备专属 `localManga.rootPath`，导入保留目标设备已有目录。定向 74 项通过，7 个 Dart 文件静态分析无问题。
+自建叽哔与海星规则已在 Android 和 Windows 实站实播。叽哔实播视频含博彩类赞助文案；海星曾出现分片请求失败。两者均为用户主动添加的来源，不能据此视作无广告或稳定服务。
+
 ## 当前增量：0.18.27 弹幕面板与番剧规则仓库
 
 播放器弹幕面板采用紧凑滑杆和类型屏蔽按钮。番剧规则默认浏览 Triomi 仓库，旧仓库配置和已安装规则保留。KazumiRules 现役和归档索引分别同步，自有规则独立维护。详见 [Triomi 番剧规则](https://github.com/HyperionHXH/triomi-anime-rules)。

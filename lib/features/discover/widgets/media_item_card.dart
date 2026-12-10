@@ -14,6 +14,8 @@ import '../../../core/storage/cover_store.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/widgets/source_network_image.dart';
+import '../../local/local_archive_image.dart';
+import '../../local/local_manga_source.dart';
 
 /// 响应式作品集合：发现用封面网格，其他页面保留窄屏列表。
 ///
@@ -461,13 +463,35 @@ class _MediaCoverState extends ConsumerState<MediaCover> {
   bool _checkingLocal = false;
   int _localGeneration = 0;
 
+  static String? _tryLocalFilePath(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null ||
+        uri.scheme != 'file' ||
+        uri.host.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        !uri.path.startsWith('/')) {
+      return null;
+    }
+    try {
+      return uri.toFilePath();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static bool _isLocalScheme(String url) =>
+      url.startsWith('file:') ||
+      url.startsWith('${LocalArchiveImageUri.scheme}:');
+
   void _prepare() {
     final generation = ++_localGeneration;
     final url = widget.url;
     if (url == null ||
         url.isEmpty ||
+        _isLocalScheme(url) ||
         const BangumiRoutePolicy().isPublicCover(url)) {
-      // Public covers read disk through the shared image provider itself.
+      // Public covers and local file/archive covers read disk directly.
       _displayedUrl = url == '' ? null : url;
       _localBytes = null;
       _checkingLocal = false;
@@ -499,7 +523,9 @@ class _MediaCoverState extends ConsumerState<MediaCover> {
   @override
   void didUpdateWidget(MediaCover oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.url != widget.url) _prepare();
+    if (oldWidget.url != widget.url || oldWidget.sourceId != widget.sourceId) {
+      _prepare();
+    }
   }
 
   @override
@@ -518,13 +544,6 @@ class _MediaCoverState extends ConsumerState<MediaCover> {
     if (value == null || (_checkingLocal && !widget.keepFrame)) {
       return placeholder;
     }
-    final http = ref.watch(sourceHttpClientProvider);
-    final local = _localBytes;
-    final network = SourceNetworkImage(
-      value,
-      http: http,
-      sourceId: widget.sourceId,
-    );
     Widget image(ImageProvider provider, {ImageErrorWidgetBuilder? onError}) =>
         Image(
           image: provider,
@@ -536,6 +555,39 @@ class _MediaCoverState extends ConsumerState<MediaCover> {
               : Stack(fit: StackFit.expand, children: [placeholder, child]),
           errorBuilder: onError ?? (_, _, _) => placeholder,
         );
+    if (_isLocalScheme(value)) {
+      if (!isLocalMangaSourceId(widget.sourceId)) return placeholder;
+      final archiveUri = LocalArchiveImageUri.tryParse(value);
+      if (archiveUri != null) {
+        if (widget.sourceId != localMangaSourceId) return placeholder;
+        return image(
+          ResizeImage(
+            LocalArchiveImage(
+              archiveUri,
+              source: activeLocalMangaSource(ref),
+            ),
+            width: 480,
+            policy: ResizeImagePolicy.fit,
+          ),
+        );
+      }
+      final filePath = _tryLocalFilePath(value);
+      if (filePath == null) return placeholder;
+      return image(
+        ResizeImage(
+          LocalFileImage(filePath),
+          width: 480,
+          policy: ResizeImagePolicy.fit,
+        ),
+      );
+    }
+    final http = ref.watch(sourceHttpClientProvider);
+    final local = _localBytes;
+    final network = SourceNetworkImage(
+      value,
+      http: http,
+      sourceId: widget.sourceId,
+    );
     return local == null
         ? image(network)
         : image(MemoryImage(local), onError: (_, _, _) => image(network));

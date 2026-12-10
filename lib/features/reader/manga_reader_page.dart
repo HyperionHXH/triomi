@@ -25,6 +25,8 @@ import '../downloads/data/download_repository.dart';
 import '../library/data/library_providers.dart';
 import '../library/data/library_repository.dart';
 import '../library/data/merged_manga_repository.dart';
+import '../local/local_archive_image.dart';
+import '../local/local_manga_source.dart';
 import '../tracking/data/tracking_providers.dart';
 import 'manga_layout.dart';
 import 'manga_page_buffer.dart';
@@ -756,7 +758,9 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
   /// Warm a rolling window of upcoming chapters as soon as the reader opens.
   /// Sequential transfers leave the visible page's decoder and cache alone.
   Future<void> _preloadNeighbour() async {
-    if (!mounted || !_foreground || _item.sourceId == 'local-comic') return;
+    if (!mounted || !_foreground || isLocalMangaSourceId(_item.sourceId)) {
+      return;
+    }
     final upcoming = <Chapter>[];
     var index = _chapterIndex;
     for (var step = 0; step < 2; step++) {
@@ -2034,7 +2038,15 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
     SourceHttpClient http,
   ) {
     final buffer = _pageBuffer;
-    final ImageProvider provider = url.startsWith('file://')
+    final archiveUri = sourceId == localMangaSourceId
+        ? LocalArchiveImageUri.tryParse(url)
+        : null;
+    final ImageProvider provider = archiveUri != null
+        ? LocalArchiveImage(
+            archiveUri,
+            source: activeLocalMangaSource(ref),
+          )
+        : url.startsWith('file://')
         ? FileImage(File(storageFilePath(Uri.parse(url).toFilePath())))
         : !url.contains('://')
         ? FileImage(File(storageFilePath(url)))

@@ -18,6 +18,8 @@ import 'windows_source_session.dart';
 
 /// Kazumi XPath and API-mode protocol. Rules never execute scripts.
 class KazumiRule {
+  static const maxApiLevel = 10;
+
   KazumiRule._(this.raw, this.descriptor, this.searchApi, this.chapterApi);
   final Map<String, dynamic> raw;
   final SourceDescriptor descriptor;
@@ -59,9 +61,9 @@ class KazumiRule {
     final api = int.tryParse('${decoded['api'] ?? '1'}');
     if (api == null ||
         api < 1 ||
-        api > 9 ||
+        api > maxApiLevel ||
         (decoded['type'] ?? 'anime') != 'anime') {
-      throw const RuleFormatException('当前支持 Kazumi api 1–9 的番剧规则');
+      throw const RuleFormatException('当前支持 Kazumi API 1–$maxApiLevel 的番剧规则');
     }
     final searchMode = decoded['searchMode'] ?? 'xpath';
     final chapterMode = decoded['chapterMode'] ?? 'xpath';

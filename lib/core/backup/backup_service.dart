@@ -148,6 +148,7 @@ class BackupService {
     'sources.seededBuiltins',
     'manga.updates.downloadIds',
     'downloads.storageRootPath',
+    'localManga.rootPath',
     'backup.schedule.',
     'export.directory',
     'sync.webdav.config',
@@ -470,11 +471,15 @@ class BackupService {
                 // Hosts without a documents-directory bridge can still export
                 // network covers; import requires a real writable cache.
               }
+              final isHttp =
+                  url.startsWith('http://') || url.startsWith('https://');
               final bytes = cached != null
                   ? await cached.readAsBytes()
-                  : await SourceTransferProgress().run(
+                  : isHttp
+                  ? await SourceTransferProgress().run(
                       () => http.fetchBytes(url, sourceId: item.sourceId),
-                    );
+                    )
+                  : const <int>[];
               checkBackupCancellation();
               if (bytes.isNotEmpty) {
                 final name =

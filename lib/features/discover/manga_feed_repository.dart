@@ -10,6 +10,7 @@ import '../../core/models/media_type.dart';
 import '../../core/source/mihon_source.dart';
 import '../../core/source/source_api.dart';
 import '../../core/source/source_registry.dart';
+import '../local/local_manga_source.dart';
 import '../manga/manga_filter_snapshot.dart';
 
 bool isLatestMangaFeed(DiscoverFeed feed) =>
@@ -203,6 +204,9 @@ class MangaFeedRepository {
       items = await source.discover(feed, page: page);
     } else {
       throw StateError('来源不支持此目录操作');
+    }
+    if (source is LocalMangaSource) {
+      return (items: items, hasMore: false);
     }
     // Legacy JS/rule list APIs expose no hasNextPage. An empty page ends them;
     // never apply an APK-specific guessed page size to these adapters.

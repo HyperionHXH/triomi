@@ -27,7 +27,9 @@ class KazumiCatalogEntry {
   final KazumiRule? inspectedRule;
   final int? apiLevel;
   final String? website;
-  bool get supported => apiLevel == null || (apiLevel! >= 1 && apiLevel! <= 9);
+  bool get supported =>
+      apiLevel == null ||
+      (apiLevel! >= 1 && apiLevel! <= KazumiRule.maxApiLevel);
   String get updatedLabel {
     final milliseconds = int.tryParse(updated);
     if (milliseconds == null || milliseconds <= 0) return updated;
@@ -533,7 +535,9 @@ class KazumiRepository {
     SourceRow? old,
   ) async {
     if (!entry.supported) {
-      throw StateError('需要 Kazumi API ${entry.apiLevel}，当前支持 API 1–9');
+      throw StateError(
+        '需要 Kazumi API ${entry.apiLevel}，当前支持 API 1–${KazumiRule.maxApiLevel}',
+      );
     }
     if (old != null && originFor(old) != repository) {
       throw StateError('同名来源属于其他仓库或手动规则，拒绝覆盖；请先明确移除旧来源');
@@ -618,7 +622,9 @@ class KazumiRepository {
         }
         if (entry == null) throw StateError('原仓库已无此规则，保留已安装来源');
         if (!entry.supported) {
-          throw StateError('需要 Kazumi API ${entry.apiLevel}，当前支持 API 1–9');
+          throw StateError(
+            '需要 Kazumi API ${entry.apiLevel}，当前支持 API 1–${KazumiRule.maxApiLevel}',
+          );
         }
         final comparison = compareVersions(entry.version, old.version ?? '');
         final newer = comparison > 0;

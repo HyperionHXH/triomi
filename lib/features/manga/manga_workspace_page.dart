@@ -14,6 +14,7 @@ import '../../core/storage/preferences.dart';
 import '../discover/manga_feed_repository.dart';
 import '../library/library_page.dart';
 import '../library/manga_updates_page.dart';
+import '../local/local_manga_source.dart';
 import '../search/search_page.dart';
 import '../sources/source_account_entries.dart';
 import '../sources/sources_page.dart';
@@ -213,7 +214,12 @@ class _MangaSourcesState extends ConsumerState<_MangaSources> {
                                 entry.descriptor.id,
                               )),
                     )
-                    .toList();
+                    .toList()
+                  ..sort((a, b) {
+                    final aLocal = a.source is LocalMangaSource ? 0 : 1;
+                    final bLocal = b.source is LocalMangaSource ? 0 : 1;
+                    return aLocal.compareTo(bLocal);
+                  });
                 final failures = snapshot.failures
                     .where(
                       (entry) =>
@@ -260,6 +266,12 @@ class _MangaSourcesState extends ConsumerState<_MangaSources> {
                                     (entry.source as MihonSource).packageName,
                                 enabled: entry.enabled,
                               )
+                            : entry.source is LocalMangaSource
+                            ? Icon(
+                                entry.enabled
+                                    ? Icons.folder_outlined
+                                    : Icons.pause_circle_outline,
+                              )
                             : Icon(
                                 entry.enabled
                                     ? Icons.language
@@ -268,11 +280,14 @@ class _MangaSourcesState extends ConsumerState<_MangaSources> {
                         title: Text(entry.descriptor.name),
                         subtitle: Text(
                           [
-                            if (entry.descriptor.lang.isNotEmpty)
+                            if (entry.source is! LocalMangaSource &&
+                                entry.descriptor.lang.isNotEmpty)
                               entry.descriptor.lang,
                             if (!entry.enabled) '已停用',
                             if (entry.enabled)
-                              entry.source is SearchProvider
+                              entry.source is LocalMangaSource
+                                  ? '本地文件夹 · 离线'
+                                  : entry.source is SearchProvider
                                   ? '在线搜索 / 浏览'
                                   : '在线目录',
                           ].join(' · '),
