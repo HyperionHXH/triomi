@@ -138,7 +138,7 @@ void main() {
         expect(find.byTooltip('本地导入库'), findsOneWidget);
         await tester.pumpAndSettle();
 
-        await captureIosDeviceEvidence('local_manga_documents_root');
+        await captureIosDeviceEvidence('local-manga-documents-root');
 
         // Covers and pages must decode through the real iOS file/archive IO.
         final cover = await _decode(
@@ -169,7 +169,7 @@ void main() {
         tester.widget<Slider>(find.byType(Slider)).onChanged!(2);
         await tester.pump(const Duration(milliseconds: 300));
         expect(find.text('2/2'), findsOneWidget);
-        await captureIosDeviceEvidence('local_manga_cbz_reader');
+        await captureIosDeviceEvidence('local-manga-cbz-reader');
         expect(
           await LibraryRepository(db).chapterPositionOf(
             localMangaSourceId,
