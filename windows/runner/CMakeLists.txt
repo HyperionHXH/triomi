@@ -22,6 +22,7 @@ add_executable(${BINARY_NAME} WIN32
   "windows_update_install.cpp"
   "windows_system_media.cpp"
   "windows_content_updates.cpp"
+  "windows_local_novels.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
   "Runner.rc"
   "runner.exe.manifest"

@@ -1242,6 +1242,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           remoteId: _item.remoteId,
           chapter: chapter,
           position: position.inSeconds.toDouble(),
+          isComplete: _chapterCompleted,
+          totalUnits: _duration > Duration.zero
+              ? _duration.inSeconds.toDouble()
+              : null,
         );
         return subject;
       });

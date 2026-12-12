@@ -391,6 +391,8 @@ extension PersistentMigration on SourceMigrationRepository {
                       copied.containsKey(mapped) ? row.position : 0,
                     ),
                     visitedAt: row.visitedAt,
+                    isComplete: Value(row.isComplete),
+                    totalUnits: Value(row.totalUnits),
                   ),
                 );
           }

@@ -702,12 +702,8 @@ class LibraryPageState extends ConsumerState<LibraryPage> {
         ? (_selected.contains(key) ? '已选' : '未选')
         : [
             if (view.entry.pinned) '置顶',
-            if (widget.type == MediaType.manga)
-              view.entry.status == 'done' && view.entry.unreadCount == 0
-                  ? '已读'
-                  : view.entry.progress > 0
-                  ? '阅读中'
-                  : '未读',
+            if (widget.type == MediaType.manga && view.entry.status != 'done')
+              view.entry.progress > 0 ? '阅读中' : '未读',
             if (view.entry.unreadCount > 0) '${view.entry.unreadCount} 未读',
             if (_downloadedKeys.contains(key)) '已下载',
             if (view.entry.progress > 0)
@@ -730,6 +726,7 @@ class LibraryPageState extends ConsumerState<LibraryPage> {
             key: ValueKey((item.sourceId, item.remoteId, widget.type)),
             item: item,
             sourceName: label,
+            isRead: view.entry.status == 'done' && view.entry.unreadCount == 0,
             badge: badge.isEmpty ? null : badge,
             onTap: tap,
             onLongPress: longPress,
@@ -738,6 +735,7 @@ class LibraryPageState extends ConsumerState<LibraryPage> {
             key: ValueKey((item.sourceId, item.remoteId, widget.type)),
             item: item,
             sourceName: label,
+            isRead: view.entry.status == 'done' && view.entry.unreadCount == 0,
             badge: badge.isEmpty ? null : badge,
             onTap: tap,
             onLongPress: longPress,

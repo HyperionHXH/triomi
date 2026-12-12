@@ -16,6 +16,7 @@ import 'package:triomi/features/downloads/data/image_download_checkpoint.dart';
 import 'package:triomi/features/downloads/downloads_page.dart';
 import 'package:triomi/features/library/data/library_providers.dart';
 import 'package:triomi/features/library/data/library_repository.dart';
+import 'package:triomi/features/library/data/reading_progress.dart';
 import 'package:triomi/features/novel/reader/novel_reader_page.dart';
 import 'package:triomi/features/player/player_page.dart';
 import 'package:triomi/features/reader/manga_reader_page.dart';
@@ -129,6 +130,9 @@ Future<void> _mount(
   _LocalLibrary? library,
   ValueChanged<Object?>? onRoute,
   bool? notificationVisible,
+  bool unified = false,
+  Map<(String, String, String, String), ChapterReadingProgress> reading =
+      const {},
 }) async {
   tester.view.physicalSize = const Size(1200, 1800);
   tester.view.devicePixelRatio = 1;
@@ -138,7 +142,11 @@ Future<void> _mount(
     routes: [
       GoRoute(
         path: '/',
-        builder: (_, _) => DownloadsPage(type: type),
+        builder: (_, _) => DownloadsPage(
+          type: unified
+              ? null
+              : type ?? groups.firstOrNull?.type ?? MediaType.anime,
+        ),
       ),
       for (final path in [
         AppRoutes.reader,
@@ -159,6 +167,7 @@ Future<void> _mount(
     ProviderScope(
       overrides: [
         downloadsProvider.overrideWith(() => queue),
+        readingProgressProvider.overrideWith((ref) => Stream.value(reading)),
         downloadGroupsProvider.overrideWith(
           (ref) => stream ?? Stream.value(groups),
         ),
@@ -204,6 +213,83 @@ Future<void> _openDetails(WidgetTester tester, Finder trigger) async {
 }
 
 void main() {
+  testWidgets('media tabs search titles independently and never mix results', (
+    tester,
+  ) async {
+    await _mount(
+      tester,
+      queue: _Queue(),
+      unified: true,
+      groups: [
+        for (final type in MediaType.values)
+          _group(type, [_entry(1, DownloadStatus.done, type: type)]),
+      ],
+    );
+    expect(find.text('Work anime'), findsOneWidget);
+    expect(find.text('Work manga'), findsNothing);
+    await tester.enterText(find.byType(TextField), ' missing ');
+    await tester.pumpAndSettle();
+    expect(find.text('没有匹配的作品'), findsOneWidget);
+    await tester.tap(find.text('漫画'));
+    await tester.pumpAndSettle();
+    expect(find.text('Work manga'), findsOneWidget);
+    expect(find.text('Work anime'), findsNothing);
+    await tester.enterText(find.byType(TextField), 'WORK MANGA');
+    await tester.pumpAndSettle();
+    expect(find.text('Work manga'), findsOneWidget);
+    await tester.tap(find.text('追番'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      ' missing ',
+    );
+    expect(find.text('没有匹配的作品'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '  WORK ANIME  ');
+    await tester.pumpAndSettle();
+    expect(find.text('Work anime'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'read downloaded chapters fade and partial chapters retain page position',
+    (tester) async {
+      await _mount(
+        tester,
+        queue: _Queue(),
+        type: MediaType.manga,
+        groups: [
+          _group(MediaType.manga, [
+            _entry(1, DownloadStatus.done),
+            _entry(2, DownloadStatus.done),
+          ]),
+        ],
+        reading: {
+          ('work-source', 'work-manga', 'chapter-source', 'actual/1'):
+              const ChapterReadingProgress(isComplete: true),
+          (
+            'work-source',
+            'work-manga',
+            'chapter-source',
+            'actual/2',
+          ): ChapterReadingProgress(
+            position: 3,
+            totalUnits: 20,
+            visitedAt: DateTime(2026),
+            chapterTitle: 'Chapter 2',
+          ),
+        },
+      );
+      await _expand(tester);
+      final completed = tester.widget<Text>(find.text('Chapter 1'));
+      final unread = tester.widget<Text>(find.text('Chapter 2'));
+      expect(completed.style!.color!.a, closeTo(0.45, 0.01));
+      expect(unread.style?.color?.a ?? 1, 1);
+      expect(find.textContaining('4 / 20'), findsWidgets);
+      expect(find.byTooltip('打开章节'), findsNWidgets(2));
+      expect(find.text('已读完'), findsNothing);
+      expect(find.textContaining('1/2 页'), findsNothing);
+    },
+  );
   testWidgets(
     'denied notification visibility warns without claiming downloads stopped',
     (tester) async {
@@ -368,7 +454,9 @@ void main() {
       await _tapVisible(tester, find.byTooltip('继续此作品'));
       await _tapVisible(tester, find.byTooltip('重试此作品').first);
       expect(queue.actions, [('pause', 1), ('pause', 2), ('resume', 3)]);
-      expect(queue.retryScopes, [(null, ('work-source', 'work-manga'))]);
+      expect(queue.retryScopes, [
+        (MediaType.manga, ('work-source', 'work-manga')),
+      ]);
       expect(find.text('Chapter 1'), findsNothing);
     },
   );
@@ -564,6 +652,7 @@ void main() {
         tester,
         queue: _Queue(),
         groups: [],
+        type: MediaType.manga,
         stream: updates.stream,
         library: library,
         onRoute: (args) => routed = args,

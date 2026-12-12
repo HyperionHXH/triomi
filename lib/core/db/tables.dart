@@ -211,6 +211,12 @@ class Histories extends Table {
   /// Manga display region: 0 = whole image, 1 = left half, 2 = right half.
   IntColumn get mangaPart => integer().withDefault(const Constant(0))();
 
+  /// Chapter finished at its actual end. Explicit manga read state wins.
+  BoolColumn get isComplete => boolean().withDefault(const Constant(false))();
+
+  /// Total countable units: anime seconds, manga pages, novel layout blocks.
+  RealColumn get totalUnits => real().nullable()();
+
   /// 产生该记录的设备标识（多设备同步时用于冲突判断）。
   TextColumn get device => text().nullable()();
 

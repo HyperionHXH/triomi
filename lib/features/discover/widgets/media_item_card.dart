@@ -231,11 +231,13 @@ class MediaItemCard extends StatelessWidget {
     this.onLongPress,
     this.badge,
     this.showMetadata = true,
+    this.isRead = false,
   });
 
   final MediaItem item;
   final String sourceName;
   final bool showMetadata;
+  final bool isRead;
   final VoidCallback? onTap;
 
   /// 长按行为（书架用它做「移出书架」）。
@@ -296,7 +298,9 @@ class MediaItemCard extends StatelessWidget {
               semanticsLabel: item.title,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurface,
+                color: isRead
+                    ? theme.colorScheme.onSurface.withValues(alpha: 0.45)
+                    : theme.colorScheme.onSurface,
                 fontSize: 13,
                 height: 1.4,
                 fontWeight: AppTypography.medium,
@@ -338,11 +342,13 @@ class MediaItemRow extends StatelessWidget {
     this.onLongPress,
     this.badge,
     this.showMetadata = true,
+    this.isRead = false,
   });
 
   final MediaItem item;
   final String sourceName;
   final bool showMetadata;
+  final bool isRead;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
   final String? badge;
@@ -387,7 +393,11 @@ class MediaItemRow extends StatelessWidget {
                     semanticsLabel: item.title,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodyMedium,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: isRead
+                          ? theme.colorScheme.onSurface.withValues(alpha: 0.45)
+                          : null,
+                    ),
                   ),
                   if (showMetadata &&
                       (sourceName.isNotEmpty ||
@@ -562,10 +572,7 @@ class _MediaCoverState extends ConsumerState<MediaCover> {
         if (widget.sourceId != localMangaSourceId) return placeholder;
         return image(
           ResizeImage(
-            LocalArchiveImage(
-              archiveUri,
-              source: activeLocalMangaSource(ref),
-            ),
+            LocalArchiveImage(archiveUri, source: activeLocalMangaSource(ref)),
             width: 480,
             policy: ResizeImagePolicy.fit,
           ),

@@ -149,6 +149,8 @@ void main() {
     await service(preferences).importFromBytes(_backup());
     await db.customStatement('DROP TABLE backup_import_journals');
     await db.customStatement('ALTER TABLE histories DROP COLUMN manga_part');
+    await db.customStatement('ALTER TABLE histories DROP COLUMN is_complete');
+    await db.customStatement('ALTER TABLE histories DROP COLUMN total_units');
     await db.customStatement('ALTER TABLE categories DROP COLUMN hidden');
     await db.customStatement('ALTER TABLE categories DROP COLUMN rules_json');
     await db.customStatement('ALTER TABLE categories DROP COLUMN module');

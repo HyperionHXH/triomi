@@ -573,10 +573,6 @@ void main() {
         [3, 10],
       );
       await reveal(tester, 1);
-      expect(
-        find.descendant(of: row(1), matching: find.textContaining('已读完')),
-        findsOneWidget,
-      );
       final completed = tester.widget<Text>(
         find.descendant(of: row(1), matching: find.text('Second chapter')),
       );
@@ -597,10 +593,6 @@ void main() {
       expect(
         find.descendant(of: row(2), matching: find.byIcon(Icons.download_done)),
         findsOneWidget,
-      );
-      expect(
-        find.descendant(of: row(2), matching: find.textContaining('已读完')),
-        findsNothing,
       );
       expect(harness.site.contentCalls, 0);
       await harness.close();

@@ -1,5 +1,18 @@
 # Triomi 主线执行清单
 
+## 0.19.0 下载与历史
+
+- [x] 下载与历史分媒体浏览、作品名搜索。
+- [x] 下载章节显示阅读位置，已读内容淡化文字。
+- [x] Android API 35 与 Windows 原生界面验收，322 项定向回归及静态检查。
+- [ ] 发布与附件核验。
+
+本地小说 TXT、EPUB 和阅读段间距一同发布，保留现有数据与文件。
+
+## 本地小说与阅读排版（未发布）
+
+已接入 TXT 和可重排 EPUB，复用小说书架、进度和完整便携备份。排版参考 [Readium](https://readium.org/css/docs/CSS12-user_prefs.html) 与 [KOReader](https://koreader.rocks/user_guide/zh_Hans.html)，加入独立段间距，保留 EPUB 行内强调。后续可选：排版预设、目录标记当前章和返回原阅读位置。验收见 [CURRENT_STATUS](CURRENT_STATUS.md)。
+
 ## 0.18.28：本地漫画、弹幕密度与规则兼容
 
 内置「本地来源」（`local-manga`）挂载至「漫画 → 浏览」，优先直接扫描本地专属目录 `localManga.rootPath`（不追加 `downloads/local`），未设置时回退 `<应用下载根>/local/` 及平台默认目录（Android 11+ 下 `Android/data` 受文件管理器访问限制，USB/非 root `adb` 验收已证明，系统任意目录仍用现有 SAF 导入）：子目录作作品，自动识别 `cover.*` 或首话首图，图片目录与 `.zip`/`.cbz` 作章节（忽略包内目录、自然排序、刷新重扫），流式有界单页解码并防符号链接循环与路径穿越；保留既有手动复制导入与普通来源行为。验证结果见 [CURRENT_STATUS](CURRENT_STATUS.md)。

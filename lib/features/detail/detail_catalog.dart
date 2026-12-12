@@ -189,6 +189,7 @@ class _ChapterCatalogState extends ConsumerState<_ChapterCatalog> {
   Widget _rows(
     List<int>? indices,
     Map<String, DownloadEntry> entries,
+    Map<(String, String, String, String), ChapterReadingProgress> progress,
   ) => StreamBuilder<List<MangaChapterStateRow>>(
     stream: _chapterStates,
     builder: (context, states) => StreamBuilder<List<HistoryRow>>(
@@ -233,7 +234,16 @@ class _ChapterCatalogState extends ConsumerState<_ChapterCatalog> {
                   chapter.sourceId == widget.item.sourceId &&
                   _selectable.contains(chapter.remoteId) &&
                   _selected.contains(chapter.remoteId);
-              final read = !_novel && chapterState?.isRead == true;
+              final reading =
+                  progress[(
+                    widget.item.sourceId,
+                    widget.item.remoteId,
+                    chapter.sourceId,
+                    chapter.remoteId,
+                  )];
+              final read =
+                  chapterState?.isRead == true || reading?.isComplete == true;
+              final readingLabel = reading?.label(widget.item.type);
               final enabled =
                   widget.canOpen &&
                   (!chapter.locked || _novel) &&
@@ -263,9 +273,10 @@ class _ChapterCatalogState extends ConsumerState<_ChapterCatalog> {
                 if (current) '上次读到',
                 if (chapter.locked) '锁定章节',
                 if (!_novel && chapterState?.bookmarked == true) '书签',
-                if (!_novel && !read && history != null)
+                if (!read && readingLabel != null)
+                  readingLabel
+                else if (!_novel && !read && history != null)
                   '第 ${history.position.toInt() + 1} 页${chapterState?.totalPages == null ? '' : ' / ${chapterState!.totalPages} 页'}',
-                if (read) '已读完',
               ];
               final volume = chapter.volumeTitle?.trim();
               final previousVolume = offset == 0
@@ -356,6 +367,9 @@ class _ChapterCatalogState extends ConsumerState<_ChapterCatalog> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final progress =
+        ref.watch(readingProgressProvider).asData?.value ??
+        const <(String, String, String, String), ChapterReadingProgress>{};
     final downloads = ref.watch(downloadGroupsProvider).asData?.value;
     final entries = <String, DownloadEntry>{
       for (final group in downloads ?? const <DownloadGroup>[])
@@ -435,10 +449,10 @@ class _ChapterCatalogState extends ConsumerState<_ChapterCatalog> {
                 ),
               ),
             ),
-            if (_volume == volume.key) _rows(volume.value, entries),
+            if (_volume == volume.key) _rows(volume.value, entries, progress),
           ]
         else
-          _rows(null, entries),
+          _rows(null, entries, progress),
       ],
     );
   }

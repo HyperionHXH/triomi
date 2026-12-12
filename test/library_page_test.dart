@@ -109,6 +109,19 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  libraryTest('已读漫画标题淡化并保留正常操作', (tester) async {
+    await repository.addToLibrary(manga);
+    await repository.setMangaRead({
+      (manga.sourceId, manga.remoteId),
+    }, read: true);
+    await pumpLibrary(tester);
+    final title = tester.widget<Text>(find.text(manga.title));
+    expect(title.style!.color!.a, closeTo(0.45, 0.01));
+    await tester.longPress(find.text(manga.title));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('标记未读'), findsOneWidget);
+  });
+
   libraryTest('漫画书库和独立搜索的筛选不含管理入口且修改自动保留', (tester) async {
     await repository.addToLibrary(manga);
     await pumpLibrary(tester);

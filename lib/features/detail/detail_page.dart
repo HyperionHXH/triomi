@@ -31,6 +31,7 @@ import '../downloads/data/download_repository.dart';
 import '../library/data/anime_identity_repository.dart';
 import '../library/data/library_providers.dart';
 import '../library/data/library_repository.dart';
+import '../library/data/reading_progress.dart';
 import '../library/merged_manga_page.dart';
 import '../library/missing_source_actions.dart';
 import '../library/source_migration_page.dart';

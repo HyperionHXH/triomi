@@ -26,6 +26,8 @@ import '../../library/data/library_repository.dart';
 import '../../reader/windows_reader_fullscreen.dart';
 import '../../tracking/data/tracking_providers.dart';
 import '../data/lk/lk_source.dart';
+import '../local/local_novel_image.dart';
+import '../local/local_novel_library.dart';
 import 'chapter_font.dart';
 import 'novel_blocks.dart';
 import 'novel_reader_settings.dart';
@@ -37,11 +39,13 @@ class NovelReaderArgs {
     required this.item,
     required this.chapters,
     required this.initialIndex,
+    this.localBook,
   });
 
   final MediaItem item;
   final List<Chapter> chapters;
   final int initialIndex;
+  final LocalNovelBook? localBook;
 }
 
 /// 小说阅读器：左右翻页、卡片翻页与上下滚动，共享稳定的正文位置。
@@ -119,6 +123,7 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
   MediaItem get _item => widget.args.item;
   List<Chapter> get _chapters => widget.args.chapters;
   Chapter get _chapter => _chapters[_chapterIndex];
+  LocalNovelBook? get _localBook => widget.args.localBook;
 
   @override
   void initState() {
@@ -136,7 +141,9 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
     WidgetsBinding.instance.addObserver(this);
     _positions.itemPositions.addListener(_onScrollPositionsChanged);
     _libraryRepository = ref.read(libraryRepositoryProvider);
-    _trackingReporter = ref.read(progressReporterProvider);
+    if (_localBook == null) {
+      _trackingReporter = ref.read(progressReporterProvider);
+    }
     _chapterIndex = widget.args.initialIndex.clamp(
       0,
       widget.args.chapters.length - 1,
@@ -278,6 +285,7 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
     final blocks = ReaderContentParser.parse(
       bodyHtml: _localized(raw.html),
       bodyText: _localized(raw.text),
+      preserveEmphasis: _localBook != null,
     );
     if (mounted) setState(() => _blocks = blocks);
   }
@@ -309,46 +317,49 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
     }
 
     try {
-      // 离线优先：下载过的章节直接读本地正文（不依赖来源可用）。
-      final downloadRepository = ref.read(downloadRepositoryProvider);
       final saved = await _libraryRepository.chapterPositionOf(
         _item.sourceId,
         _item.remoteId,
         chapter.remoteId,
       );
       if (!mounted || seq != _requestSeq) return;
-      final local = await downloadRepository.localChapterContent(
-        chapter.sourceId,
-        chapter.remoteId,
-      );
-      if (!mounted || seq != _requestSeq) return;
+      final ChapterContent? downloaded;
       final ChapterContent content;
-      if (local != null && !local.isEmpty) {
-        content = local;
+      if (_localBook case final book?) {
+        downloaded = null;
+        content = await book.readChapter(chapter);
       } else {
-        final snapshot = await ref.read(sourcesProvider.future);
+        downloaded = await ref
+            .read(downloadRepositoryProvider)
+            .localChapterContent(chapter.sourceId, chapter.remoteId);
         if (!mounted || seq != _requestSeq) return;
-        final entry = snapshot.entries
-            .where((candidate) => candidate.descriptor.id == _item.sourceId)
-            .firstOrNull;
-        if (entry == null || !entry.enabled) {
-          throw StateError('来源已停用或移除，本章没有本地缓存');
+        if (downloaded != null && !downloaded.isEmpty) {
+          content = downloaded;
+        } else {
+          final snapshot = await ref.read(sourcesProvider.future);
+          if (!mounted || seq != _requestSeq) return;
+          final entry = snapshot.entries
+              .where((candidate) => candidate.descriptor.id == _item.sourceId)
+              .firstOrNull;
+          if (entry == null || !entry.enabled) {
+            throw StateError('来源已停用或移除，本章没有本地缓存');
+          }
+          final provider = entry.source;
+          if (provider is! ContentProvider) {
+            throw StateError('来源没有提供正文能力');
+          }
+          content = await provider.content(chapter);
         }
-        final provider = entry.source;
-        if (provider is! ContentProvider) {
-          throw StateError('来源没有提供正文能力');
-        }
-        content = await provider.content(chapter);
       }
       if (!mounted || seq != _requestSeq) return;
       final raw = (html: content.html ?? '', text: content.text ?? '');
       if (raw.html.trim().isEmpty && raw.text.trim().isEmpty) {
-        throw StateError('本章没有取到正文，请重试或切换来源');
+        throw StateError(_localBook == null ? '本章没有取到正文，请重试或切换来源' : '本章没有正文');
       }
       _rawContent = raw;
       if (content.fontFamily != null &&
           content.fontData == null &&
-          local != null) {
+          downloaded != null) {
         throw StateError('旧下载缺少章节专用字体，请联网重新下载后阅读');
       }
       _sourceFont = content.fontData == null
@@ -359,6 +370,7 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
       final blocks = ReaderContentParser.parse(
         bodyHtml: _localized(raw.html),
         bodyText: _localized(raw.text),
+        preserveEmphasis: _localBook != null,
       );
       if (mounted) {
         setState(() {
@@ -466,10 +478,11 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
       return Future<void>.value();
     }
     final percent = _percent.clamp(0, 100);
+    final complete = _atExactEnd;
     final chapter = _chapter;
     final position = _readingPosition;
     final paragraph = _progressParagraph;
-    final sourceFuture = commit && mounted && !_disposing
+    final sourceFuture = _localBook == null && commit && mounted && !_disposing
         ? ref.read(sourcesProvider.future)
         : null;
     return _saveQueue = _saveQueue.then((_) async {
@@ -484,6 +497,8 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
           remoteId: _item.remoteId,
           chapter: chapter,
           position: position,
+          isComplete: complete,
+          totalUnits: _blocks.length.toDouble(),
         );
         // 进度上报（追踪服务）：尽力而为，失败不影响阅读。
         unawaited(
@@ -562,17 +577,24 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
     return page.elements.isEmpty ? 0 : page.elements.first.blockIndex;
   }
 
+  /// Exact end, not a rounded percentage: the last layout block is fully
+  /// visible, or the final paged page is reached.
+  bool get _atExactEnd {
+    if (_blocks.isEmpty) return false;
+    if (_settings.mode == NovelReadingMode.scroll) {
+      return _positions.itemPositions.value.any(
+        (position) =>
+            position.index == _blocks.length - 1 &&
+            position.itemTrailingEdge <= 1 &&
+            position.itemTrailingEdge > 0,
+      );
+    }
+    return _pages.isNotEmpty && _pageIndex >= _pages.length - 1;
+  }
+
   int get _percent {
     if (_settings.mode == NovelReadingMode.scroll) {
-      if (_blocks.isNotEmpty &&
-          _positions.itemPositions.value.any(
-            (position) =>
-                position.index == _blocks.length - 1 &&
-                position.itemTrailingEdge <= 1 &&
-                position.itemTrailingEdge > 0,
-          )) {
-        return 100;
-      }
+      if (_atExactEnd) return 100;
       return _blocks.isEmpty
           ? 0
           : (_readingPosition / _blocks.length * 100).round().clamp(0, 100);
@@ -984,6 +1006,7 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
         final layoutKey =
             '$_chapterIndex|${_settings.mode}|'
             '${_settings.fontSize}|${_settings.lineHeight}|${_settings.pageMargin}|'
+            '${_settings.paragraphSpacing}|'
             '${_settings.zhMode.name}|${UserFontStore.instance.renderFamily(_settings.fontFamily) ?? 'default'}|'
             '${_sourceFont ?? 'default'}|'
             '${contentWidth.round()}x${contentHeight.round()}';
@@ -1002,7 +1025,7 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
               headingStyle: _headingStyle(context),
               pageWidth: contentWidth,
               pageHeight: contentHeight,
-              spacing: _settings.fontSize * 0.8,
+              spacing: _settings.paragraphGap,
             ),
           );
           _pageIndex = readerPageForPosition(_pages, _blocks, anchor);
@@ -1142,6 +1165,7 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
     settings: _settings,
     sourceId: _item.sourceId,
     sourceFont: _sourceFont,
+    localBook: _localBook,
   );
 
   void _handlePageTap(TapUpDetails details) {
@@ -1217,12 +1241,13 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
                 ),
                 itemCount: _blocks.length,
                 separatorBuilder: (context, index) =>
-                    SizedBox(height: _settings.fontSize * 0.5),
+                    SizedBox(height: _settings.paragraphGap),
                 itemBuilder: (context, index) => _BlockView(
                   block: _blocks[index],
                   settings: _settings,
                   sourceId: _item.sourceId,
                   sourceFont: _sourceFont,
+                  localBook: _localBook,
                 ),
               ),
             ),
@@ -1436,6 +1461,18 @@ TextStyle readerTextStyle(TextStyle base, String? sourceFont) =>
     (sourceFont == null ? base : base.copyWith(fontFamily: sourceFont))
         .copyWith(inherit: false);
 
+Widget _readerText(
+  String text,
+  TextStyle style,
+  List<ReaderEmphasis> emphasis,
+) => emphasis.isEmpty
+    ? Text(text, style: style, textScaler: TextScaler.noScaling)
+    : Text.rich(
+        ReaderEmphasis.span(text, emphasis),
+        style: style,
+        textScaler: TextScaler.noScaling,
+      );
+
 /// 一页内容：文本片段与插图的纵向排布。
 class _PageContent extends ConsumerWidget {
   const _PageContent({
@@ -1443,10 +1480,12 @@ class _PageContent extends ConsumerWidget {
     required this.settings,
     required this.sourceId,
     this.sourceFont,
+    this.localBook,
   });
   final ReaderPage page;
   final NovelReaderSettings settings;
   final String sourceId;
+  final LocalNovelBook? localBook;
 
   /// 来源要求的正文字体（轻书架 B7），有值时优先于用户设置。
   final String? sourceFont;
@@ -1455,48 +1494,54 @@ class _PageContent extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final http = ref.watch(sourceHttpClientProvider);
     final children = <Widget>[];
     for (var index = 0; index < page.elements.length; index++) {
       final element = page.elements[index];
       if (index > 0) {
-        children.add(SizedBox(height: settings.fontSize * 0.8));
+        children.add(SizedBox(height: settings.paragraphGap));
       }
       switch (element) {
-        case TextElement(:final text, :final heading):
+        case TextElement(:final text, :final heading, :final emphasis):
           children.add(
-            Text(
+            _readerText(
               text,
-              textScaler: TextScaler.noScaling,
-              style: _style(
+              _style(
                 heading
                     ? settings.headingStyle(context)
                     : settings.paragraphStyle(context),
               ),
+              emphasis,
             ),
           );
         case IllustrationElement(:final block, :final heightPx):
+          final local = localBook == null
+              ? null
+              : LocalNovelImage.forUrl(localBook!, block.url);
           children.add(
             ClipRRect(
               borderRadius: const BorderRadius.all(Radius.circular(8)),
               child: GestureDetector(
                 onTap: () => unawaited(
-                  showImageViewer(
-                    context,
-                    imageUrl: block.url,
-                    sourceId: sourceId,
-                  ),
+                  local != null
+                      ? local.show(context)
+                      : showImageViewer(
+                          context,
+                          imageUrl: block.url,
+                          sourceId: sourceId,
+                        ),
                 ),
                 child: SizedBox(
                   width: double.infinity,
                   height: heightPx,
                   child: Image(
-                    image: SourceNetworkImage(
-                      block.url,
-                      http: http,
-                      sourceId: sourceId,
-                    ),
-                    fit: BoxFit.cover,
+                    image:
+                        local ??
+                        SourceNetworkImage(
+                          block.url,
+                          http: ref.watch(sourceHttpClientProvider),
+                          sourceId: sourceId,
+                        ),
+                    fit: local == null ? BoxFit.cover : BoxFit.contain,
                     errorBuilder: (context, error, stack) => Container(
                       color: settings.theme.background.withValues(alpha: 0.5),
                       alignment: Alignment.center,
@@ -1546,11 +1591,13 @@ class _BlockView extends ConsumerWidget {
     required this.settings,
     required this.sourceId,
     this.sourceFont,
+    this.localBook,
   });
 
   final ReaderBlock block;
   final NovelReaderSettings settings;
   final String sourceId;
+  final LocalNovelBook? localBook;
 
   /// 来源要求的正文字体（轻书架 B7），有值时优先于用户设置。
   final String? sourceFont;
@@ -1565,26 +1612,33 @@ class _BlockView extends ConsumerWidget {
         textScaler: TextScaler.noScaling,
         style: _style(settings.headingStyle(context)),
       ),
-      ParagraphBlock(:final text, :final firstLineIndent) => Text(
-        firstLineIndent ? '　　$text' : text,
-        textScaler: TextScaler.noScaling,
-        style: _style(settings.paragraphStyle(context)),
-      ),
+      ParagraphBlock(:final text, :final firstLineIndent, :final emphasis) =>
+        _readerText(
+          firstLineIndent ? '　　$text' : text,
+          _style(settings.paragraphStyle(context)),
+          firstLineIndent && emphasis.isNotEmpty
+              ? ReaderEmphasis.cut(emphasis, 0, text.length, indent: 2)
+              : emphasis,
+        ),
       IllustrationBlock(:final url, :final aspectRatio) => ClipRRect(
         borderRadius: const BorderRadius.all(Radius.circular(8)),
         child: GestureDetector(
           onTap: () => unawaited(
-            showImageViewer(context, imageUrl: url, sourceId: sourceId),
+            localBook == null
+                ? showImageViewer(context, imageUrl: url, sourceId: sourceId)
+                : LocalNovelImage.forUrl(localBook!, url).show(context),
           ),
           child: AspectRatio(
             aspectRatio: aspectRatio,
             child: Image(
-              image: SourceNetworkImage(
-                url,
-                http: ref.watch(sourceHttpClientProvider),
-                sourceId: sourceId,
-              ),
-              fit: BoxFit.cover,
+              image: localBook != null
+                  ? LocalNovelImage.forUrl(localBook!, url)
+                  : SourceNetworkImage(
+                      url,
+                      http: ref.watch(sourceHttpClientProvider),
+                      sourceId: sourceId,
+                    ),
+              fit: localBook == null ? BoxFit.cover : BoxFit.contain,
               errorBuilder: (context, error, stack) => Container(
                 color: settings.theme.background.withValues(alpha: 0.5),
                 alignment: Alignment.center,
@@ -1816,6 +1870,16 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                     divisions: 12,
                     onChanged: (next) =>
                         _change(value.copyWith(lineHeight: next)),
+                  ),
+                ),
+                _section(
+                  '段间距 ${value.paragraphSpacing.toStringAsFixed(1)}',
+                  Slider(
+                    value: value.paragraphSpacing,
+                    max: 1.5,
+                    divisions: 15,
+                    onChanged: (next) =>
+                        _change(value.copyWith(paragraphSpacing: next)),
                   ),
                 ),
                 _section(

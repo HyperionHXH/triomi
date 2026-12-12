@@ -288,44 +288,61 @@ void main() {
     },
   );
 
-  test('WebDAV reset-only state preserves another device flags through backup', () async {
-    final futureReset = DateTime.utc(2100);
-    await reset(a, one, futureReset);
-    await service(a, one).sync();
-    await service(b, two).sync();
-    final resetOnly = await state(b);
-    expect(resetOnly.historyResetAt?.toUtc(), futureReset);
-    expect(resetOnly.updatedAt.toUtc(),
-      DateTime.fromMillisecondsSinceEpoch(0, isUtc: true));
+  test(
+    'WebDAV reset-only state preserves another device flags through backup',
+    () async {
+      final futureReset = DateTime.utc(2100);
+      await reset(a, one, futureReset);
+      await service(a, one).sync();
+      await service(b, two).sync();
+      final resetOnly = await state(b);
+      expect(resetOnly.historyResetAt?.toUtc(), futureReset);
+      expect(
+        resetOnly.updatedAt.toUtc(),
+        DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      );
 
-    BackupService backup(AppDatabase database) => BackupService(
-      database: database,
-      preferences: memoryPreferences(),
-      http: FakeHttpClient((_) async => throw StateError('Unexpected HTTP')),
-    );
-    final exported = await backup(b).exportFixtureBytes(includeCovers: false);
-    final c = openTestDatabase();
-    addTearDown(c.close);
-    final third = LibraryRepository(c);
-    await visit(c, third, _old);
-    await third.setChapterRead(sourceId: 'manga-a', itemRemoteId: 'work',
-      chapters: [_chapter], read: true);
-    await third.setChapterBookmarked(sourceId: 'manga-a', itemRemoteId: 'work',
-      chapters: [_chapter], bookmarked: true);
-    await third.recordMangaChapterPageCount(sourceId: 'manga-a', itemRemoteId: 'work',
-      chapter: _chapter, totalPages: 20);
-    final before = await state(c);
-    expect(before.updatedAt.isBefore(futureReset), isTrue);
+      BackupService backup(AppDatabase database) => BackupService(
+        database: database,
+        preferences: memoryPreferences(),
+        http: FakeHttpClient((_) async => throw StateError('Unexpected HTTP')),
+      );
+      final exported = await backup(b).exportFixtureBytes(includeCovers: false);
+      final c = openTestDatabase();
+      addTearDown(c.close);
+      final third = LibraryRepository(c);
+      await visit(c, third, _old);
+      await third.setChapterRead(
+        sourceId: 'manga-a',
+        itemRemoteId: 'work',
+        chapters: [_chapter],
+        read: true,
+      );
+      await third.setChapterBookmarked(
+        sourceId: 'manga-a',
+        itemRemoteId: 'work',
+        chapters: [_chapter],
+        bookmarked: true,
+      );
+      await third.recordMangaChapterPageCount(
+        sourceId: 'manga-a',
+        itemRemoteId: 'work',
+        chapter: _chapter,
+        totalPages: 20,
+      );
+      final before = await state(c);
+      expect(before.updatedAt.isBefore(futureReset), isTrue);
 
-    await backup(c).importFromBytes(exported.bytes);
-    final after = await state(c);
-    expect(after.historyResetAt?.toUtc(), futureReset);
-    expect(after.isRead, before.isRead);
-    expect(after.bookmarked, before.bookmarked);
-    expect(after.totalPages, before.totalPages);
-    expect(after.updatedAt.toUtc(), before.updatedAt.toUtc());
-    expect(await c.select(c.histories).get(), isEmpty);
-  });
+      await backup(c).importFromBytes(exported.bytes);
+      final after = await state(c);
+      expect(after.historyResetAt?.toUtc(), futureReset);
+      expect(after.isRead, before.isRead);
+      expect(after.bookmarked, before.bookmarked);
+      expect(after.totalPages, before.totalPages);
+      expect(after.updatedAt.toUtc(), before.updatedAt.toUtc());
+      expect(await c.select(c.histories).get(), isEmpty);
+    },
+  );
 
   test(
     'equal history and reset clocks favor reset in both merge directions',
@@ -530,5 +547,82 @@ void main() {
     await expectLater(service(b, two).sync(), throwsFormatException);
     expect(dav.uploads, uploads);
     expect(await b.select(b.mangaChapterStates).get(), isEmpty);
+  });
+
+  test('older peer completion survives a newer uncompleted position', () async {
+    await seed(two);
+    await two.recordHistory(
+      sourceId: _chapter.sourceId,
+      remoteId: 'work',
+      chapter: _chapter,
+      position: 40,
+      isComplete: true,
+      totalUnits: 60,
+    );
+    await (b.update(b.histories)..where(
+          (row) =>
+              row.sourceId.equals(_chapter.sourceId) &
+              row.remoteId.equals('work') &
+              row.chapterRemoteId.equals(_chapter.remoteId),
+        ))
+        .write(HistoriesCompanion(visitedAt: Value(_old)));
+    await service(b, two).sync();
+
+    await seed(one);
+    await one.recordHistory(
+      sourceId: _chapter.sourceId,
+      remoteId: 'work',
+      chapter: _chapter,
+      position: 5,
+    );
+    await (a.update(a.histories)..where(
+          (row) =>
+              row.sourceId.equals(_chapter.sourceId) &
+              row.remoteId.equals('work') &
+              row.chapterRemoteId.equals(_chapter.remoteId),
+        ))
+        .write(HistoriesCompanion(visitedAt: Value(_later)));
+    await service(a, one).sync();
+
+    final row = (await a.select(a.histories).get()).single;
+    expect(row.position, 5, reason: 'latest position wins');
+    expect(row.isComplete, isTrue, reason: 'completion ORs across valid peers');
+    expect(row.totalUnits, 60);
+    final document = (dav.payload['histories'] as List).single as Map;
+    expect(document['isComplete'], isTrue);
+    expect(document['totalUnits'], 60);
+    expect(dav.payload['version'], 3);
+  });
+
+  test('post-reset stale completion never resurrects on either peer', () async {
+    await seed(two);
+    await two.recordHistory(
+      sourceId: _chapter.sourceId,
+      remoteId: 'work',
+      chapter: _chapter,
+      position: 40,
+      isComplete: true,
+      totalUnits: 60,
+    );
+    await (b.update(b.histories)..where(
+          (row) =>
+              row.sourceId.equals(_chapter.sourceId) &
+              row.remoteId.equals('work') &
+              row.chapterRemoteId.equals(_chapter.remoteId),
+        ))
+        .write(HistoriesCompanion(visitedAt: Value(_old)));
+    await service(b, two).sync();
+
+    await reset(a, one, _later.add(const Duration(days: 1)));
+    await service(a, one).sync();
+    expect(await a.select(a.histories).get(), isEmpty);
+    expect(dav.payload['histories'], isEmpty);
+
+    await service(b, two).sync();
+    expect(await b.select(b.histories).get(), isEmpty);
+    expect(
+      (await b.select(b.mangaChapterStates).get()).single.historyResetAt,
+      isNotNull,
+    );
   });
 }

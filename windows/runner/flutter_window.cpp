@@ -125,6 +125,7 @@ std::vector<PendingProxy> pending_proxies;
 #include "windows_update_install.h"
 #include "windows_system_media.h"
 #include "windows_content_updates.h"
+#include "windows_local_novels.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project, bool worker,
                              bool backup_worker, bool content_worker)
@@ -158,6 +159,7 @@ bool FlutterWindow::OnCreate() {
     InitializeWindowsPlaybackFeedback(GetHandle());
     InitializeWindowsContentUpdates(GetHandle(), flutter_controller_->engine()->messenger());
     if (!content_worker_) InitializeWindowsSystemMedia(flutter_controller_->engine()->messenger(), GetHandle());
+    if (!content_worker_) InitializeWindowsLocalNovels(GetHandle(), flutter_controller_->engine()->messenger());
   }
   if (!worker_) {
     platform_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
@@ -175,6 +177,7 @@ bool FlutterWindow::OnCreate() {
               return;
             }
             if (!content_worker_ && HandleWindowsFileAction(GetHandle(), call.method_name(), call.arguments(), result.get())) return;
+            if (!content_worker_ && HandleWindowsLocalNovelAction(GetHandle(), call.method_name(), call.arguments(), result.get())) return;
             if (HandleWindowsPlaybackFeedback(call, result.get())) return;
             if (!content_worker_ && call.method_name() == "installWindowsUpdate") {
               const auto* args = call.arguments() == nullptr ? nullptr :
@@ -485,6 +488,7 @@ void FlutterWindow::OnDestroy() {
   CloseWindowsPlaybackFeedback();
   CloseWindowsSystemMedia();
   CloseWindowsContentUpdates();
+  CloseWindowsLocalNovels();
   mihon_runtime_.Stop();
   CloseWindowsWebSessions();
   KillTimer(GetHandle(), kProxyTimer);
@@ -504,6 +508,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if (WindowsSystemMediaOnMessage(hwnd, message, wparam, lparam)) return 0;
   WindowsPlaybackFeedbackOnMessage(message);
   WindowsContentUpdatesOnMessage(message, wparam, lparam);
+  if (WindowsLocalNovelsOnMessage(hwnd, message, wparam, lparam)) return 0;
   if (message == WM_TIMER && wparam == kProxyTimer) {
     for (auto it = pending_proxies.begin(); it != pending_proxies.end();) {
       if (it->route.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {

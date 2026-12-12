@@ -36,6 +36,7 @@ class NovelReaderSettings {
     this.theme = NovelTheme.sepia,
     this.fontSize = 18,
     this.lineHeight = 1.7,
+    this.paragraphSpacing = defaultParagraphSpacing,
     this.pageMargin = 20,
     this.fontFamily,
     this.zhMode = ZhConversionMode.off,
@@ -52,6 +53,10 @@ class NovelReaderSettings {
 
   /// 行高倍数。
   final double lineHeight;
+
+  /// 段间距，按正文字号缩放。
+  final double paragraphSpacing;
+  double get paragraphGap => fontSize * paragraphSpacing;
 
   /// 页边距（逻辑像素）。
   final double pageMargin;
@@ -71,9 +76,9 @@ class NovelReaderSettings {
   /// 屏幕方向（默认跟随系统；小说与漫画阅读器共用此设置）。
   final ReaderOrientation orientation;
 
-
   static const double defaultFontSize = 18;
   static const double defaultLineHeight = 1.7;
+  static const double defaultParagraphSpacing = 0.6;
   static const double defaultPageMargin = 20;
 
   NovelReaderSettings copyWith({
@@ -81,6 +86,7 @@ class NovelReaderSettings {
     NovelTheme? theme,
     double? fontSize,
     double? lineHeight,
+    double? paragraphSpacing,
     double? pageMargin,
     String? fontFamily,
     bool clearFontFamily = false,
@@ -93,6 +99,7 @@ class NovelReaderSettings {
     theme: theme ?? this.theme,
     fontSize: fontSize ?? this.fontSize,
     lineHeight: lineHeight ?? this.lineHeight,
+    paragraphSpacing: paragraphSpacing ?? this.paragraphSpacing,
     pageMargin: pageMargin ?? this.pageMargin,
     fontFamily: clearFontFamily ? null : (fontFamily ?? this.fontFamily),
     zhMode: zhMode ?? this.zhMode,
@@ -123,6 +130,7 @@ class NovelReaderSettings {
   static const String _themeKey = 'novelReader.theme';
   static const String _fontSizeKey = 'novelReader.fontSize';
   static const String _lineHeightKey = 'novelReader.lineHeight';
+  static const String _paragraphSpacingKey = 'novelReader.paragraphSpacing';
   static const String _pageMarginKey = 'novelReader.pageMargin';
   static const String _fontFamilyKey = 'novelReader.fontFamily';
   static const String _zhModeKey = 'novelReader.zhMode';
@@ -134,7 +142,10 @@ class NovelReaderSettings {
     final mode = preferences.get<String>(_modeKey);
     final theme = preferences.get<String>(_themeKey);
     return NovelReaderSettings(
-      mode: NovelReadingMode.values.where((value) => value.name == mode).firstOrNull ??
+      mode:
+          NovelReadingMode.values
+              .where((value) => value.name == mode)
+              .firstOrNull ??
           NovelReadingMode.paged,
       theme: switch (theme) {
         'light' => NovelTheme.light,
@@ -145,6 +156,10 @@ class NovelReaderSettings {
           .clamp(12, 32),
       lineHeight: (preferences.get<double>(_lineHeightKey) ?? defaultLineHeight)
           .clamp(1.2, 2.4),
+      paragraphSpacing:
+          (preferences.get<double>(_paragraphSpacingKey) ??
+                  defaultParagraphSpacing)
+              .clamp(0, 1.5),
       pageMargin: (preferences.get<double>(_pageMarginKey) ?? defaultPageMargin)
           .clamp(8, 48),
       fontFamily: preferences.get<String>(_fontFamilyKey),
@@ -172,6 +187,7 @@ class NovelReaderSettings {
     });
     await preferences.set(_fontSizeKey, fontSize);
     await preferences.set(_lineHeightKey, lineHeight);
+    await preferences.set(_paragraphSpacingKey, paragraphSpacing);
     await preferences.set(_pageMarginKey, pageMargin);
     if (fontFamily == null) {
       await preferences.remove(_fontFamilyKey);

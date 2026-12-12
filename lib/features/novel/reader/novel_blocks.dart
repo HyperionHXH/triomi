@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:html/dom.dart' as dom;
+import 'package:html/parser.dart' as html_parser;
 
 /// 小说正文的排版块：标题 / 段落 / 插图。
 ///
@@ -16,12 +18,74 @@ class HeadingBlock extends ReaderBlock {
 }
 
 class ParagraphBlock extends ReaderBlock {
-  const ParagraphBlock(this.text, {this.firstLineIndent = true});
+  const ParagraphBlock(
+    this.text, {
+    this.firstLineIndent = true,
+    this.emphasis = const [],
+  });
 
   final String text;
+  final List<ReaderEmphasis> emphasis;
 
   /// 首行缩进两字符（LK 的 ln-paragraph--indent 或 CSS text-indent）。
   final bool firstLineIndent;
+}
+
+class ReaderEmphasis {
+  const ReaderEmphasis(
+    this.start,
+    this.end, {
+    required this.bold,
+    required this.italic,
+  });
+
+  final int start, end;
+  final bool bold, italic;
+
+  static List<ReaderEmphasis> cut(
+    List<ReaderEmphasis> spans,
+    int start,
+    int end, {
+    int indent = 0,
+  }) => [
+    for (final span in spans)
+      if (span.end > start && span.start < end)
+        ReaderEmphasis(
+          math.max(span.start, start) - start + indent,
+          math.min(span.end, end) - start + indent,
+          bold: span.bold,
+          italic: span.italic,
+        ),
+  ];
+
+  static TextSpan span(
+    String text,
+    List<ReaderEmphasis> spans, [
+    TextStyle? style,
+  ]) {
+    if (spans.isEmpty) return TextSpan(text: text, style: style);
+    final children = <TextSpan>[];
+    var offset = 0;
+    for (final span in spans) {
+      if (offset < span.start) {
+        children.add(TextSpan(text: text.substring(offset, span.start)));
+      }
+      children.add(
+        TextSpan(
+          text: text.substring(span.start, span.end),
+          style: TextStyle(
+            fontWeight: span.bold ? FontWeight.w700 : null,
+            fontStyle: span.italic ? FontStyle.italic : null,
+          ),
+        ),
+      );
+      offset = span.end;
+    }
+    if (offset < text.length) {
+      children.add(TextSpan(text: text.substring(offset)));
+    }
+    return TextSpan(style: style, children: children);
+  }
 }
 
 class IllustrationBlock extends ReaderBlock {
@@ -68,8 +132,9 @@ abstract final class ReaderContentParser {
   static List<ReaderBlock> parse({
     required String bodyHtml,
     required String bodyText,
+    bool preserveEmphasis = false,
   }) {
-    final htmlBlocks = _parseHtml(bodyHtml);
+    final htmlBlocks = _parseHtml(bodyHtml, preserveEmphasis);
     if (htmlBlocks.isNotEmpty) return htmlBlocks;
 
     final paragraphs = <ReaderBlock>[
@@ -84,7 +149,7 @@ abstract final class ReaderContentParser {
         : paragraphs;
   }
 
-  static List<ReaderBlock> _parseHtml(String html) {
+  static List<ReaderBlock> _parseHtml(String html, bool preserveEmphasis) {
     if (html.trim().isEmpty) return const <ReaderBlock>[];
     final blocks = <ReaderBlock>[];
 
@@ -117,9 +182,11 @@ abstract final class ReaderContentParser {
       final indent =
           attributes.toLowerCase().contains('text-indent') ||
           attributes.toLowerCase().contains('ln-paragraph--indent');
-      _appendParagraphContent(blocks, content, indent);
+      _appendParagraphContent(blocks, content, indent, preserveEmphasis);
     }
-    if (blocks.isEmpty) _appendParagraphContent(blocks, html, false);
+    if (blocks.isEmpty) {
+      _appendParagraphContent(blocks, html, false, preserveEmphasis);
+    }
     return blocks;
   }
 
@@ -138,6 +205,7 @@ abstract final class ReaderContentParser {
     List<ReaderBlock> out,
     String content,
     bool firstLineIndent,
+    bool preserveEmphasis,
   ) {
     var cursor = 0;
     var firstText = true;
@@ -146,20 +214,67 @@ abstract final class ReaderContentParser {
         out,
         content.substring(cursor, match.start),
         firstLineIndent && firstText,
+        preserveEmphasis,
       );
       firstText = false;
       final illustration = _toIllustration(match);
       if (illustration != null) out.add(illustration);
       cursor = match.end;
     }
-    _addText(out, content.substring(cursor), firstLineIndent && firstText);
+    _addText(
+      out,
+      content.substring(cursor),
+      firstLineIndent && firstText,
+      preserveEmphasis,
+    );
   }
 
   static void _addText(
     List<ReaderBlock> out,
     String raw,
     bool firstLineIndent,
+    bool preserveEmphasis,
   ) {
+    if (preserveEmphasis && _emphasisTag.hasMatch(raw)) {
+      final buffer = StringBuffer();
+      final emphasis = <ReaderEmphasis>[];
+      void visit(dom.Node node, bool bold, bool italic) {
+        if (node is dom.Text) {
+          final start = buffer.length;
+          buffer.write(node.data);
+          if (buffer.length > start && (bold || italic)) {
+            emphasis.add(
+              ReaderEmphasis(start, buffer.length, bold: bold, italic: italic),
+            );
+          }
+          return;
+        }
+        if (node is dom.Element) {
+          final tag = node.localName;
+          if (tag == 'br') buffer.write('\n');
+          bold = bold || tag == 'b' || tag == 'strong';
+          italic = italic || tag == 'i' || tag == 'em';
+        }
+        for (final child in node.nodes) {
+          visit(child, bold, italic);
+        }
+      }
+
+      visit(html_parser.parseFragment(raw), false, false);
+      final plain = buffer.toString();
+      final text = plain.trim();
+      final start = plain.length - plain.trimLeft().length;
+      if (text.isNotEmpty) {
+        out.add(
+          ParagraphBlock(
+            text,
+            firstLineIndent: firstLineIndent,
+            emphasis: ReaderEmphasis.cut(emphasis, start, start + text.length),
+          ),
+        );
+      }
+      return;
+    }
     final text = raw
         .replaceAll(_breakTagRegex, '\n')
         .replaceAll(_tagRegex, '')
@@ -184,6 +299,11 @@ abstract final class ReaderContentParser {
       out.add(ParagraphBlock(text, firstLineIndent: firstLineIndent));
     }
   }
+
+  static final _emphasisTag = RegExp(
+    r'<(?:strong|em|b|i)\b',
+    caseSensitive: false,
+  );
 
   static IllustrationBlock? _toIllustration(RegExpMatch match) {
     final attributes = match.group(1) ?? '';
@@ -241,11 +361,13 @@ class TextElement extends ReaderPageElement {
     required this.firstLineIndent,
     required super.blockIndex,
     this.startOffset = 0,
+    this.emphasis = const [],
   });
 
   final String text;
   final bool heading;
   final bool firstLineIndent;
+  final List<ReaderEmphasis> emphasis;
 
   /// 原始段落中的字符偏移，不包括显示用的缩进。
   final int startOffset;
@@ -347,6 +469,9 @@ List<ReaderPage> paginateReaderBlocks(
         ? block.text
         : (block as ParagraphBlock).text;
     final shouldIndent = block is ParagraphBlock && block.firstLineIndent;
+    final emphasis = block is ParagraphBlock
+        ? block.emphasis
+        : const <ReaderEmphasis>[];
     final baseStyle = heading ? style.headingStyle : style.paragraphStyle;
     // Flutter rounds glyph line metrics; fontSize * height can undercount each
     // line and admit a final line that does not actually fit on the page.
@@ -371,7 +496,18 @@ List<ReaderPage> paginateReaderBlocks(
           ? '　　${sourceText.substring(offset)}'
           : sourceText.substring(offset);
       final painter = TextPainter(
-        text: TextSpan(text: remainingText, style: baseStyle),
+        text: ReaderEmphasis.span(
+          remainingText,
+          emphasis.isEmpty
+              ? emphasis
+              : ReaderEmphasis.cut(
+                  emphasis,
+                  offset,
+                  sourceText.length,
+                  indent: indentThisFragment ? 2 : 0,
+                ),
+          baseStyle,
+        ),
         textDirection: TextDirection.ltr,
         maxLines: maxLines,
         textScaler: TextScaler.noScaling,
@@ -385,7 +521,8 @@ List<ReaderPage> paginateReaderBlocks(
       final end = painter
           .getPositionForOffset(Offset(style.pageWidth, lastLine.baseline))
           .offset;
-      final safeEnd = math.max(math.min(end, remainingText.length), 1);
+      final prefix = indentThisFragment ? 2 : 0;
+      final safeEnd = end.clamp(prefix + 1, remainingText.length);
       elements.add(
         TextElement(
           remainingText.substring(0, safeEnd),
@@ -393,10 +530,18 @@ List<ReaderPage> paginateReaderBlocks(
           firstLineIndent: indentThisFragment,
           blockIndex: blockIndex,
           startOffset: offset,
+          emphasis: emphasis.isEmpty
+              ? emphasis
+              : ReaderEmphasis.cut(
+                  emphasis,
+                  offset,
+                  offset + safeEnd - prefix,
+                  indent: prefix,
+                ),
         ),
       );
       remainingHeight = math.max(remainingHeight - painter.height, 0);
-      offset += safeEnd - (indentThisFragment ? 2 : 0);
+      offset += safeEnd - prefix;
       painter.dispose();
       if (offset < sourceText.length) finishPage();
     }

@@ -19,6 +19,7 @@ import 'package:triomi/core/source/source_registry.dart';
 import 'package:triomi/core/storage/preferences.dart';
 import 'package:triomi/core/storage/secure_store.dart';
 import 'package:triomi/core/theme/app_theme.dart';
+import 'package:triomi/core/widgets/media_record_controls.dart';
 import 'package:triomi/features/completion_routes/completion_routes_providers.dart';
 import 'package:triomi/features/detail/detail_page.dart';
 import 'package:triomi/features/history/history_page.dart';
@@ -396,7 +397,7 @@ void main() {
   );
 
   testWidgets(
-    'novel workspace keeps one top search and no local bookshelf query',
+    'novel discovery owns search and bookshelf offers local import',
     (tester) async {
       final router = AppRouter.create(initialLocation: '/novel');
       try {
@@ -413,9 +414,13 @@ void main() {
         expect(find.byTooltip('搜索小说'), findsOneWidget);
         await tester.tap(find.text('书架'));
         await advance(tester);
-        expect(find.byTooltip('搜索小说'), findsOneWidget);
+        expect(find.byTooltip('搜索小说'), findsNothing);
+        expect(find.byTooltip('导入本地小说'), findsOneWidget);
         expect(find.byType(TextField), findsNothing);
         expect(find.byTooltip('筛选'), findsNothing);
+        await tester.tap(find.text('发现'));
+        await advance(tester);
+        expect(find.byTooltip('导入本地小说'), findsNothing);
         await tester.tap(find.byTooltip('搜索小说'));
         await advance(tester);
         expect(find.byType(TextField), findsOneWidget);
@@ -479,6 +484,16 @@ void main() {
           unawaited(router.push(location));
           await advance(tester);
           expect(find.byType(HistoryPage), findsOneWidget);
+          if (location == AppRoutes.history) {
+            // 未指定类型的历史默认落在追番，需要切到漫画标签。
+            await tester.tap(
+              find.descendant(
+                of: find.byType(MediaRecordControls),
+                matching: find.text('漫画'),
+              ),
+            );
+            await advance(tester);
+          }
           await tester.tap(find.text(item.title));
           await advance(tester);
           expect(find.byType(DetailPage), findsOneWidget);

@@ -374,6 +374,12 @@ class _AnimeFollowsPageState extends ConsumerState<AnimeFollowsPage> {
               softWrap: false,
               overflow: TextOverflow.ellipsis,
               semanticsLabel: item.title,
+              style: row.status == 'done'
+                  ? TextStyle(
+                      color: Theme.of(context).colorScheme.onSurface
+                          .withValues(alpha: 0.45),
+                    )
+                  : null,
             ),
             subtitle: Text(
               '${animeFollowStatuses[row.status] ?? row.status} · ${animeWatchProgressLabel(row.progress, row.totalEpisodes)}',
@@ -438,7 +444,13 @@ class _AnimeFollowsPageState extends ConsumerState<AnimeFollowsPage> {
                       maxLines: 1,
                       softWrap: false,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 13),
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: row.status == 'done'
+                            ? Theme.of(context).colorScheme.onSurface
+                                  .withValues(alpha: 0.45)
+                            : null,
+                      ),
                     ),
                     Text(
                       '${animeFollowStatuses[row.status] ?? row.status} · ${animeWatchProgressLabel(row.progress, row.totalEpisodes)}',
