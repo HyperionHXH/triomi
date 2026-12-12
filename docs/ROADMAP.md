@@ -5,11 +5,11 @@
 - [x] 下载与历史分媒体浏览、作品名搜索。
 - [x] 下载章节显示阅读位置，已读内容淡化文字。
 - [x] Android API 35 与 Windows 原生界面验收，322 项定向回归及静态检查。
-- [ ] 发布与附件核验。
+- [x] [发布与附件核验](CURRENT_STATUS.md#0190构建-234已发布)。
 
 本地小说 TXT、EPUB 和阅读段间距一同发布，保留现有数据与文件。
 
-## 本地小说与阅读排版（未发布）
+## 本地小说与阅读排版（随 0.19.0 发布）
 
 已接入 TXT 和可重排 EPUB，复用小说书架、进度和完整便携备份。排版参考 [Readium](https://readium.org/css/docs/CSS12-user_prefs.html) 与 [KOReader](https://koreader.rocks/user_guide/zh_Hans.html)，加入独立段间距，保留 EPUB 行内强调。后续可选：排版预设、目录标记当前章和返回原阅读位置。验收见 [CURRENT_STATUS](CURRENT_STATUS.md)。
 
