@@ -14,6 +14,7 @@ import 'package:triomi/features/downloads/data/download_repository.dart';
 import 'package:triomi/features/history/history_page.dart';
 import 'package:triomi/features/library/data/anime_identity_repository.dart';
 import 'package:triomi/features/library/data/library_repository.dart';
+import 'package:triomi/features/library/data/reading_progress.dart';
 import 'package:triomi/features/novel/reader/novel_reader_page.dart';
 import 'package:triomi/features/player/player_page.dart';
 import 'package:triomi/features/reader/manga_reader_page.dart';
@@ -155,6 +156,15 @@ void main() {
             databaseProvider.overrideWithValue(db),
             sourcesProvider.overrideWith(_NoSources.new),
             downloadRepositoryProvider.overrideWithValue(downloads),
+            // 进度流只影响标题淡化与进度文案；这里用内存库的 HistoryView。
+            readingProgressProvider.overrideWith(
+              (ref) => Stream.value(
+                const <
+                  (String, String, String, String),
+                  ChapterReadingProgress
+                >{},
+              ),
+            ),
           ],
           child: MaterialApp.router(routerConfig: router),
         ),

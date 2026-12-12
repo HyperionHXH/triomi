@@ -13,9 +13,11 @@ import '../../core/router/app_router.dart';
 import '../../core/storage/preferences.dart';
 import '../../core/storage/storage_paths.dart';
 import '../../core/theme/app_tokens.dart';
+import '../../core/widgets/media_record_controls.dart';
 import '../../core/widgets/page_scaffold.dart';
 import '../diagnostics/failure_diagnostic.dart';
 import '../library/data/library_providers.dart';
+import '../library/data/reading_progress.dart';
 import '../novel/reader/novel_reader_page.dart';
 import '../player/player_page.dart';
 import '../reader/manga_reader_page.dart';
@@ -33,9 +35,13 @@ class DownloadsPage extends ConsumerStatefulWidget {
 }
 
 class _DownloadsPageState extends ConsumerState<DownloadsPage> {
+  late MediaType _type;
+  String _query = '';
+
   @override
   void initState() {
     super.initState();
+    _type = widget.type ?? MediaType.anime;
     // 进入页面即继续未完成的队列。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(ref.read(downloadsProvider.notifier).resume());
@@ -49,9 +55,11 @@ class _DownloadsPageState extends ConsumerState<DownloadsPage> {
         .whenData(
           (rows) => [
             for (final row in rows)
-              if (widget.type == null || row.type == widget.type) row,
+              if (row.type == _type || row.type == null) row,
           ],
         );
+    final reading = ref.watch(readingProgressProvider);
+    final query = _query.trim().toLowerCase();
     final wifiOnly = ref.watch(downloadWifiOnlyProvider);
     final notificationVisible = ref
         .watch(downloadNotificationVisibilityProvider)
@@ -67,9 +75,9 @@ class _DownloadsPageState extends ConsumerState<DownloadsPage> {
             final queue = ref.read(downloadsProvider.notifier);
             switch (value) {
               case 'pause':
-                unawaited(queue.pauseAll(type: widget.type));
+                unawaited(queue.pauseAll(type: _type));
               case 'resume':
-                unawaited(queue.resumePaused(type: widget.type));
+                unawaited(queue.resumePaused(type: _type));
               case 'retry':
                 unawaited(_retryFailures());
               case 'clear':
@@ -124,102 +132,139 @@ class _DownloadsPageState extends ConsumerState<DownloadsPage> {
           ],
         ),
       ],
-      child: RefreshIndicator(
-        onRefresh: () => ref.read(downloadsProvider.notifier).refresh(),
-        child: ListView(
-          padding: const EdgeInsets.only(bottom: AppSpacing.xl),
-          children: <Widget>[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                AppSpacing.lg,
-                AppSpacing.sm,
-                AppSpacing.lg,
-                0,
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    wifiOnly ? Icons.wifi : Icons.network_check,
-                    size: 16,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: AppSpacing.xs),
-                  Expanded(
-                    child: Text(
-                      wifiOnly ? '仅 WiFi · 全部任务' : '允许移动网络',
-                      style: Theme.of(context).textTheme.bodySmall,
+      child: Column(
+        children: [
+          MediaRecordControls(
+            type: _type,
+            showTabs: widget.type == null,
+            searchHint: '搜索下载作品',
+            onTypeChanged: (value) => setState(() => _type = value),
+            onQueryChanged: (value) => setState(() => _query = value),
+          ),
+          Expanded(
+            child: RefreshIndicator(
+              onRefresh: () => ref.read(downloadsProvider.notifier).refresh(),
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.only(bottom: AppSpacing.xl),
+                children: <Widget>[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      AppSpacing.lg,
+                      AppSpacing.sm,
+                      AppSpacing.lg,
+                      0,
                     ),
-                  ),
-                  if (notificationVisible == false)
-                    IconButton(
-                      tooltip: '后台通知不可见',
-                      icon: const Icon(Icons.notifications_off_outlined),
-                      onPressed: () => showDialog<void>(
-                        context: context,
-                        builder: (context) => AlertDialog(
-                          title: const Text('后台通知不可见'),
-                          content: const Text(
-                            '后台下载仍在运行，但系统通知权限未开启，下载通知可能不可见。'
-                            '请在系统设置中允许通知以查看后台进度。',
-                          ),
-                          actions: [
-                            TextButton(
-                              onPressed: () => Navigator.pop(context),
-                              child: const Text('知道了'),
-                            ),
-                          ],
+                    child: Row(
+                      children: [
+                        Icon(
+                          wifiOnly ? Icons.wifi : Icons.network_check,
+                          size: 16,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
                         ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            groups.when(
-              loading: () => const Padding(
-                padding: EdgeInsets.all(AppSpacing.xl),
-                child: Center(child: CircularProgressIndicator()),
-              ),
-              error: (error, _) => Padding(
-                padding: const EdgeInsets.all(AppSpacing.lg),
-                child: Text('读取下载记录失败：$error'),
-              ),
-              data: (items) => items.isEmpty
-                  ? const Padding(
-                      padding: EdgeInsets.only(top: AppSpacing.xl),
-                      child: _EmptyDownloads(),
-                    )
-                  : Column(
-                      children: <Widget>[
-                        for (final group in items)
-                          Padding(
-                            key: ValueKey((group.sourceId, group.remoteId)),
-                            padding: const EdgeInsets.fromLTRB(
-                              AppSpacing.lg,
-                              AppSpacing.md,
-                              AppSpacing.lg,
-                              0,
-                            ),
-                            child: _DownloadGroupCard(
-                              group: group,
-                              onRemove: () => unawaited(_confirmRemove(group)),
-                              onEntryAction: _entryAction,
-                              onRetry: () => unawaited(
-                                _retryFailures(
-                                  work: (group.sourceId, group.remoteId),
+                        const SizedBox(width: AppSpacing.xs),
+                        Expanded(
+                          child: Text(
+                            wifiOnly ? '仅 WiFi · 全部任务' : '允许移动网络',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ),
+                        if (notificationVisible == false)
+                          IconButton(
+                            tooltip: '后台通知不可见',
+                            icon: const Icon(Icons.notifications_off_outlined),
+                            onPressed: () => showDialog<void>(
+                              context: context,
+                              builder: (context) => AlertDialog(
+                                title: const Text('后台通知不可见'),
+                                content: const Text(
+                                  '后台下载仍在运行，但系统通知权限未开启，下载通知可能不可见。'
+                                  '请在系统设置中允许通知以查看后台进度。',
                                 ),
+                                actions: [
+                                  TextButton(
+                                    onPressed: () => Navigator.pop(context),
+                                    child: const Text('知道了'),
+                                  ),
+                                ],
                               ),
-                              onOpenChapter: (entry) =>
-                                  unawaited(_openChapter(group, entry)),
-                              onOpen: () => unawaited(_openItem(group)),
-                              onCopyDiagnostic: (entry) =>
-                                  unawaited(_copyDiagnostic(entry)),
                             ),
                           ),
                       ],
                     ),
+                  ),
+                  groups.when(
+                    loading: () => const Padding(
+                      padding: EdgeInsets.all(AppSpacing.xl),
+                      child: Center(child: CircularProgressIndicator()),
+                    ),
+                    error: (error, _) => Padding(
+                      padding: const EdgeInsets.all(AppSpacing.lg),
+                      child: Text('读取下载记录失败：$error'),
+                    ),
+                    data: (allItems) {
+                      final items = query.isEmpty
+                          ? allItems
+                          : [
+                              for (final group in allItems)
+                                if (group.title.toLowerCase().contains(query))
+                                  group,
+                            ];
+                      return items.isEmpty
+                          ? Padding(
+                              padding: const EdgeInsets.only(
+                                top: AppSpacing.xl,
+                              ),
+                              child: query.isEmpty
+                                  ? const _EmptyDownloads()
+                                  : const Center(child: Text('没有匹配的作品')),
+                            )
+                          : Column(
+                              children: <Widget>[
+                                for (final group in items)
+                                  Padding(
+                                    key: ValueKey((
+                                      group.sourceId,
+                                      group.remoteId,
+                                    )),
+                                    padding: const EdgeInsets.fromLTRB(
+                                      AppSpacing.lg,
+                                      AppSpacing.md,
+                                      AppSpacing.lg,
+                                      0,
+                                    ),
+                                    child: _DownloadGroupCard(
+                                      group: group,
+                                      reading:
+                                          reading.asData?.value ?? const {},
+                                      readingError: reading.hasError,
+                                      onRemove: () =>
+                                          unawaited(_confirmRemove(group)),
+                                      onEntryAction: _entryAction,
+                                      onRetry: () => unawaited(
+                                        _retryFailures(
+                                          work: (
+                                            group.sourceId,
+                                            group.remoteId,
+                                          ),
+                                        ),
+                                      ),
+                                      onOpenChapter: (entry) =>
+                                          unawaited(_openChapter(group, entry)),
+                                      onOpen: () => unawaited(_openItem(group)),
+                                      onCopyDiagnostic: (entry) =>
+                                          unawaited(_copyDiagnostic(entry)),
+                                    ),
+                                  ),
+                              ],
+                            );
+                    },
+                  ),
+                ],
+              ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -247,9 +292,8 @@ class _DownloadsPageState extends ConsumerState<DownloadsPage> {
     );
     await Clipboard.setData(ClipboardData(text: diagnostic.format()));
     if (mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('已复制诊断信息')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('已复制诊断信息')));
     }
   }
 
@@ -257,7 +301,7 @@ class _DownloadsPageState extends ConsumerState<DownloadsPage> {
     try {
       await ref
           .read(downloadsProvider.notifier)
-          .retryFailed(type: widget.type, work: work);
+          .retryFailed(type: _type, work: work);
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -317,6 +361,7 @@ class _DownloadsPageState extends ConsumerState<DownloadsPage> {
   }
 
   Future<void> _reorder(List<DownloadGroup> groups) async {
+    final type = _type;
     final entries =
         [
           for (final group in groups)
@@ -334,7 +379,7 @@ class _DownloadsPageState extends ConsumerState<DownloadsPage> {
     try {
       await ref
           .read(downloadsProvider.notifier)
-          .reorder(type: widget.type, orderedIds: ids);
+          .reorder(type: type, orderedIds: ids);
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -441,6 +486,7 @@ class _DownloadsPageState extends ConsumerState<DownloadsPage> {
   }
 
   Future<void> _confirmClear() async {
+    final type = _type;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -459,9 +505,7 @@ class _DownloadsPageState extends ConsumerState<DownloadsPage> {
       ),
     );
     if (confirmed == true) {
-      await ref
-          .read(downloadsProvider.notifier)
-          .clearFinished(type: widget.type);
+      await ref.read(downloadsProvider.notifier).clearFinished(type: type);
     }
   }
 }
@@ -505,7 +549,7 @@ String _chapterStatus(DownloadEntry entry) {
       row.progress > 0) {
     parts.add('${(row.progress * 100).round()}%');
   }
-  if (entry.type == MediaType.manga) {
+  if (entry.type == MediaType.manga && entry.status != DownloadStatus.done) {
     parts.add('${row.completedPages}/${row.totalPages ?? '?'} 页');
   }
   if (entry.status == DownloadStatus.running && row.speedBytesPerSecond > 0) {
@@ -523,8 +567,12 @@ class _DownloadGroupCard extends StatefulWidget {
     required this.onOpenChapter,
     required this.onOpen,
     required this.onCopyDiagnostic,
+    required this.reading,
+    required this.readingError,
   });
 
+  final Map<(String, String, String, String), ChapterReadingProgress> reading;
+  final bool readingError;
   final DownloadGroup group;
   final VoidCallback onRemove;
   final Future<void> Function(DownloadEntry, String) onEntryAction;
@@ -545,6 +593,26 @@ class _DownloadGroupCardState extends State<_DownloadGroupCard> {
   @override
   Widget build(BuildContext context) {
     final group = widget.group;
+    ChapterReadingProgress? progressOf(DownloadEntry entry) =>
+        widget.reading[(
+          group.sourceId,
+          group.remoteId,
+          entry.row.chapterSourceId,
+          entry.row.chapterRemoteId,
+        )];
+    final completed =
+        group.entries.isNotEmpty &&
+        group.entries.every((entry) => progressOf(entry)?.isComplete == true);
+    ChapterReadingProgress? latest;
+    for (final entry in group.entries) {
+      final state = progressOf(entry);
+      if (state?.visitedAt != null &&
+          (latest?.visitedAt == null ||
+              state!.visitedAt!.isAfter(latest!.visitedAt!))) {
+        latest = state;
+      }
+    }
+    final lastPosition = group.type == null ? null : latest?.label(group.type!);
     final colorScheme = Theme.of(context).colorScheme;
     final running = group.entries.where(
       (entry) => entry.status == DownloadStatus.running,
@@ -642,9 +710,33 @@ class _DownloadGroupCardState extends State<_DownloadGroupCard> {
                           group.title,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.titleMedium,
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(
+                                color: completed
+                                    ? colorScheme.onSurface.withValues(
+                                        alpha: 0.45,
+                                      )
+                                    : null,
+                              ),
                         ),
                         const SizedBox(height: 2),
+                        if (widget.readingError)
+                          Text(
+                            '读取观看进度失败',
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(color: colorScheme.error),
+                          ),
+                        if (!_expanded && latest != null)
+                          Text(
+                            [
+                              latest.chapterTitle,
+                              ?lastPosition,
+                            ].join(' · '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(color: colorScheme.primary),
+                          ),
                         Text(
                           '$status',
                           maxLines: 1,
@@ -728,6 +820,7 @@ class _DownloadGroupCardState extends State<_DownloadGroupCard> {
                           _DownloadChapterTile(
                             key: ValueKey(group.entries[index].row.id),
                             entry: group.entries[index],
+                            reading: progressOf(group.entries[index]),
                             onAction: (action) => unawaited(
                               widget.onEntryAction(
                                 group.entries[index],
@@ -757,11 +850,13 @@ class _DownloadChapterTile extends StatelessWidget {
   const _DownloadChapterTile({
     super.key,
     required this.entry,
+    this.reading,
     required this.onAction,
     required this.onOpen,
     required this.onCopyDiagnostic,
   });
   final DownloadEntry entry;
+  final ChapterReadingProgress? reading;
   final ValueChanged<String> onAction;
   final VoidCallback onOpen;
   final VoidCallback onCopyDiagnostic;
@@ -775,6 +870,9 @@ class _DownloadChapterTile extends StatelessWidget {
     final error = row.errorMessage?.trim();
     final hasError = error != null && error.isNotEmpty;
     final quality = row.videoHeight;
+    final readingLabel = entry.type == null
+        ? null
+        : reading?.label(entry.type!);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
       child: Column(
@@ -807,7 +905,13 @@ class _DownloadChapterTile extends StatelessWidget {
                             entry.chapterTitle,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: textTheme.titleSmall,
+                            style: textTheme.titleSmall?.copyWith(
+                              color: reading?.isComplete == true
+                                  ? colorScheme.onSurface.withValues(
+                                      alpha: 0.45,
+                                    )
+                                  : null,
+                            ),
                           ),
                         ),
                         if (quality != null && quality > 0) ...[
@@ -835,7 +939,10 @@ class _DownloadChapterTile extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      _chapterStatus(entry),
+                      [
+                        ?readingLabel,
+                        _chapterStatus(entry),
+                      ].join(' · '),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: textTheme.bodySmall?.copyWith(

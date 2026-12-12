@@ -13,6 +13,7 @@ import 'ios_anime_metadata_search_test.dart' as anime_search;
 import 'ios_chinese_rules_test.dart' as chinese_rules;
 import 'ios_ech_http_test.dart' as native_http;
 import 'ios_js_runtime_test.dart' as javascript;
+import 'ios_local_manga_test.dart' as local_manga;
 import 'ios_mainline_sync_test.dart' as mainline_sync;
 import 'ios_manga_zoom_night_live_test.dart' as manga_zoom;
 import 'ios_offline_video_test.dart' as offline_video;
@@ -22,6 +23,8 @@ import 'ios_source_recovery_test.dart' as source_recovery;
 import 'ios_storage_live_test.dart' as storage;
 import 'ios_update_live_test.dart' as update_native;
 import 'ios_video_live_test.dart' as video;
+import 'local_novel_reader_live_test.dart' as local_novel;
+import 'media_records_live_test.dart' as media_records;
 import 'novel_layout_live_test.dart' as novel_layout;
 
 /// One simulator launch, all existing real-runtime scenarios. Keep individual
@@ -37,10 +40,13 @@ void main() {
   reader_state.main();
   manga_zoom.main();
   manga_updates.main();
+  local_manga.main();
+  local_novel.main();
   novel_layout.main();
   ios_plugins.main();
   profile_routes.main();
   history_resume.main();
+  media_records.main(capture: captureIosDeviceEvidence);
   route_sync.main();
   webdav_ui.main();
   storage.main();

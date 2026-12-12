@@ -92,8 +92,14 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
         result(FlutterError(code: "invalid_url", message: "A public HTTP(S) URL without credentials is required", details: nil)); return
       }
       IosSystemProxyRequest.resolve(url: url, result: result)
-    case "pickBackupFile", "pickFontFile", "pickImage", "pickDirectory", "pickLocalComic", "pickDanmakuXml":
+    case "pickBackupFile", "pickFontFile", "pickImage", "pickDirectory", "pickLocalComic", "pickDanmakuXml", "pickLocalNovels":
       presentPicker(call.method, directory: args["directory"] as? Bool == true, result: result)
+    case "deleteLocalNovelPickerCopies":
+      let paths = args["paths"] as? [String] ?? []
+      worker.async {
+        self.deleteLocalNovelCopies(paths)
+        DispatchQueue.main.async { result(true) }
+      }
     case "cancelLocalComicPick":
       cancellationLock.lock(); cancelled = true; cancellationLock.unlock()
       if pickerKind == "pickLocalComic", !copying { picker?.dismiss(animated: true); finishPicker(nil) }
@@ -399,13 +405,14 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
     switch kind {
     case "pickDirectory", "backupDirectory": types = [.folder]
     case "pickLocalComic": types = directory ? [.folder] : [.data, .image, .zip]
+    case "pickLocalNovels": types = [.plainText, .epub]
     case "pickImage": types = [.image]
     case "pickDanmakuXml": types = [.xml]
     default: types = [.data]
     }
     let view = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: false)
     view.delegate = self
-    view.allowsMultipleSelection = kind == "pickLocalComic" && !directory
+    view.allowsMultipleSelection = (kind == "pickLocalComic" || kind == "pickLocalNovels") && !directory
     pending = result; pickerKind = kind; picker = view
     cancellationLock.lock(); cancelled = false; cancellationLock.unlock()
     presenter.present(view, animated: true)
@@ -447,6 +454,8 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
           let paths = try self.snapshotComic(urls, root: root)
           try self.checkCancellation()
           value = ["paths": paths, "directory": root.path]
+        } else if kind == "pickLocalNovels" {
+          value = try self.snapshotNovels(urls)
         } else if kind == "pickImage" {
           var image: [String: Any] = [:]
           try Self.readCoordinated(urls[0]) { url in
@@ -533,17 +542,101 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
     return lastBackupStamp
   }
 
-  private func stagingDirectory() throws -> URL {
-    let parent = try cacheRoot().appendingPathComponent("local-comic-input", isDirectory: true)
+  private func stagingDirectory(_ folder: String = "local-comic-input") throws -> URL {
+    let parent = try cacheRoot().appendingPathComponent(folder, isDirectory: true)
     try files.createDirectory(at: parent, withIntermediateDirectories: true)
     let metadata = try parent.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
     guard metadata.isDirectory == true, metadata.isSymbolicLink != true,
           parent.standardizedFileURL.path == parent.resolvingSymlinksInPath().path else {
-      throw Self.error("The private comic input directory is invalid")
+      throw Self.error("The private input directory is invalid")
     }
     let root = parent.appendingPathComponent("selection-\(UUID().uuidString)", isDirectory: true)
     try files.createDirectory(at: root, withIntermediateDirectories: false)
     return root.resolvingSymlinksInPath()
+  }
+
+  /// Snapshot each chosen TXT/EPUB into its own bounded private folder.
+  /// Per-file failures become entries so a mixed selection still imports the rest.
+  private func snapshotNovels(_ urls: [URL]) throws -> [[String: String]] {
+    guard urls.count <= 64 else { throw Self.error("一次最多选择 64 个文件") }
+    var entries = [[String: String]]()
+    var created = [URL]()
+    var total: Int64 = 0
+    do {
+      for input in urls {
+        var name = "所选文件 \(entries.count + 1)"
+        var stage: URL?
+        let before = total
+        do {
+          try Self.readCoordinated(input) { selected in
+            let metadata = try selected.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard metadata.isSymbolicLink != true, metadata.isRegularFile == true else {
+              throw Self.error("无法读取所选文件")
+            }
+            let candidate = selected.lastPathComponent
+            guard Self.safeName(candidate) else { throw Self.error("文件名无效") }
+            let format = selected.pathExtension.lowercased()
+            guard format == "txt" || format == "epub" else {
+              throw Self.error("仅支持 TXT 或 EPUB")
+            }
+            name = candidate
+            let folder = try self.stagingDirectory("local-novel-input")
+            stage = folder
+            try self.copyFile(selected, to: folder.appendingPathComponent(candidate),
+                              limit: format == "txt" ? 32 * 1024 * 1024 : 256 * 1024 * 1024,
+                              total: &total, totalLimit: 512 * 1024 * 1024, reserve: 16 * 1024 * 1024)
+          }
+          guard let folder = stage else { throw Self.error("无法读取所选文件") }
+          created.append(folder)
+          entries.append(["path": folder.appendingPathComponent(name).path, "name": name])
+        } catch {
+          total = before
+          if let stage = stage { try? self.files.removeItem(at: stage) }
+          if self.isCancelled { throw error }
+          let message = (error as NSError).domain == "Triomi" ? error.localizedDescription : "无法读取所选文件"
+          entries.append(["name": name, "error": message])
+        }
+      }
+      return entries
+    } catch {
+      for folder in created { try? self.files.removeItem(at: folder) }
+      throw error
+    }
+  }
+
+  /// Delete only snapshots this picker created: `selection-<UUID>/<safe name>`
+  /// regular files directly under `local-novel-input`. Never follows links,
+  /// never removes a non-empty folder.
+  private func deleteLocalNovelCopies(_ paths: [String]) {
+    guard let cache = try? cacheRoot() else { return }
+    let container = cache.appendingPathComponent("local-novel-input", isDirectory: true)
+    guard let rootValues = try? container.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+          rootValues.isDirectory == true, rootValues.isSymbolicLink != true else { return }
+    let root = container.resolvingSymlinksInPath()
+    for path in paths where !path.isEmpty {
+      let given = URL(fileURLWithPath: path).standardizedFileURL
+      let givenParent = given.deletingLastPathComponent()
+      guard Self.selectionName(givenParent.lastPathComponent),
+            Self.safeName(given.lastPathComponent) else { continue }
+      guard let givenValues = try? givenParent.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+            givenValues.isDirectory == true, givenValues.isSymbolicLink != true else { continue }
+      // Resolve only the trusted cache container (`/var` is a symlink on iOS).
+      let parent = givenParent.resolvingSymlinksInPath()
+      guard parent.deletingLastPathComponent().path == root.path else { continue }
+      let file = parent.appendingPathComponent(given.lastPathComponent)
+      guard let fileValues = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+            fileValues.isRegularFile == true, fileValues.isSymbolicLink != true else { continue }
+      try? files.removeItem(at: file)
+      if let remaining = try? files.contentsOfDirectory(atPath: parent.path), remaining.isEmpty {
+        try? files.removeItem(at: parent)
+      }
+    }
+  }
+
+  private static func selectionName(_ name: String) -> Bool {
+    let prefix = "selection-"
+    guard name.hasPrefix(prefix) else { return false }
+    return UUID(uuidString: String(name.dropFirst(prefix.count))) != nil
   }
 
   private func snapshotComic(_ urls: [URL], root: URL) throws -> [String] {

@@ -4,10 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../features/local/local_archive_image.dart';
+import '../../features/local/local_manga_source.dart';
 import '../models/source_exception.dart';
 import '../platform/platform_channel.dart';
 import '../source/http_client.dart';
 import '../source/source_providers.dart';
+import '../storage/storage_paths.dart';
 import '../theme/app_tokens.dart';
 import 'source_network_image.dart';
 
@@ -60,6 +63,34 @@ class _ImageViewerPageState extends ConsumerState<_ImageViewerPage> {
     super.dispose();
   }
 
+  ImageProvider<Object> _resolveImage() {
+    final archiveUri = widget.sourceId == localMangaSourceId
+        ? LocalArchiveImageUri.tryParse(widget.imageUrl)
+        : null;
+    if (archiveUri != null) {
+      return LocalArchiveImage(
+        archiveUri,
+        source: activeLocalMangaSource(ref),
+      );
+    }
+    if (widget.imageUrl.startsWith('file:')) {
+      return FileImage(
+        File(
+          storageFilePath(Uri.parse(widget.imageUrl).toFilePath()),
+        ),
+      );
+    }
+    if (!widget.imageUrl.contains('://')) {
+      return FileImage(File(storageFilePath(widget.imageUrl)));
+    }
+    return SourceNetworkImage(
+      widget.imageUrl,
+      http: ref.watch(sourceHttpClientProvider),
+      sourceId: widget.sourceId,
+      headers: widget.imageHeaders,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -74,16 +105,7 @@ class _ImageViewerPageState extends ConsumerState<_ImageViewerPage> {
                 maxScale: 5.0,
                 child: Center(
                   child: RetryableImage(
-                    image: widget.imageUrl.startsWith('file:')
-                        ? FileImage(File.fromUri(Uri.parse(widget.imageUrl)))
-                        : !widget.imageUrl.contains('://')
-                        ? FileImage(File(widget.imageUrl))
-                        : SourceNetworkImage(
-                            widget.imageUrl,
-                            http: ref.watch(sourceHttpClientProvider),
-                            sourceId: widget.sourceId,
-                            headers: widget.imageHeaders,
-                          ),
+                    image: _resolveImage(),
                     fit: BoxFit.contain,
                     errorColor: Colors.white70,
                   ),
@@ -237,16 +259,30 @@ Future<void> saveImageWithFeedback(
   required String sourceId,
   Map<String, String> imageHeaders = const {},
 }) async {
+  final container = ProviderScope.containerOf(context, listen: false);
+  LocalMangaSource? localMangaSource;
+  if (sourceId == localMangaSourceId &&
+      LocalArchiveImageUri.tryParse(imageUrl) != null) {
+    final fromSnapshot = container
+        .read(sourcesProvider)
+        .asData
+        ?.value
+        .entries
+        .where((entry) => entry.descriptor.id == localMangaSourceId)
+        .firstOrNull
+        ?.source;
+    localMangaSource = fromSnapshot is LocalMangaSource
+        ? fromSnapshot
+        : container.read(localMangaSourceProvider);
+  }
   final Uint8List? bytes;
   try {
     bytes = await loadImageBytes(
       imageUrl,
       sourceId: sourceId,
       headers: imageHeaders,
-      http: ProviderScope.containerOf(
-        context,
-        listen: false,
-      ).read(sourceHttpClientProvider),
+      http: container.read(sourceHttpClientProvider),
+      localMangaSource: localMangaSource,
     );
   } catch (error) {
     if (!context.mounted) return;
@@ -284,7 +320,19 @@ Future<Uint8List?> loadImageBytes(
   required String sourceId,
   SourceHttpClient? http,
   Map<String, String> headers = const {},
+  LocalMangaSource? localMangaSource,
 }) async {
+  if (sourceId == localMangaSourceId) {
+    final archiveUri = LocalArchiveImageUri.tryParse(url);
+    if (archiveUri != null) {
+      if (localMangaSource == null) return null;
+      try {
+        return await localMangaSource.readArchiveImage(archiveUri);
+      } catch (_) {
+        return null;
+      }
+    }
+  }
   final scheme = Uri.tryParse(url)?.scheme.toLowerCase();
   if (scheme == 'http' || scheme == 'https') {
     if (http == null) return null;

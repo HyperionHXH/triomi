@@ -104,7 +104,7 @@ class _SourcesPageState extends ConsumerState<SourcesPage> {
           .read(preferencesProvider)
           .get<Map<dynamic, dynamic>>('kazumi.repositories');
       final repositories = saved == null
-          ? {KazumiRepository.defaultRepository: true}
+          ? KazumiRepository.initialRepositories
           : {
               for (final entry in saved.entries)
                 '${entry.key}': entry.value == true,

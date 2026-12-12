@@ -32,6 +32,7 @@ import 'backup_import_recovery.dart';
 import 'backup_location.dart';
 import 'backup_progress.dart';
 import 'download_backup_files.dart';
+import 'local_novel_backup_files.dart';
 import 'verified_backup_file.dart';
 
 /// 备份包内容摘要（导出后展示、导入前预览共用）。
@@ -49,6 +50,7 @@ class BackupSummary {
     this.downloadedMedia = 0,
     this.partialDownloads = 0,
     this.apkPackages = 0,
+    this.localNovels = 0,
     this.sourceRules = 0,
     this.unsupportedSourceRules = 0,
   });
@@ -62,6 +64,7 @@ class BackupSummary {
   final int downloadedMedia;
   final int partialDownloads;
   final int apkPackages;
+  final int localNovels;
   final int sourceRules;
   final int unsupportedSourceRules;
   final DateTime exportedAt;
@@ -112,6 +115,7 @@ class BackupService {
     this.coverStore,
     this.downloadFiles,
     this.apkFiles,
+    this.localNovelFiles,
   });
 
   final AppDatabase database;
@@ -120,6 +124,7 @@ class BackupService {
   final CoverStore? coverStore;
   final DownloadBackupFiles? downloadFiles;
   final ApkBackupFiles? apkFiles;
+  final LocalNovelBackupFiles? localNovelFiles;
 
   static bool get _supportsApkPackages =>
       !Platform.isIOS && defaultTargetPlatform != TargetPlatform.iOS;
@@ -147,6 +152,14 @@ class BackupService {
     );
   }
 
+  Future<LocalNovelBackupFiles> _openLocalNovelFiles() async {
+    if (localNovelFiles != null) return localNovelFiles!;
+    final documents = await getApplicationDocumentsDirectory();
+    return LocalNovelBackupFiles(
+      root: Directory('${documents.path}${Platform.pathSeparator}local-novels'),
+    );
+  }
+
   static const String dataFileName = 'data.json';
   static const String coversDirName = 'covers';
 
@@ -156,6 +169,7 @@ class BackupService {
     'sources.seededBuiltins',
     'manga.updates.downloadIds',
     'downloads.storageRootPath',
+    'localManga.rootPath',
     'backup.schedule.',
     'export.directory',
     'sync.webdav.config',
@@ -206,6 +220,7 @@ class BackupService {
     includeCovers: !metadataOnly,
     includeOfflineContent: !metadataOnly,
     includeDownloadedMedia: !metadataOnly,
+    includeLocalNovelFiles: !metadataOnly,
     includeSourceRules: !metadataOnly && includeSourceRules,
     includeApkPackages: !metadataOnly && includeApkPackages,
     directoryUri: location.isDocumentTree ? location.value : null,
@@ -222,6 +237,7 @@ class BackupService {
     bool includeDownloadedMedia = false,
     bool includeSourceRules = false,
     bool includeApkPackages = false,
+    bool includeLocalNovelFiles = false,
     String? directoryUri,
     SafFileTreeWriter? writeToTree,
     Directory? outputDirectory,
@@ -247,6 +263,7 @@ class BackupService {
         archive: archive,
         onProgress: onProgress,
         mediaStaging: includeDownloadedMedia ? staging : null,
+        localNovelStaging: includeLocalNovelFiles ? staging : null,
         apkStaging: includeApkPackages && _supportsApkPackages ? staging : null,
         mediaIntegrity: integrity,
         archivePaths: archivePaths,
@@ -330,6 +347,7 @@ class BackupService {
           downloadedMedia: payload['downloadedMedia'] as int? ?? 0,
           partialDownloads: payload['partialDownloads'] as int? ?? 0,
           apkPackages: (payload['apkPackages'] as List?)?.length ?? 0,
+          localNovels: payload['localNovels'] as int? ?? 0,
           settings: payload['settings'] as int? ?? 0,
           sourceRules: payload['rules'] as int? ?? 0,
           exportedAt: DateTime.now(),
@@ -362,6 +380,7 @@ class BackupService {
     bool includeSourceRules = false,
     void Function(int completed, int total)? onProgress,
     Directory? mediaStaging,
+    Directory? localNovelStaging,
     Directory? apkStaging,
     Map<String, Object?>? mediaIntegrity,
     required Map<String, String> archivePaths,
@@ -462,6 +481,46 @@ class BackupService {
       );
     }
 
+    var localNovels = 0;
+    if (localNovelStaging != null) {
+      final store = await _openLocalNovelFiles();
+      final candidates = items
+          .where(
+            (item) =>
+                item.type == MediaType.novel &&
+                LocalNovelBackupFiles.formatOf(
+                      item.sourceId,
+                      item.remoteId,
+                      item.url,
+                    ) !=
+                    null,
+          )
+          .toList(growable: false);
+      final seen = <String>{};
+      onStageProgress?.call(
+        BackupProgress(BackupStage.media, totalItems: candidates.length),
+      );
+      for (final item in candidates) {
+        checkBackupCancellation();
+        if (!seen.add(item.remoteId)) continue;
+        final captured = await store.capture(
+          sourceId: item.sourceId,
+          remoteId: item.remoteId,
+          url: item.url,
+          staging: localNovelStaging,
+          archivePaths: archivePaths,
+        );
+        if (captured != null) localNovels += 1;
+        onStageProgress?.call(
+          BackupProgress(
+            BackupStage.media,
+            completedItems: seen.length,
+            totalItems: candidates.length,
+          ),
+        );
+      }
+    }
+
     var covers = 0;
     final coverNames = <(String, String), String>{};
     CoverStore? localCovers = coverStore;
@@ -489,11 +548,15 @@ class BackupService {
                 // Hosts without a documents-directory bridge can still export
                 // network covers; import requires a real writable cache.
               }
+              final isHttp =
+                  url.startsWith('http://') || url.startsWith('https://');
               final bytes = cached != null
                   ? await cached.readAsBytes()
-                  : await SourceTransferProgress().run(
+                  : isHttp
+                  ? await SourceTransferProgress().run(
                       () => http.fetchBytes(url, sourceId: item.sourceId),
-                    );
+                    )
+                  : const <int>[];
               checkBackupCancellation();
               if (bytes.isNotEmpty) {
                 final name =
@@ -548,6 +611,7 @@ class BackupService {
       'history': histories.length,
       'chapters': chapters.length,
       'covers': covers,
+      'localNovels': localNovels,
       'categories': [for (final row in categories) row.toJson()],
       'categoryLinks': [for (final row in categoryLinks) row.toJson()],
       'trackingBinds': [for (final row in tracking) row.toJson()],
@@ -648,6 +712,8 @@ class BackupService {
               'chapterRemoteId': row.chapterRemoteId,
               'position': row.position,
               'mangaPart': row.mangaPart,
+              'isComplete': row.isComplete,
+              'totalUnits': row.totalUnits,
               'device': row.device,
               'visitedAt': row.visitedAt.toIso8601String(),
             },
@@ -801,6 +867,7 @@ class BackupService {
       settings: payload['settings'] as int? ?? 0,
       downloadedMedia: payload['downloadedMedia'] as int? ?? 0,
       partialDownloads: payload['partialDownloads'] as int? ?? 0,
+      localNovels: payload['localNovels'] as int? ?? 0,
       apkPackages: ApkBackupFiles.validatePayload(payload['apkPackages'])
           .length,
       sourceRules: sourceRulesOf(payload).length,
@@ -1001,6 +1068,7 @@ class BackupService {
     final rules = sourceRulesOf(payload);
     ApkBackupFiles.validatePayload(payload['apkPackages']);
     ApkRestoreTransaction? apkTransaction;
+    LocalNovelRestoreTransaction? localNovelTransaction;
     var restoredRules = 0;
     var unsupportedRules = 0;
     var libraryCount = 0;
@@ -1012,12 +1080,14 @@ class BackupService {
     var restoredMedia = 0;
     var restoredPartial = 0;
     var restoredApks = 0;
+    var restoredLocalNovels = 0;
     final publishedMedia = <String>[];
     var localMediaFiles = verifiedFiles;
     final artifactLease = await BackupArtifactGuard.acquireOperation();
     final restoreApks = _supportsApkPackages && options.restoreApkPackages;
     bool needsMediaFile(ArchiveFile file) =>
         file.name.startsWith('media/') ||
+        file.name.startsWith('${LocalNovelBackupFiles.archivePrefix}/') ||
         (restoreApks && file.name.startsWith('apks/'));
     try {
       if (localMediaFiles == null && archive.files.any(needsMediaFile)) {
@@ -1037,6 +1107,19 @@ class BackupService {
           }
           localMediaFiles[file.name] = outputFile;
         }
+      }
+
+      final hasLocalNovelFiles =
+          localMediaFiles?.keys.any(
+            (name) =>
+                name.startsWith('${LocalNovelBackupFiles.archivePrefix}/'),
+          ) ??
+          false;
+      if (hasLocalNovelFiles) {
+        localNovelTransaction = await (await _openLocalNovelFiles()).prepare(
+          mediaItems: items,
+          files: localMediaFiles!,
+        );
       }
 
       var restoredCovers = 0;
@@ -1069,13 +1152,26 @@ class BackupService {
           final sources = value['sources'];
           final lanes = value['perSource'];
           incomingSettings[key] = <String, Object?>{
-            if (categories is List) 'categories': categories.whereType<int>().toList(),
-            if (sources is List) 'sources': sources.whereType<String>().toList(),
-            if (lanes is num && lanes.isFinite) 'perSource': lanes.toInt().clamp(1, 3),
-            for (final field in ['wifiOnly', 'batteryNotLow', 'skipCompleted', 'autoDownload', 'smartUpdate'])
+            if (categories is List)
+              'categories': categories.whereType<int>().toList(),
+            if (sources is List)
+              'sources': sources.whereType<String>().toList(),
+            if (lanes is num && lanes.isFinite)
+              'perSource': lanes.toInt().clamp(1, 3),
+            for (final field in [
+              'wifiOnly',
+              'batteryNotLow',
+              'skipCompleted',
+              'autoDownload',
+              'smartUpdate',
+            ])
               if (value[field] is bool) field: value[field],
           };
-        } else if (const {'manga.updates.background', 'updates.backgroundCheck'}.contains(key) && value is! bool ||
+        } else if (const {
+                  'manga.updates.background',
+                  'updates.backgroundCheck',
+                }.contains(key) &&
+                value is! bool ||
             key == 'network.sourceProxy' && value is! String) {
           incomingSettings.remove(key);
         }
@@ -1341,7 +1437,24 @@ class BackupService {
                           table.chapterRemoteId.equals(chapterRemoteId),
                     ))
                     .getSingleOrNull();
+            final complete = row['isComplete'] == true;
+            final rawUnits = row['totalUnits'];
+            final totalUnits = rawUnits is num && rawUnits.toDouble().isFinite
+                ? rawUnits.toDouble()
+                : null;
             if (existing != null && existing.visitedAt.isAfter(visitedAt)) {
+              if (complete && !existing.isComplete ||
+                  totalUnits != null && existing.totalUnits == null) {
+                await (database.update(
+                  database.histories,
+                )..where((table) => table.id.equals(existing.id))).write(
+                  HistoriesCompanion(
+                    isComplete: Value(complete || existing.isComplete),
+                    totalUnits: Value(totalUnits ?? existing.totalUnits),
+                  ),
+                );
+                historyCount += 1;
+              }
               continue;
             }
             if (existing == null) {
@@ -1359,21 +1472,38 @@ class BackupService {
                       mangaPart: Value(_mangaPart(row['mangaPart'])),
                       device: Value(row['device'] as String?),
                       visitedAt: visitedAt,
+                      isComplete: Value(complete),
+                      totalUnits: Value(totalUnits),
                     ),
                   );
               historyCount += 1;
-            } else if (existing.visitedAt.isBefore(visitedAt)) {
-              await (database.update(
-                database.histories,
-              )..where((table) => table.id.equals(existing.id))).write(
-                HistoriesCompanion(
-                  position: Value((row['position'] as num?)?.toDouble() ?? 0),
-                  mangaPart: Value(_mangaPart(row['mangaPart'])),
-                  device: Value(row['device'] as String?),
-                  visitedAt: Value(visitedAt),
-                ),
-              );
-              historyCount += 1;
+            } else {
+              final newer = existing.visitedAt.isBefore(visitedAt);
+              final mergedComplete = complete || existing.isComplete;
+              final mergedUnits = totalUnits ?? existing.totalUnits;
+              if (newer ||
+                  mergedComplete != existing.isComplete ||
+                  mergedUnits != existing.totalUnits) {
+                await (database.update(
+                  database.histories,
+                )..where((table) => table.id.equals(existing.id))).write(
+                  HistoriesCompanion(
+                    position: Value(
+                      newer
+                          ? (row['position'] as num?)?.toDouble() ?? 0
+                          : existing.position,
+                    ),
+                    mangaPart: Value(
+                      newer ? _mangaPart(row['mangaPart']) : existing.mangaPart,
+                    ),
+                    device: Value(row['device'] as String?),
+                    visitedAt: Value(newer ? visitedAt : existing.visitedAt),
+                    isComplete: Value(mergedComplete),
+                    totalUnits: Value(mergedUnits),
+                  ),
+                );
+                historyCount += 1;
+              }
             }
           }
           for (final row in _listOf(payload['animeSourceLinks'])) {
@@ -1975,6 +2105,8 @@ class BackupService {
                   ),
                 );
           }
+          restoredLocalNovels =
+              await localNovelTransaction?.publish() ?? restoredLocalNovels;
           await BackupImportRecovery.commit(database);
         });
       } catch (_) {
@@ -1991,9 +2123,11 @@ class BackupService {
             // Unused generated files must not prevent settings compensation.
           }
         }
+        await localNovelTransaction?.rollback();
         await BackupImportRecovery.recover(database, preferences);
         rethrow;
       }
+      await localNovelTransaction?.finalize();
       await apkTransaction?.commit();
 
       return BackupSummary(
@@ -2006,6 +2140,7 @@ class BackupService {
         downloadedMedia: restoredMedia,
         partialDownloads: restoredPartial,
         apkPackages: restoredApks,
+        localNovels: restoredLocalNovels,
         sourceRules: restoredRules,
         unsupportedSourceRules: unsupportedRules,
         exportedAt:
@@ -2016,6 +2151,7 @@ class BackupService {
     } finally {
       try {
         await apkTransaction?.rollback();
+        await localNovelTransaction?.rollback();
         await mediaInput?.delete(recursive: true);
       } finally {
         await artifactLease.release();

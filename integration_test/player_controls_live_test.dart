@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
@@ -77,6 +78,20 @@ void main() {
       container: scope,
       child: MaterialApp(home: child),
     );
+    const platform = MethodChannel('triomi/platform');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMessageHandler(platform.name, (message) async {
+      const codec = StandardMethodCodec();
+      if (codec.decodeMethodCall(message!).method != 'pickDanmakuXml') {
+        return messenger.delegate.send(platform.name, message);
+      }
+      return codec.encodeSuccessEnvelope(
+        utf8.encode(
+          '<i><d p="0.2,1,25,16777215,0,0,0,0">one</d>'
+          '<d p="1.1,1,25,16777215,0,0,0,0">two</d></i>',
+        ),
+      );
+    });
     try {
       await tester.pumpWidget(home(const PlayerPage(args: args)));
       final video = tester.widget<Video>(find.byType(Video));
@@ -117,21 +132,27 @@ void main() {
       expect(player.state.rate, 1.5);
       await tester.tap(find.byTooltip('弹幕设置'));
       await frames();
-      expect(find.text('外观'), findsOneWidget);
+      expect(find.text('屏蔽类型'), findsOneWidget);
       expect(find.byType(TextField), findsNothing);
-      await tester.tap(find.text('播放'));
+      expect(find.text('来源匹配'), findsNothing);
+      await tester.tap(find.byTooltip('更多弹幕选项'));
       await frames();
       expect(find.text('时间校准'), findsOneWidget);
       expect(find.text('来源匹配'), findsOneWidget);
-      expect(
-        find.descendant(
-          of: find.byType(TabBarView),
-          matching: find.text('弹幕切换'),
-        ),
-        findsNothing,
-      );
-      await tester.tap(find.byType(CloseButton));
+      expect(find.text('弹幕切换'), findsNothing);
+      await tester.tap(find.text('本地弹幕'));
       await frames();
+      await tester.tap(find.text('导入本地弹幕'));
+      await frames();
+      await tester.binding.handlePopRoute();
+      await frames();
+      final profile = find.byKey(const ValueKey('player-danmaku-density'));
+      final seek = find.byType(Slider);
+      expect(profile, findsOneWidget);
+      expect(
+        tester.getRect(profile).bottom,
+        closeTo(tester.getRect(seek).center.dy - 2, .1),
+      );
       // Focus video surface, test M mute/restore, wheel volume, F fullscreen, and Esc priority.
       await tester.tap(find.byKey(const ValueKey('player-blank-input')));
       await frames();
@@ -141,7 +162,9 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.keyM);
       await frames();
       expect(player.state.volume, closeTo(100, 0.5));
-      final area = tester.getRect(find.byKey(const ValueKey('player-blank-input')));
+      final area = tester.getRect(
+        find.byKey(const ValueKey('player-blank-input')),
+      );
       await tester.sendEventToBinding(
         PointerScrollEvent(
           position: area.center,
@@ -191,6 +214,7 @@ void main() {
       expect(PlayerSettings.load(prefs).backgroundAudio, isTrue);
       expect(PlayerSettings.load(prefs).autoNext, isFalse);
     } finally {
+      messenger.setMockMessageHandler(platform.name, null);
       await tester.pumpWidget(const SizedBox.shrink());
       await frames();
       scope.dispose();

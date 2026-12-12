@@ -418,6 +418,8 @@ class LibraryWebDavSync {
           row.visitedAt,
           item.item.type,
           row.mangaPart,
+          row.isComplete,
+          row.totalUnits,
         ),
       );
     }
@@ -586,14 +588,25 @@ class LibraryWebDavSync {
         chapterResets[row.key] = row;
       }
     }
-    final histories = <(String, String, String, String), _History>{
-      for (final row in remote.histories) row.key: row,
-    };
-    for (final row in local.histories) {
+    final histories = <(String, String, String, String), _History>{};
+    void addHistory(_History row) {
+      final resetAt = chapterResets[row.key]?.resetAt;
+      if (resetAt != null && !row.visitedAt.isAfter(resetAt)) return;
       final old = histories[row.key];
-      if (old == null || !row.visitedAt.isBefore(old.visitedAt)) {
+      if (old == null) {
         histories[row.key] = row;
+        return;
       }
+      final newest = row.visitedAt.isAfter(old.visitedAt) ? row : old;
+      final other = identical(newest, row) ? old : row;
+      histories[row.key] = newest.mergedWith(other);
+    }
+
+    for (final row in remote.histories) {
+      addHistory(row);
+    }
+    for (final row in local.histories) {
+      addHistory(row);
     }
     final clearRows = <(MediaType?, String?, String?), _HistoryClear>{
       for (final row in remote.historyClears) row.key: row,
@@ -944,19 +957,30 @@ class LibraryWebDavSync {
                 position: Value(row.position),
                 mangaPart: Value(row.mangaPart),
                 visitedAt: row.visitedAt,
+                isComplete: Value(row.isComplete),
+                totalUnits: Value(row.totalUnits),
               ),
             );
-      } else if (!row.visitedAt.isBefore(existing.visitedAt)) {
-        await (db.update(
-          db.histories,
-        )..where((history) => history.id.equals(existing.id))).write(
-          HistoriesCompanion(
-            position: Value(row.position),
-            mangaPart: Value(row.mangaPart),
-            visitedAt: Value(row.visitedAt),
-            incognito: const Value(false),
-          ),
-        );
+      } else {
+        final newer = !row.visitedAt.isBefore(existing.visitedAt);
+        final complete = row.isComplete || existing.isComplete;
+        final units = row.totalUnits ?? existing.totalUnits;
+        if (newer ||
+            complete != existing.isComplete ||
+            units != existing.totalUnits) {
+          await (db.update(
+            db.histories,
+          )..where((history) => history.id.equals(existing.id))).write(
+            HistoriesCompanion(
+              position: Value(newer ? row.position : existing.position),
+              mangaPart: Value(newer ? row.mangaPart : existing.mangaPart),
+              visitedAt: Value(newer ? row.visitedAt : existing.visitedAt),
+              incognito: const Value(false),
+              isComplete: Value(complete),
+              totalUnits: Value(units),
+            ),
+          );
+        }
       }
     }
     return LibrarySyncResult(
@@ -1128,7 +1152,7 @@ class _SyncDocument {
           'historyClears',
           'chapterResets',
         }) ||
-        !const {1, 2}.contains(value['version']) ||
+        !const {1, 2, 3}.contains(value['version']) ||
         value['favorites'] is! List ||
         value['items'] is! List ||
         value['histories'] is! List ||
@@ -1244,7 +1268,12 @@ class _SyncDocument {
 
   List<int> encode() => utf8.encode(
     jsonEncode({
-      'version': histories.any((row) => row.mangaPart != 0) ? 2 : 1,
+      'version':
+          histories.any((row) => row.isComplete || row.totalUnits != null)
+          ? 3
+          : histories.any((row) => row.mangaPart != 0)
+          ? 2
+          : 1,
       'favorites': [for (final row in favorites) row.toJson()],
       'items': [for (final row in items.values) row.toJson()],
       'histories': [for (final row in histories) row.toJson()],
@@ -1670,14 +1699,30 @@ class _History {
     this.visitedAt,
     this.type, [
     this.mangaPart = 0,
+    this.isComplete = false,
+    this.totalUnits,
   ]);
   final String sourceId, remoteId, chapterSourceId, chapterRemoteId;
   final double position;
   final int mangaPart;
+  final bool isComplete;
+  final double? totalUnits;
   final DateTime visitedAt;
   final MediaType type;
   (String, String, String, String) get key =>
       (sourceId, remoteId, chapterSourceId, chapterRemoteId);
+  _History mergedWith(_History other) => _History(
+    sourceId,
+    remoteId,
+    chapterSourceId,
+    chapterRemoteId,
+    position,
+    visitedAt.isAfter(other.visitedAt) ? visitedAt : other.visitedAt,
+    type,
+    mangaPart != 0 ? mangaPart : other.mangaPart,
+    isComplete || other.isComplete,
+    totalUnits ?? other.totalUnits,
+  );
   factory _History.decode(Object? raw) {
     if (raw is! Map ||
         !_only(raw, {
@@ -1689,14 +1734,25 @@ class _History {
           'visitedAt',
           'type',
           'mangaPart',
+          'isComplete',
+          'totalUnits',
         })) {
       throw const FormatException('History fields are invalid');
     }
     final type = MediaType.tryParse(raw['type'] as String?);
     final position = raw['position'];
     final part = raw['mangaPart'] ?? 0;
+    final complete = raw['isComplete'] ?? false;
+    final totalUnits = raw['totalUnits'];
     if (part is! int || part < 0 || part > 2) {
       throw const FormatException('Invalid manga region');
+    }
+    if (complete is! bool ||
+        totalUnits != null &&
+            (totalUnits is! num ||
+                !totalUnits.toDouble().isFinite ||
+                totalUnits <= 0)) {
+      throw const FormatException('Invalid history completion');
     }
     if (type == null ||
         !{MediaType.manga, MediaType.anime}.contains(type) ||
@@ -1714,6 +1770,8 @@ class _History {
       _date(raw['visitedAt'], 'history date'),
       type,
       part,
+      complete,
+      (totalUnits as num?)?.toDouble(),
     );
   }
   Map<String, Object?> toJson() => {
@@ -1723,6 +1781,8 @@ class _History {
     'chapterRemoteId': chapterRemoteId,
     'position': position,
     if (mangaPart != 0) 'mangaPart': mangaPart,
+    if (isComplete) 'isComplete': true,
+    if (totalUnits != null) 'totalUnits': totalUnits,
     'visitedAt': visitedAt.toUtc().toIso8601String(),
     'type': type.name,
   };

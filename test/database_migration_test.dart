@@ -97,6 +97,8 @@ void main() {
     raw.execute('DROP TABLE manga_update_chapters');
     raw.execute('DROP TABLE manga_auto_download_intents');
     raw.execute('ALTER TABLE histories DROP COLUMN manga_part');
+    raw.execute('ALTER TABLE histories DROP COLUMN is_complete');
+    raw.execute('ALTER TABLE histories DROP COLUMN total_units');
     for (final statement in restoreV12SourceMetadataStatements()) {
       raw.execute(statement);
     }
@@ -235,6 +237,10 @@ void main() {
     old.execute('DROP TABLE manga_update_chapters');
     old.execute('ALTER TABLE downloads DROP COLUMN preferred_height');
     old.execute('ALTER TABLE downloads DROP COLUMN video_height');
+    old.execute('DROP TABLE manga_auto_download_intents');
+    old.execute('DROP INDEX downloads_chapter_identity');
+    old.execute('ALTER TABLE histories DROP COLUMN is_complete');
+    old.execute('ALTER TABLE histories DROP COLUMN total_units');
     old.execute('PRAGMA user_version = 15');
     old.close();
 
@@ -693,6 +699,8 @@ void main() {
     final old = openRaw();
     old.execute('DROP TABLE manga_auto_download_intents');
     old.execute('DROP INDEX downloads_chapter_identity');
+    old.execute('ALTER TABLE histories DROP COLUMN is_complete');
+    old.execute('ALTER TABLE histories DROP COLUMN total_units');
     old.execute('PRAGMA user_version = 17');
     old.execute('''
       INSERT INTO downloads(source_id, remote_id, chapter_source_id,
@@ -724,6 +732,8 @@ void main() {
     final old = openRaw();
     old.execute('DROP TABLE manga_auto_download_intents');
     old.execute('DROP INDEX downloads_chapter_identity');
+    old.execute('ALTER TABLE histories DROP COLUMN is_complete');
+    old.execute('ALTER TABLE histories DROP COLUMN total_units');
     old.execute('PRAGMA user_version = 17');
     old.execute('''
       INSERT INTO downloads(source_id, remote_id, chapter_source_id,

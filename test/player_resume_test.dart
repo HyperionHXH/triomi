@@ -15,7 +15,6 @@ import 'package:triomi/core/storage/secure_store.dart';
 import 'package:triomi/features/downloads/data/download_providers.dart';
 import 'package:triomi/features/downloads/data/download_repository.dart';
 import 'package:triomi/features/library/data/library_providers.dart';
-import 'package:triomi/features/player/data/danmaku_density.dart';
 import 'package:triomi/features/player/data/player_settings.dart';
 import 'package:triomi/features/player/episode_comments_panel.dart';
 import 'package:triomi/features/player/player_page.dart';
@@ -961,22 +960,16 @@ void main() {
       expect(find.byTooltip('退出全屏'), findsNothing);
       await event('pip', {'enabled': false});
 
-      // Import local XML danmaku and verify density bar appears above Slider.
+      // Import local XML and verify the profile touches the seek track.
       await tester.tap(find.byTooltip('弹幕设置'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
-      await tester.tap(find.text('播放'));
+      await tester.tap(find.byTooltip('更多弹幕选项'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.text('来源匹配'), findsOneWidget);
       expect(find.text('弹幕切换'), findsNothing);
-      await tester.scrollUntilVisible(
-        find.text('本地弹幕'),
-        120,
-        scrollable: find.byType(Scrollable).last,
-      );
-      await tester.pump(const Duration(milliseconds: 200));
-      await tester.tap(find.widgetWithText(ListTile, '本地弹幕'));
+      await tester.tap(find.text('本地弹幕'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       await tester.tap(find.widgetWithText(ListTile, '导入本地弹幕'));
@@ -994,16 +987,20 @@ void main() {
       final sliderRect = tester.getRect(
         find.byWidgetPredicate((w) => w is Slider && w.max == 120000),
       );
-      expect(densityRect.bottom, lessThanOrEqualTo(sliderRect.top + 4));
-      expect(
-        tester.widget<DanmakuDensityBar>(densityFinder).buckets,
-        hasLength(danmakuDensityBucketCount),
-      );
+      expect(densityRect.bottom, closeTo(sliderRect.center.dy - 2, .1));
+      expect(densityRect.left, closeTo(sliderRect.left + 8, .1));
+      expect(densityRect.right, closeTo(sliderRect.right - 8, .1));
 
-      // Closing danmaku hides density bar; reopening restores it.
+      // Toggling danmaku does not move the seek control.
       await tester.tap(find.byTooltip('关闭弹幕'));
       await settle();
       expect(densityFinder, findsNothing);
+      expect(
+        tester.getRect(
+          find.byWidgetPredicate((w) => w is Slider && w.max == 120000),
+        ),
+        sliderRect,
+      );
       await tester.tap(find.byTooltip('打开弹幕'));
       await settle();
       expect(densityFinder, findsOneWidget);

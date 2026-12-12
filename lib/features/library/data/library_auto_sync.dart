@@ -122,7 +122,7 @@ final libraryAutoSyncRuntimeProvider = Provider<LibraryAutoSyncRuntime>((ref) {
     final values = <Object?>[];
     for (final query in [
       "SELECT source_id,remote_id,type,status,progress,added_at FROM library_entries WHERE type IN ('manga','anime') ORDER BY source_id,remote_id",
-      "SELECT h.source_id,h.remote_id,h.chapter_source_id,h.chapter_remote_id,h.position,h.visited_at FROM histories h INNER JOIN media_items m ON m.source_id=h.source_id AND m.remote_id=h.remote_id WHERE h.incognito=0 AND m.type IN ('manga','anime') ORDER BY h.source_id,h.remote_id,h.chapter_source_id,h.chapter_remote_id",
+      "SELECT h.source_id,h.remote_id,h.chapter_source_id,h.chapter_remote_id,h.position,h.visited_at,h.is_complete,h.total_units FROM histories h INNER JOIN media_items m ON m.source_id=h.source_id AND m.remote_id=h.remote_id WHERE h.incognito=0 AND m.type IN ('manga','anime') ORDER BY h.source_id,h.remote_id,h.chapter_source_id,h.chapter_remote_id",
       'SELECT source_id,remote_id,chapter_source_id,chapter_remote_id,history_reset_at FROM manga_chapter_states WHERE history_reset_at IS NOT NULL ORDER BY source_id,remote_id,chapter_source_id,chapter_remote_id',
       'SELECT account_key,source_id,remote_id,changed_at,deleted FROM anime_follow_sync_states ORDER BY account_key,source_id,remote_id',
       'SELECT * FROM anime_source_links ORDER BY subject_source_id,subject_remote_id,source_id',

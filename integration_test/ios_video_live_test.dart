@@ -367,30 +367,16 @@ void main() {
         await showControls();
         await tapControl('弹幕设置');
         await tester.pump(const Duration(milliseconds: 350));
-        expect(find.text('外观'), findsOneWidget);
+        expect(find.text('屏蔽类型'), findsOneWidget);
         expect(find.byType(TextField), findsNothing);
-        await tester.tap(
-          find.descendant(
-            of: find.byType(SegmentedButton<int>),
-            matching: find.text('播放'),
-          ),
-        );
-        await tester.pump(const Duration(milliseconds: 350));
-        await tester.ensureVisible(find.text('时间校准'));
-        await tester.pump();
-        expect(find.text('本地弹幕'), findsOneWidget);
-        expect(
-          find.descendant(
-            of: find.byType(TabBarView),
-            matching: find.text('弹幕切换'),
-          ),
-          findsNothing,
-        );
+        expect(find.text('来源匹配'), findsNothing);
         await captureIosDeviceEvidence('avplayer-ios-212-danmaku');
-        final sourceMatch = find.text('来源匹配');
-        await tester.ensureVisible(sourceMatch);
-        await tester.pump();
-        await tester.tap(sourceMatch);
+        await tester.tap(find.byTooltip('更多弹幕选项'));
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(find.text('时间校准'), findsOneWidget);
+        expect(find.text('本地弹幕'), findsOneWidget);
+        expect(find.text('弹幕切换'), findsNothing);
+        await tester.tap(find.text('来源匹配'));
         await until(
           () => find.text('B站官方链接纠正').evaluate().isNotEmpty,
           'Quick settings source-match must open the live sources panel',

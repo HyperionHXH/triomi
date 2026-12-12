@@ -3,8 +3,8 @@ import 'dart:io';
 import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
 import 'package:path_provider/path_provider.dart';
-import '../models/media_type.dart';
 
+import '../models/media_type.dart';
 import '../storage/storage_paths.dart';
 import 'legacy_category_scopes.dart';
 import 'tables.dart';
@@ -54,7 +54,7 @@ class AppDatabase extends _$AppDatabase {
   /// **改表约定**：改表 → 版本号 +1 → `onUpgrade` 增量迁移。
   /// `test/database_migration_test.dart` 用历史库验证数据保留与新功能可用。
   @override
-  int get schemaVersion => 18;
+  int get schemaVersion => 19;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -162,6 +162,13 @@ class AppDatabase extends _$AppDatabase {
           await customStatement('PRAGMA user_version = 18');
         });
       }
+      if (from < 19) {
+        await transaction(() async {
+          await m.addColumn(histories, histories.isComplete);
+          await m.addColumn(histories, histories.totalUnits);
+          await customStatement('PRAGMA user_version = 19');
+        });
+      }
     },
   );
 
@@ -171,18 +178,26 @@ class AppDatabase extends _$AppDatabase {
   ''');
 
   Future<void> _deduplicateDownloads() async {
-    final duplicates = await customSelect('''
+    final duplicates = await customSelect(
+      '''
       SELECT d.* FROM downloads d
       JOIN (SELECT source_id, remote_id, chapter_source_id, chapter_remote_id
             FROM downloads GROUP BY 1, 2, 3, 4 HAVING COUNT(*) > 1) keys
       USING (source_id, remote_id, chapter_source_id, chapter_remote_id)
       ORDER BY d.id
-    ''', readsFrom: {downloads}).get();
+    ''',
+      readsFrom: {downloads},
+    ).get();
     final keep = <(String, String, String, String), (DownloadRow, int)>{};
     final discard = <int>[];
     for (final data in duplicates) {
       final row = downloads.map(data.data);
-      final key = (row.sourceId, row.remoteId, row.chapterSourceId, row.chapterRemoteId);
+      final key = (
+        row.sourceId,
+        row.remoteId,
+        row.chapterSourceId,
+        row.chapterRemoteId,
+      );
       var rank = 0;
       if (row.path case final path?) {
         // A stale iOS container path still names a live file after the app's
@@ -204,7 +219,8 @@ class AppDatabase extends _$AppDatabase {
         };
       }
       final previous = keep[key];
-      if (previous == null || rank > previous.$2 ||
+      if (previous == null ||
+          rank > previous.$2 ||
           rank == previous.$2 && row.progress > previous.$1.progress) {
         if (previous != null) discard.add(previous.$1.id);
         keep[key] = (row, rank);

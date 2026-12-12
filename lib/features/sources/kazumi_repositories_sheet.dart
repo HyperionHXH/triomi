@@ -45,7 +45,7 @@ class _KazumiRepositoriesSheetState
         .read(preferencesProvider)
         .get<Map<dynamic, dynamic>>(_key);
     _repositories = saved == null
-        ? {KazumiRepository.defaultRepository: true}
+        ? {...KazumiRepository.initialRepositories}
         : {
             for (final entry in saved.entries)
               '${entry.key}': entry.value == true,
@@ -77,7 +77,7 @@ class _KazumiRepositoriesSheetState
             value.keys.where((url) => value[url] == true),
           );
         }
-        if (_selected != KazumiRepository.defaultRepository) _archived = false;
+        if (!KazumiRepository.hasArchive(_selected)) _archived = false;
       });
       unawaited(_load());
     } catch (error) {
@@ -129,14 +129,14 @@ class _KazumiRepositoriesSheetState
         _loading = false;
         _archiveFailures = archive?.failures ?? [];
       });
-      // Catalogs omit websites. Read actual rule metadata, never invent a URL
-      // from a display name; stale repository responses cannot paint this page.
+      // Read rule metadata only when the catalog omits the website.
       for (final entry in entries) {
         if (!mounted || generation != _generation) return;
         if (entry.inspectedRule case final rule?) {
           setState(() => _rules[entry.name] = rule);
           continue;
         }
+        if (!entry.supported || entry.website != null) continue;
         try {
           final rule = await client.inspect(repository, entry);
           if (!mounted || generation != _generation) return;
@@ -338,6 +338,7 @@ class _KazumiRepositoriesSheetState
         : KazumiRepository.originFor(installed);
     final sameOrigin = installed != null && origin == _selected;
     final rule = _rules[entry.name];
+    final website = rule?.descriptor.baseUrl ?? entry.website;
     String status;
     if (installed == null) {
       status = '未安装';
@@ -381,19 +382,19 @@ class _KazumiRepositoriesSheetState
               ],
             ),
             const SizedBox(height: 8),
-            if (rule != null)
+            if (website != null)
               SelectableText(
-                rule.descriptor.baseUrl!,
+                website,
                 style: TextStyle(color: Theme.of(context).colorScheme.primary),
               )
-            else
+            else if (entry.supported)
               Text(
                 _messages.containsKey(entry.name)
                     ? '网站地址未读取，请刷新重试'
                     : '正在读取规则网站地址…',
               ),
             const SizedBox(height: 6),
-            Text(status),
+            Text(entry.supported ? status : '需要 Kazumi API ${entry.apiLevel}'),
             if (entry.archived) const Text('已归档 · 上游已停用 · 不保证可用；新安装默认停用'),
             if (entry.updatedLabel.isNotEmpty)
               Text(
@@ -408,7 +409,9 @@ class _KazumiRepositoriesSheetState
               alignment: Alignment.centerRight,
               child: TextButton.icon(
                 onPressed:
-                    _operation == null && (installed == null || sameOrigin)
+                    entry.supported &&
+                        _operation == null &&
+                        (installed == null || sameOrigin)
                     ? () => _install(entry)
                     : null,
                 icon: _operation == entry.name
@@ -440,11 +443,11 @@ class _KazumiRepositoriesSheetState
         .where((url) => _repositories[url] == true)
         .toList();
     final busy = _operation != null || _saving;
-    final missingOfficial =
-        !_archived && _selected == KazumiRepository.defaultRepository
+    final missing = !_archived && KazumiRepository.hasArchive(_selected)
         ? _entries
               .where(
                 (entry) =>
+                    entry.supported &&
                     !_installed.containsKey(KazumiRule.idForName(entry.name)),
               )
               .length
@@ -496,7 +499,7 @@ class _KazumiRepositoriesSheetState
                     ),
                 ],
               ),
-              if (_selected == KazumiRepository.defaultRepository)
+              if (KazumiRepository.hasArchive(_selected))
                 SegmentedButton<bool>(
                   segments: const [
                     ButtonSegment(value: false, label: Text('当前规则')),
@@ -524,16 +527,13 @@ class _KazumiRepositoriesSheetState
                 child: ListView(
                   children: [
                     Text(
-                      'Kazumi api 1–9 · 网站验证需手动完成',
+                      'Kazumi API 1–${KazumiRule.maxApiLevel}',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
-                    if (_archived)
-                      const Text(
-                        '归档来自官方仓库真实文件，不计入当前可维护规则数。Kazumi 本机安装会保留旧规则，因此本机数量可能多于当前目录；归档原因以具体上游记录为准。',
-                      ),
-                    if (!_loading && missingOfficial > 0)
+                    if (_archived) const Text('归档规则由上游停用，新安装默认停用。'),
+                    if (!_loading && missing > 0)
                       Text(
-                        '还有 $missingOfficial 个官方插件未安装，可一键添加。',
+                        '还有 $missing 个兼容插件未安装。',
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ExpansionTile(
@@ -542,6 +542,19 @@ class _KazumiRepositoriesSheetState
                       ),
                       title: Text('管理仓库 · ${_repositories.length}'),
                       children: [
+                        if (!_repositories.containsKey(
+                          KazumiRepository.triomiRepository,
+                        ))
+                          ListTile(
+                            title: const Text('添加 Triomi 番剧规则仓库'),
+                            leading: const Icon(Icons.add_link),
+                            onTap: busy
+                                ? null
+                                : () => _save({
+                                    ..._repositories,
+                                    KazumiRepository.triomiRepository: true,
+                                  }, select: KazumiRepository.triomiRepository),
+                          ),
                         for (final entry in _repositories.entries)
                           ListTile(
                             key: ValueKey('kazumi.repository.${entry.key}'),
@@ -580,9 +593,13 @@ class _KazumiRepositoriesSheetState
                             DropdownMenuItem(
                               value: url,
                               child: Text(
-                                url == KazumiRepository.defaultRepository
-                                    ? 'Kazumi 官方规则 · ${Uri.parse(url).host}'
-                                    : url,
+                                switch (url) {
+                                  KazumiRepository.triomiRepository =>
+                                    'Triomi 番剧规则',
+                                  KazumiRepository.defaultRepository =>
+                                    'Kazumi 官方规则',
+                                  _ => url,
+                                },
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
@@ -609,7 +626,8 @@ class _KazumiRepositoriesSheetState
                         child: Column(
                           children: [
                             const CircularProgressIndicator(),
-                            if (_archived)
+                            if (_archived &&
+                                _selected == KazumiRepository.defaultRepository)
                               Text(
                                 '归档逐项核对 $_archiveCompleted / $_archiveTotal · 已显示 ${_entries.length} 条',
                               ),
@@ -624,7 +642,7 @@ class _KazumiRepositoriesSheetState
                     if (!_loading && _error == null)
                       Text(
                         _archived
-                            ? '官方归档 ${_entries.length} 条规则'
+                            ? '已归档 ${_entries.length} 条规则'
                             : '本仓库 ${_entries.length} 个插件',
                         style: Theme.of(context).textTheme.labelLarge,
                       ),

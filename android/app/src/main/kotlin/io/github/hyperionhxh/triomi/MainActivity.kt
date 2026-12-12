@@ -71,6 +71,7 @@ class MainActivity : FlutterActivity() {
         if (!hasFocus) invalidateNativeConsent()
     }
     private val localComicPicker by lazy { LocalComicPicker(this) }
+    private val localNovelPicker by lazy { LocalNovelPicker(this) }
     private lateinit var appUpdateHost: AppUpdateHost
     private lateinit var downloadQueueHost: DownloadQueueHost
     private lateinit var backupDocumentHost: BackupDocumentHost
@@ -153,6 +154,8 @@ class MainActivity : FlutterActivity() {
                     }
                     "pickLocalComic" -> localComicPicker.pick(result, call.argument<Boolean>("directory") == true)
                     "cancelLocalComicPick" -> { localComicPicker.cancel(); result.success(null) }
+                    "pickLocalNovels" -> localNovelPicker.pick(result)
+                    "deleteLocalNovelPickerCopies" -> localNovelPicker.deleteCopies(call.argument<List<String>>("paths") ?: emptyList(), result)
                     "pickDanmakuXml" -> pickDanmakuXml(result)
                     "availableDiskBytes" -> {
                         try {
@@ -585,6 +588,7 @@ class MainActivity : FlutterActivity() {
         pendingDanmakuResult?.success(null)
         pendingDanmakuResult = null
         localComicPicker.close()
+        localNovelPicker.close()
         if (::appUpdateHost.isInitialized) appUpdateHost.close()
         if (::backupDocumentHost.isInitialized) backupDocumentHost.close()
         mihonWebSession?.close()
@@ -782,6 +786,7 @@ class MainActivity : FlutterActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (::backupDocumentHost.isInitialized && backupDocumentHost.onActivityResult(requestCode, resultCode, data)) return
         if (localComicPicker.onActivityResult(requestCode, resultCode, data)) return
+        if (localNovelPicker.onActivityResult(requestCode, resultCode, data)) return
         if (::appUpdateHost.isInitialized && appUpdateHost.onActivityResult(requestCode, resultCode, data)) return
         if (requestCode == REQUEST_PICK_DANMAKU) {
             val pending = pendingDanmakuResult ?: return

@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 
 import 'apk_backup_files.dart';
 import 'backup_artifact_recovery.dart';
+import 'local_novel_backup_files.dart';
 import 'versioned_webdav_backup.dart';
 
 /// An immutable private snapshot, with entries extracted to generated paths.
@@ -178,6 +179,10 @@ const _maxExpandedBytes =
     VersionedWebDavBackup.maxBackupSize +
     _maxManifestBytes;
 final _mediaMember = RegExp(r'^media/[0-9a-f]{64}/([^/]+)$');
+final _localNovelMember = RegExp(
+  r'^localNovels/[0-9a-f]{64}/book\.(txt|epub)$',
+);
+final _localNovelSidecar = RegExp(r'^localNovels/[0-9a-f]{64}/book\.json$');
 final _apkMember = RegExp(r'^apks/[0-9a-f]{64}\.(apk|jar)$');
 final _imageExtension = RegExp(
   r'\.(img|jpg|jpeg|png|webp|gif|avif)$',
@@ -198,6 +203,12 @@ int _entryLimit(String name) {
     throw const FormatException('备份成员身份无效');
   }
   if (_apkMember.hasMatch(name)) return ApkBackupFiles.maxBytes;
+  if (_localNovelMember.hasMatch(name)) {
+    return LocalNovelBackupFiles.maxBookBytes;
+  }
+  if (_localNovelSidecar.hasMatch(name)) {
+    return LocalNovelBackupFiles.maxSidecarBytes;
+  }
   final parts = name.split('/');
   if (parts.length == 2 &&
       parts.first == 'covers' &&

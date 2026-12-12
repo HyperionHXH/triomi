@@ -23,9 +23,13 @@ import '../sources/sources_page.dart';
 import 'data/lk/lk_source.dart';
 import 'lk/lk_account_page.dart';
 import 'lns/lns_account_page.dart';
+import 'local/local_novel_library.dart';
+import 'local/local_novel_ui.dart';
 import 'novel_book_card.dart';
 import 'novel_book_list.dart';
 import 'reader/chapter_font.dart';
+
+enum _NovelShelfFilter { all, downloaded, local }
 
 class _LocalNovel {
   const _LocalNovel(this.item, {this.canReadOffline = false});
@@ -61,6 +65,12 @@ final _localNovelsProvider = StreamProvider<List<_LocalNovel>>((ref) {
           final remoteId = row.read<String>('remote_id');
           final item = await repository.itemByKey(sourceId, remoteId);
           if (item == null || item.type != MediaType.novel) continue;
+          if (sourceId == localNovelSourceId) {
+            if (LocalNovelLibrary.formatOf(item) != null) {
+              result.add(_LocalNovel(item));
+            }
+            continue;
+          }
           final chapters = await repository.loadChapters(sourceId, remoteId);
           var canReadOffline = false;
           for (final chapter in chapters) {
@@ -95,16 +105,19 @@ final _localNovelsProvider = StreamProvider<List<_LocalNovel>>((ref) {
 });
 
 class NovelShelfView extends ConsumerStatefulWidget {
-  const NovelShelfView({super.key, this.active = true});
+  const NovelShelfView({super.key, this.active = true, this.onImportLocal});
 
   final bool active;
+  final VoidCallback? onImportLocal;
 
   @override
   ConsumerState<NovelShelfView> createState() => _NovelShelfViewState();
 }
 
 class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
-  bool _downloaded = false;
+  late _NovelShelfFilter _filter;
+  bool get _downloaded => _filter == _NovelShelfFilter.downloaded;
+  bool get _showRemote => _filter == _NovelShelfFilter.all;
   bool _refreshing = false;
   int _refreshGeneration = 0;
   bool _registryChanged = false;
@@ -166,9 +179,9 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
     }
     final needsRefresh = _registryChanged || revoked.isNotEmpty;
     _registryChanged = false;
-    if (needsRefresh && widget.active && !_downloaded) {
+    if (needsRefresh && widget.active && _showRemote) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && widget.active && !_downloaded) {
+        if (mounted && widget.active && _showRemote) {
           unawaited(_refreshRemote());
         }
       });
@@ -178,11 +191,16 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
   @override
   void initState() {
     super.initState();
-    _downloaded =
-        ref.read(preferencesProvider).get<bool>('novel.shelf.downloaded') ??
-        false;
+    final prefs = ref.read(preferencesProvider);
+    _filter =
+        _NovelShelfFilter.values.asNameMap()[prefs.get<String>(
+          'novel.shelf.filter',
+        )] ??
+        (prefs.get<bool>('novel.shelf.downloaded') == true
+            ? _NovelShelfFilter.downloaded
+            : _NovelShelfFilter.all);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && widget.active && !_downloaded) {
+      if (mounted && widget.active && _showRemote) {
         unawaited(_refreshRemote());
       }
     });
@@ -191,7 +209,7 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
   @override
   void didUpdateWidget(covariant NovelShelfView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.active && !oldWidget.active && !_downloaded) {
+    if (widget.active && !oldWidget.active && _showRemote) {
       unawaited(_refreshRemote());
     }
   }
@@ -201,7 +219,7 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
     ref.invalidate(_localNovelsProvider);
     await Future.wait([
       ref.read(_localNovelsProvider.future),
-      if (!_downloaded) _refreshRemote(),
+      if (_showRemote) _refreshRemote(),
     ]);
   }
   Future<void> _openAccount(String route) async {
@@ -511,7 +529,7 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
 
   @override
   Widget build(BuildContext context) {
-    if ((widget.active && !_downloaded) || _remoteProviders.isNotEmpty) {
+    if ((widget.active && _showRemote) || _remoteProviders.isNotEmpty) {
       ref.listen(sourcesProvider, _observeRemoteAccounts);
     }
     final library = ref.watch(libraryByTypeProvider(MediaType.novel));
@@ -541,6 +559,10 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
     final filtered = combined.values.where((book) {
       final key = (book.item.sourceId, book.item.remoteId);
       final entry = entries[key];
+      if (book.item.sourceId == localNovelSourceId) {
+        return !_downloaded && entry != null;
+      }
+      if (_filter == _NovelShelfFilter.local) return false;
       if (_downloaded) {
         return book.canReadOffline &&
             (entry == null || categories?.matches(entry) == true);
@@ -550,6 +572,23 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
       return remoteKeys.contains(key) ||
           (entry != null && categories?.matches(entry) == true);
     }).toList();
+    final imports = filtered
+        .where((book) => book.item.sourceId == localNovelSourceId)
+        .toList();
+    if (imports.isNotEmpty) {
+      final lastRead = ref
+          .watch(libraryLastReadProvider(MediaType.novel))
+          .asData
+          ?.value;
+      DateTime sortStamp(_LocalNovel book) {
+        final key = (book.item.sourceId, book.item.remoteId);
+        return lastRead?[key] ?? entries[key]!.entry.addedAt;
+      }
+
+      imports.sort((a, b) => sortStamp(b).compareTo(sortStamp(a)));
+      filtered.removeWhere((book) => book.item.sourceId == localNovelSourceId);
+      filtered.insertAll(0, imports);
+    }
     final error = local.error ?? library.error ?? categoryState.error;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -561,30 +600,41 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
             runSpacing: 8,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              SegmentedButton<bool>(
+              SegmentedButton<_NovelShelfFilter>(
                 showSelectedIcon: false,
                 segments: const [
-                  ButtonSegment(value: false, label: Text('全部')),
-                  ButtonSegment(value: true, label: Text('已下载')),
+                  ButtonSegment(
+                    value: _NovelShelfFilter.all,
+                    label: Text('全部'),
+                  ),
+                  ButtonSegment(
+                    value: _NovelShelfFilter.downloaded,
+                    label: Text('已下载'),
+                  ),
+                  ButtonSegment(
+                    value: _NovelShelfFilter.local,
+                    label: Text('本地'),
+                  ),
                 ],
-                selected: {_downloaded},
+                selected: {_filter},
                 onSelectionChanged: (value) {
-                  setState(() => _downloaded = value.single);
+                  setState(() => _filter = value.single);
                   unawaited(
                     ref
                         .read(preferencesProvider)
-                        .set('novel.shelf.downloaded', value.single),
+                        .set('novel.shelf.filter', _filter.name),
                   );
-                  if (!value.single) unawaited(_refreshRemote());
+                  if (_showRemote) unawaited(_refreshRemote());
                 },
               ),
-              Text('${filtered.length} 本'),
-              if (!_downloaded &&
+              if (_showRemote &&
                   filtered.any(
-                    (book) => entries.containsKey((
-                      book.item.sourceId,
-                      book.item.remoteId,
-                    )),
+                    (book) =>
+                        book.item.sourceId != localNovelSourceId &&
+                        entries.containsKey((
+                          book.item.sourceId,
+                          book.item.remoteId,
+                        )),
                   ))
                 PopupMenuButton<void>(
                   tooltip: '书架操作',
@@ -603,12 +653,12 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
           child: RefreshIndicator(
             onRefresh: _refresh,
             child: NovelBookList(
-              storageKey: PageStorageKey('novel-shelf-$_downloaded'),
+              storageKey: PageStorageKey('novel-shelf-${_filter.name}'),
               itemCount: filtered.length,
               header: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (!_downloaded && _remoteSummary.isNotEmpty)
+                  if (_showRemote && _remoteSummary.isNotEmpty)
                     AppCard(
                       padding: EdgeInsets.zero,
                       child: ExpansionTile(
@@ -658,6 +708,22 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
                     const Padding(
                       padding: EdgeInsets.all(24),
                       child: Center(child: CircularProgressIndicator()),
+                    )
+                  else if (filtered.isEmpty &&
+                      _filter == _NovelShelfFilter.local)
+                    Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('还没有本地小说'),
+                          const SizedBox(height: 12),
+                          FilledButton(
+                            onPressed: widget.onImportLocal,
+                            child: const Text('导入小说'),
+                          ),
+                        ],
+                      ),
                     )
                   else if (filtered.isEmpty &&
                       !_refreshing &&
@@ -710,6 +776,11 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
               ),
               itemBuilder: (context, index) {
                 final book = filtered[index];
+                if (book.item.sourceId == localNovelSourceId) {
+                  return LocalNovelBookCard(
+                    view: entries[(book.item.sourceId, book.item.remoteId)]!,
+                  );
+                }
                 return NovelBookCard(
                   item: book.item,
                   onReturn: _refresh,

@@ -10,6 +10,7 @@ import '../../../core/models/media_item.dart';
 import '../../../core/models/media_type.dart';
 import '../../../core/models/source_metadata.dart';
 import 'library_category.dart';
+import 'reading_progress.dart';
 
 String _libraryJournalNamespace(MediaType type) =>
     sha256.convert(utf8.encode('library-journal.v1.${type.name}')).toString();
@@ -43,6 +44,8 @@ class HistoryView {
     required this.position,
     required this.visitedAt,
     this.item,
+    this.isComplete = false,
+    this.totalUnits,
   });
 
   final String sourceId;
@@ -53,6 +56,8 @@ class HistoryView {
   /// 番剧为秒、漫画为页、小说为段落偏移。
   final double position;
   final DateTime visitedAt;
+  final bool isComplete;
+  final double? totalUnits;
 
   /// 作品信息（来源被移除或条目不存在时为 null）。
   final MediaItem? item;
@@ -879,7 +884,8 @@ class LibraryRepository {
     await _db.transaction(() async {
       final owned = <String, Chapter>{};
       for (final chapter in chapters) {
-        if (chapter.sourceId == itemSourceId && chapter.remoteId.trim().isNotEmpty) {
+        if (chapter.sourceId == itemSourceId &&
+            chapter.remoteId.trim().isNotEmpty) {
           owned.putIfAbsent(chapter.remoteId, () => chapter);
         }
       }
@@ -892,13 +898,19 @@ class LibraryRepository {
       const batchSize = 500;
       for (var start = 0; start < keys.length; start += batchSize) {
         final end = (start + batchSize).clamp(0, keys.length);
-        final collision = await (_db.selectOnly(_db.chapters)
-              ..addColumns([_db.chapters.remoteId])
-              ..where(_db.chapters.sourceId.equals(itemSourceId) &
-                _db.chapters.remoteId.isIn(keys.sublist(start, end)) &
-                (_db.chapters.itemSourceId.equals(itemSourceId).not() |
-                 _db.chapters.itemRemoteId.equals(itemRemoteId).not()))
-              ..limit(1)).getSingleOrNull();
+        final collision =
+            await (_db.selectOnly(_db.chapters)
+                  ..addColumns([_db.chapters.remoteId])
+                  ..where(
+                    _db.chapters.sourceId.equals(itemSourceId) &
+                        _db.chapters.remoteId.isIn(keys.sublist(start, end)) &
+                        (_db.chapters.itemSourceId.equals(itemSourceId).not() |
+                            _db.chapters.itemRemoteId
+                                .equals(itemRemoteId)
+                                .not()),
+                  )
+                  ..limit(1))
+                .getSingleOrNull();
         if (collision != null) {
           throw const FormatException('来源为不同作品返回了相同的章节标识，已保留原目录');
         }
@@ -1134,12 +1146,17 @@ class LibraryRepository {
     double position = 0,
     String? device,
     int mangaPart = 0,
+    bool isComplete = false,
+    double? totalUnits,
   }) async {
     if (!position.isFinite || position < 0 || chapter.sourceId != sourceId) {
       throw ArgumentError('History position or source identity is invalid');
     }
     if (mangaPart < 0 || mangaPart > 2) {
       throw ArgumentError('Invalid manga region');
+    }
+    if (totalUnits != null && (!totalUnits.isFinite || totalUnits <= 0)) {
+      throw ArgumentError('Invalid history total units');
     }
     await _db.transaction(() async {
       var visitedAt = DateTime.fromMillisecondsSinceEpoch(
@@ -1158,6 +1175,15 @@ class LibraryRepository {
       final item = await itemByKey(sourceId, remoteId);
       final chapterState =
           await (_db.select(_db.mangaChapterStates)..where(
+                (row) =>
+                    row.sourceId.equals(sourceId) &
+                    row.remoteId.equals(remoteId) &
+                    row.chapterSourceId.equals(chapter.sourceId) &
+                    row.chapterRemoteId.equals(chapter.remoteId),
+              ))
+              .getSingleOrNull();
+      final previous =
+          await (_db.select(_db.histories)..where(
                 (row) =>
                     row.sourceId.equals(sourceId) &
                     row.remoteId.equals(remoteId) &
@@ -1246,6 +1272,17 @@ class LibraryRepository {
               mangaPart: Value(mangaPart),
               device: Value(device),
               visitedAt: visitedAt,
+              // Completion survives ordinary revisits; an unread reset
+              // invalidates a stale prior completion too.
+              isComplete: Value(
+                isComplete ||
+                    (previous?.isComplete == true &&
+                        (chapterState?.historyResetAt == null ||
+                            previous!.visitedAt.isAfter(
+                              chapterState!.historyResetAt!,
+                            ))),
+              ),
+              totalUnits: Value(totalUnits ?? previous?.totalUnits),
             ),
           );
     });
@@ -1492,44 +1529,137 @@ class LibraryRepository {
 
   /// 最近的阅读记录（含作品信息，按时间倒序）。
   Future<List<HistoryView>> recentHistory({
-    int limit = 50,
+    String query = '',
+    int? limit = 50,
     MediaType? type,
   }) async {
-    final query = _db.select(_db.histories).join(<Join<HasResultSet, dynamic>>[
+    // Join the cached chapter title instead of loading a work's full catalog
+    // per row; search runs over the whole history before the limit.
+    final joined = _db.select(_db.histories).join(<Join<HasResultSet, dynamic>>[
       leftOuterJoin(
         _db.mediaItems,
         _db.mediaItems.sourceId.equalsExp(_db.histories.sourceId) &
             _db.mediaItems.remoteId.equalsExp(_db.histories.remoteId),
       ),
+      leftOuterJoin(
+        _db.chapters,
+        _db.chapters.sourceId.equalsExp(_db.histories.chapterSourceId) &
+            _db.chapters.remoteId.equalsExp(_db.histories.chapterRemoteId),
+      ),
     ]);
-    if (type != null) query.where(_db.mediaItems.type.equalsValue(type));
-    query.orderBy(<OrderingTerm>[OrderingTerm.desc(_db.histories.visitedAt)]);
-    query.limit(limit);
-
-    final rows = await query.get();
-    final result = <HistoryView>[];
-    for (final row in rows) {
-      final history = row.readTable(_db.histories);
-      final itemRow = row.readTableOrNull(_db.mediaItems);
-      final chapters = await loadChapters(history.sourceId, history.remoteId);
-      final chapter = chapters
-          .where((candidate) => candidate.remoteId == history.chapterRemoteId)
-          .firstOrNull;
-
-      result.add(
-        HistoryView(
-          sourceId: history.sourceId,
-          remoteId: history.remoteId,
-          chapterRemoteId: history.chapterRemoteId,
-          chapterTitle: chapter?.title ?? '（目录未缓存）',
-          position: history.position,
-          visitedAt: history.visitedAt,
-          item: itemRow == null ? null : _toItem(itemRow),
-        ),
+    if (type != null) {
+      joined.where(_db.mediaItems.type.equalsValue(type));
+    }
+    final term = query.trim();
+    if (term.isNotEmpty) {
+      final pattern = '%${_likeLiteral(term)}%';
+      joined.where(
+        _db.mediaItems.title.like(pattern, escapeChar: r'\') |
+            _db.chapters.title.like(pattern, escapeChar: r'\'),
       );
     }
-    return result;
+    joined.orderBy(<OrderingTerm>[OrderingTerm.desc(_db.histories.visitedAt)]);
+    if (limit != null) joined.limit(limit);
+
+    final rows = await joined.get();
+    return [
+      for (final row in rows)
+        HistoryView(
+          sourceId: row.readTable(_db.histories).sourceId,
+          remoteId: row.readTable(_db.histories).remoteId,
+          chapterRemoteId: row.readTable(_db.histories).chapterRemoteId,
+          chapterTitle: row.readTableOrNull(_db.chapters)?.title ?? '（目录未缓存）',
+          position: row.readTable(_db.histories).position,
+          visitedAt: row.readTable(_db.histories).visitedAt,
+          isComplete: row.readTable(_db.histories).isComplete,
+          totalUnits: row.readTable(_db.histories).totalUnits,
+          item: switch (row.readTableOrNull(_db.mediaItems)) {
+            final itemRow? => _toItem(itemRow),
+            _ => null,
+          },
+        ),
+    ];
   }
+
+  static String _likeLiteral(String value) => value
+      .replaceAll(r'\', r'\\')
+      .replaceAll('%', r'\%')
+      .replaceAll('_', r'\_');
+
+  /// Latest readable progress for every visited or explicitly completed
+  /// chapter. One union query; no per-chapter catalog loads.
+  Stream<Map<(String, String, String, String), ChapterReadingProgress>>
+  watchReadingProgress() => _db
+      .customSelect(
+        '''
+SELECT h.source_id AS work_source_id, h.remote_id AS work_remote_id,
+       h.chapter_source_id AS chapter_source_id,
+       h.chapter_remote_id AS chapter_remote_id,
+       h.position AS position,
+       CASE WHEN s.total_pages IS NOT NULL
+            THEN CAST(s.total_pages AS REAL) ELSE h.total_units END
+         AS total_units,
+       CASE WHEN h.is_complete = 1 OR s.is_read = 1 THEN 1 ELSE 0 END
+         AS is_complete,
+       h.visited_at AS visited_at,
+       c.title AS chapter_title
+FROM histories h
+LEFT JOIN manga_chapter_states s
+  ON s.source_id = h.source_id AND s.remote_id = h.remote_id
+ AND s.chapter_source_id = h.chapter_source_id
+ AND s.chapter_remote_id = h.chapter_remote_id
+LEFT JOIN chapters c
+  ON c.source_id = h.chapter_source_id
+ AND c.remote_id = h.chapter_remote_id
+WHERE s.history_reset_at IS NULL OR s.is_read = 1
+   OR h.visited_at > s.history_reset_at
+UNION ALL
+SELECT s.source_id, s.remote_id, s.chapter_source_id, s.chapter_remote_id,
+       0.0, CAST(s.total_pages AS REAL), 1, s.updated_at,
+       c.title
+FROM manga_chapter_states s
+LEFT JOIN histories h
+  ON h.source_id = s.source_id AND h.remote_id = s.remote_id
+ AND h.chapter_source_id = s.chapter_source_id
+ AND h.chapter_remote_id = s.chapter_remote_id
+LEFT JOIN chapters c
+  ON c.source_id = s.chapter_source_id
+ AND c.remote_id = s.chapter_remote_id
+WHERE s.is_read = 1 AND h.id IS NULL
+''',
+        readsFrom: {_db.histories, _db.mangaChapterStates, _db.chapters},
+      )
+      .watch()
+      .map((rows) {
+        final result =
+            <(String, String, String, String), ChapterReadingProgress>{};
+        for (final row in rows) {
+          final data = row.data;
+          final rawVisited = data['visited_at'];
+          final visitedAt = switch (rawVisited) {
+            final DateTime value => value,
+            final int value => DateTime.fromMillisecondsSinceEpoch(
+              value * 1000,
+            ),
+            final String value => DateTime.tryParse(value),
+            _ => null,
+          };
+          final key = (
+            data['work_source_id']! as String,
+            data['work_remote_id']! as String,
+            data['chapter_source_id']! as String,
+            data['chapter_remote_id']! as String,
+          );
+          result[key] = ChapterReadingProgress(
+            position: (data['position'] as num?)?.toDouble() ?? 0,
+            totalUnits: (data['total_units'] as num?)?.toDouble(),
+            isComplete: data['is_complete'] == 1,
+            visitedAt: visitedAt,
+            chapterTitle: (data['chapter_title'] as String?) ?? '',
+          );
+        }
+        return result;
+      });
 
   /// 某作品最近读到哪一章（用于「继续阅读」）。
   Future<HistoryView?> lastReadOf(String sourceId, String remoteId) async {
@@ -1549,6 +1679,8 @@ class LibraryRepository {
       chapterTitle: '',
       position: row.position,
       visitedAt: row.visitedAt,
+      isComplete: row.isComplete,
+      totalUnits: row.totalUnits,
     );
   }
 

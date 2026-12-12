@@ -6,7 +6,7 @@ Triomi 是一款开源聚合客户端。三个工作区各自提供搜索、收�
 
 [下载 iOS 版](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.26-ios.231) · [快速上手](#快速上手) · [问题反馈](https://github.com/HyperionHXH/triomi/issues)
 
-![Triomi 主线界面示例：Android 追番时间表、Windows 漫画来源浏览、Android 小说发现](https://raw.githubusercontent.com/HyperionHXH/triomi/5d9cc42e1d4ff0a44bdc2c660532d8009df50184/docs/readme/triomi-showcase.webp)
+![Triomi 主线界面示例：Android 追番时间表、Windows 漫画来源浏览、Android 小说发现](docs/readme/triomi-showcase.webp)
 
 ## 下载与安装
 
@@ -24,18 +24,20 @@ Triomi 是一款开源聚合客户端。三个工作区各自提供搜索、收�
 
 ### 漫画
 
-打开「漫画 → 浏览 → 插件与来源管理」，在右上角「⋯ → 仓库 → 添加扩展仓库」填入可信的 Triomi 兼容仓库 HTTPS 索引，例如 [Triomi 兼容规则索引](https://raw.githubusercontent.com/HyperionHXH/Mihon-Extensions/main/repo/triomi/index.json)。回到插件库，点「+」选择并安装规则，启用后可在「浏览」进入来源，也可用漫画搜索查询多个已启用来源。支持导入本地 CBZ、ZIP 或图片。iOS 不执行 Mihon 的 APK／DEX 扩展。
+打开「漫画 → 浏览 → 插件与来源管理」，在右上角「⋯ → 仓库 → 添加扩展仓库」填入可信的 Triomi 兼容仓库 HTTPS 索引，例如 [Triomi 兼容规则索引](https://raw.githubusercontent.com/HyperionHXH/Mihon-Extensions/main/repo/triomi/index.json)。回到插件库，点「+」选择并安装规则，启用后可在「浏览」进入来源，也可用漫画搜索查询多个已启用来源。iOS 不执行 Mihon 的 APK／DEX 扩展。
+
+从「漫画 → 浏览 → 本地来源」读取「文件」App 中 Triomi 的 `downloads/local`：每个子目录是一部作品，内放图片章节文件夹或 CBZ／ZIP。也可继续用「本地导入库」复制导入。
 
 ### 小说
 
-在「小说 → 发现」切换轻之国度或轻书架，打开作品后按卷或章节阅读。需要站点书架或登录权限时，在小说设置中找到对应站点的「账号与签到」。
+在「小说 → 发现」切换轻之国度或轻书架，打开作品后按卷或章节阅读。需要站点书架或登录权限时，在小说设置中找到对应站点的「账号与签到」。本地 TXT、EPUB 可从「小说 → 书架 → ＋」选取并离线续读。
 
 ## 功能亮点
 
 - **追番与播放** · 支持选集、续播、倍速、画幅调整和手势控制，可选双击两侧跳转 15 秒。画质随播放来源提供；使用系统 AVPlayer，支持画中画和后台音频。在线弹幕支持 B 站、Gamer 和 Animeko。[弹幕说明](docs/DANMAKU.md)
 - **漫画阅读** · 支持书库分类、手动检查章节更新、按话下载和阅读进度。支持条漫滚动、左右翻页、双页、宽页拆分及夜间模式。
-- **小说阅读** · 目录分卷，支持整卷下载及离线阅读。可选滚动、左右翻页或卡片翻页，并调整字体、行距和背景。
-- **收藏、进度与下载** · 在「我的」查看历史和下载、创建补完路线。使用 Bangumi 管理番剧收藏，使用 WebDAV 同步支持的收藏、历史和阅读位置。已下载的 MP4／HLS 可从下载页离线续播；下载任务在 iOS 挂起时暂停，返回前台后只恢复符合条件的任务。
+- **小说阅读** · 目录分卷，支持整卷下载及离线阅读。可选滚动、左右翻页或卡片翻页，并调整字体、行距、段间距和背景。
+- **收藏、进度与下载** · 在「我的」按追番、漫画、小说搜索历史和下载，查看章节位置，或创建补完路线。使用 Bangumi 管理番剧收藏，使用 WebDAV 同步支持的收藏、历史和阅读位置。已下载的 MP4／HLS 可从下载页离线续播；下载任务在 iOS 挂起时暂停，返回前台后只恢复符合条件的任务。
 
 ## 常见问题
 

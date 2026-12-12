@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 
 import 'hybrid_danmaku_models.dart';
@@ -34,72 +32,49 @@ List<double> buildDanmakuDensityBuckets(
   ]);
 }
 
-/// Compact non-interactive danmaku density strip placed above the seek slider.
-class DanmakuDensityBar extends StatelessWidget {
-  const DanmakuDensityBar({
-    super.key,
-    required this.buckets,
-    required this.progress,
-    this.height = 14,
-  });
+/// Non-interactive density profile sharing the seek track's time axis.
+class DanmakuDensityProfile extends StatelessWidget {
+  const DanmakuDensityProfile({super.key, required this.buckets});
 
   final List<double> buckets;
-  final double progress;
-  final double height;
 
   @override
   Widget build(BuildContext context) {
     if (buckets.isEmpty) return const SizedBox.shrink();
     return IgnorePointer(
       child: RepaintBoundary(
-        child: SizedBox(
-          height: height,
-          width: double.infinity,
-          child: CustomPaint(
-            painter: _DanmakuDensityPainter(
-              buckets: buckets,
-              progress: progress.clamp(0.0, 1.0),
-            ),
-          ),
-        ),
+        child: CustomPaint(painter: _DanmakuDensityPainter(buckets)),
       ),
     );
   }
 }
 
 class _DanmakuDensityPainter extends CustomPainter {
-  _DanmakuDensityPainter({required this.buckets, required this.progress});
+  _DanmakuDensityPainter(this.buckets);
 
   final List<double> buckets;
-  final double progress;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (buckets.isEmpty || size.width <= 0 || size.height <= 0) return;
-    final slotWidth = size.width / buckets.length;
-    final gap = math.min(1.5, slotWidth * 0.25);
-    final barWidth = math.max(1.0, slotWidth - gap);
-    final activePaint = Paint()..color = Colors.white.withValues(alpha: 0.72);
-    final idlePaint = Paint()..color = Colors.white.withValues(alpha: 0.28);
-    final radius = Radius.circular(math.min(1.5, barWidth / 2));
-
-    for (var i = 0; i < buckets.length; i++) {
-      final level = buckets[i].clamp(0.0, 1.0);
-      if (level <= 0) continue;
-      final barHeight = math.max(1.5, level * size.height);
-      final left = i * slotWidth + (slotWidth - barWidth) / 2;
-      final rect = RRect.fromRectAndCorners(
-        Rect.fromLTWH(left, size.height - barHeight, barWidth, barHeight),
-        topLeft: radius,
-        topRight: radius,
-      );
-      final centerRatio = (i + 0.5) / buckets.length;
-      canvas.drawRRect(rect, centerRatio <= progress ? activePaint : idlePaint);
+    final step = size.width / buckets.length;
+    var x = 0.0;
+    var y = size.height;
+    final area = Path()..moveTo(x, y);
+    for (var i = 0; i <= buckets.length; i++) {
+      final nextX = i == buckets.length ? size.width : (i + .5) * step;
+      final nextY = i == buckets.length
+          ? size.height
+          : (1 - buckets[i]) * size.height;
+      final midpoint = (x + nextX) / 2;
+      area.cubicTo(midpoint, y, midpoint, nextY, nextX, nextY);
+      x = nextX;
+      y = nextY;
     }
+    canvas.drawPath(area..close(), Paint()..color = const Color(0x47FFFFFF));
   }
 
   @override
   bool shouldRepaint(covariant _DanmakuDensityPainter oldDelegate) =>
-      !identical(oldDelegate.buckets, buckets) ||
-      (oldDelegate.progress - progress).abs() > 0.002;
+      !identical(oldDelegate.buckets, buckets);
 }

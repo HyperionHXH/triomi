@@ -85,6 +85,8 @@ void main() {
       old.execute('DROP TABLE manga_update_chapters');
       old.execute('DROP TABLE manga_chapter_states');
       old.execute('ALTER TABLE histories DROP COLUMN manga_part');
+      old.execute('ALTER TABLE histories DROP COLUMN is_complete');
+      old.execute('ALTER TABLE histories DROP COLUMN total_units');
       old.execute('PRAGMA user_version = 13');
       old.execute(
         'UPDATE chapters SET content_json = ? WHERE source_id = ? AND remote_id = ?',

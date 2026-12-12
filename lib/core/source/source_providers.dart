@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../features/local/local_manga_source.dart';
 import '../../features/novel/data/lk/lk_client.dart';
 import '../../features/novel/data/lk/lk_source.dart';
 import '../../features/novel/data/lns/lns_auth.dart';
@@ -87,6 +90,31 @@ final lnsSourceProvider = Provider<LnsSource>((ref) {
     fontChannel: LnsFontChannel(http: http),
   );
 });
+
+/// Optional override for `<downloadRoot>/local` (used by tests).
+final localMangaRootOverrideProvider = Provider<Directory?>((ref) => null);
+
+/// Built-in Komikku-compatible local manga folder source.
+final localMangaSourceProvider = Provider<LocalMangaSource>((ref) {
+  final preferences = ref.watch(preferencesProvider);
+  final override = ref.watch(localMangaRootOverrideProvider);
+  return LocalMangaSource(
+    resolveRoot: () async =>
+        override ?? await resolveLocalMangaRoot(preferences),
+  );
+});
+
+/// Resolves the active [LocalMangaSource] instance, honoring test overrides of
+/// either `sourcesProvider` or `localMangaRootOverrideProvider`.
+LocalMangaSource activeLocalMangaSource(WidgetRef ref) {
+  final snapshot = ref.read(sourcesProvider).asData?.value;
+  final fromSnapshot = snapshot?.entries
+      .where((entry) => entry.descriptor.id == localMangaSourceId)
+      .firstOrNull
+      ?.source;
+  if (fromSnapshot is LocalMangaSource) return fromSnapshot;
+  return ref.read(localMangaSourceProvider);
+}
 
 final sourceRegistryProvider = Provider<SourceRegistry>((ref) {
   ref.watch(secureStoreRecoveryProvider);
@@ -211,6 +239,7 @@ final sourceRegistryProvider = Provider<SourceRegistry>((ref) {
             ))
         : JsSource(rule: rule, runtime: runtime, http: http, requestOptions: requestOptions),
     builtinAdapters: <String, ContentSource>{
+      LocalMangaSource.id: ref.watch(localMangaSourceProvider),
       LkSource.id: LkSource(
         client: LkClient(
           http: ref.watch(sourceHttpClientProvider),

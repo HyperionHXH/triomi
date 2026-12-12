@@ -16,6 +16,7 @@ import '../../core/widgets/app_card.dart';
 import '../../core/widgets/page_scaffold.dart';
 import '../library/data/library_providers.dart';
 import '../library/data/windows_content_updates.dart';
+import '../novel/local/local_novel_library.dart';
 import '../schedule/data/background_update_check.dart';
 import '../settings/settings_controller.dart';
 import 'backup_location_settings.dart';
@@ -94,7 +95,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
                 Text('导出备份', style: Theme.of(context).textTheme.titleSmall),
                 const SizedBox(height: AppSpacing.xs),
                 Text(
-                  '包含收藏、进度、历史、正文、下载、封面和插件；需额外临时空间。'
+                  '包含收藏、进度、历史、正文、本地小说文件、下载、封面和插件；需额外临时空间。'
                   '不含账号凭据和插件信任。',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
@@ -308,7 +309,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
             '${result.summary.historyEntries} 条历史、'
             '${result.summary.cachedChapters} 条目录缓存、'
             '${result.summary.covers} 张封面、${result.summary.downloadedMedia} 章完整媒体、${result.summary.partialDownloads} 章部分下载、'
-            '${result.summary.sourceRules} 个规则定义、${result.summary.apkPackages} 个APK包\n'
+            '${result.summary.localNovels} 本本地小说、${result.summary.sourceRules} 个规则定义、${result.summary.apkPackages} 个APK包\n'
             '$location\n${result.path}';
       });
     } catch (error) {
@@ -452,6 +453,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
       ref.invalidate(appearanceProvider);
       ref.invalidate(libraryCategoriesForTypeProvider);
       ref.invalidate(historyProvider);
+      ref.invalidate(localNovelFilesProvider);
       ref.invalidate(sourcesProvider);
       if (!mounted) return;
       setState(() {
@@ -459,7 +461,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
             '导入完成：作品 ${summary.items}、书架 ${summary.libraryEntries}、'
             '历史 ${summary.historyEntries}、目录 ${summary.cachedChapters}、'
             '封面 ${summary.covers}、完整媒体 ${summary.downloadedMedia}、部分下载 ${summary.partialDownloads}（暂停）、'
-            '规则 ${summary.sourceRules}（停用）、不兼容规则 ${summary.unsupportedSourceRules}（未恢复代码，请从目录安装）、APK ${summary.apkPackages}（待确认）、设置 ${summary.settings}';
+            '本地小说 ${summary.localNovels} 本、规则 ${summary.sourceRules}（停用）、不兼容规则 ${summary.unsupportedSourceRules}（未恢复代码，请从目录安装）、APK ${summary.apkPackages}（待确认）、设置 ${summary.settings}';
       });
       final remove = await confirmDeleteRestoredBackup(
         context,

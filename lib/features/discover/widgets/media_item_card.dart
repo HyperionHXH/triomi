@@ -15,6 +15,8 @@ import '../../../core/storage/cover_store.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/widgets/source_network_image.dart';
+import '../../local/local_archive_image.dart';
+import '../../local/local_manga_source.dart';
 
 /// 响应式作品集合：发现用封面网格，其他页面保留窄屏列表。
 ///
@@ -230,11 +232,13 @@ class MediaItemCard extends StatelessWidget {
     this.onLongPress,
     this.badge,
     this.showMetadata = true,
+    this.isRead = false,
   });
 
   final MediaItem item;
   final String sourceName;
   final bool showMetadata;
+  final bool isRead;
   final VoidCallback? onTap;
 
   /// 长按行为（书架用它做「移出书架」）。
@@ -295,7 +299,9 @@ class MediaItemCard extends StatelessWidget {
               semanticsLabel: item.title,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurface,
+                color: isRead
+                    ? theme.colorScheme.onSurface.withValues(alpha: 0.45)
+                    : theme.colorScheme.onSurface,
                 fontSize: 13,
                 height: 1.4,
                 fontWeight: AppTypography.medium,
@@ -337,11 +343,13 @@ class MediaItemRow extends StatelessWidget {
     this.onLongPress,
     this.badge,
     this.showMetadata = true,
+    this.isRead = false,
   });
 
   final MediaItem item;
   final String sourceName;
   final bool showMetadata;
+  final bool isRead;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
   final String? badge;
@@ -386,7 +394,11 @@ class MediaItemRow extends StatelessWidget {
                     semanticsLabel: item.title,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodyMedium,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: isRead
+                          ? theme.colorScheme.onSurface.withValues(alpha: 0.45)
+                          : null,
+                    ),
                   ),
                   if (showMetadata &&
                       (sourceName.isNotEmpty ||
@@ -462,13 +474,35 @@ class _MediaCoverState extends ConsumerState<MediaCover> {
   bool _checkingLocal = false;
   int _localGeneration = 0;
 
+  static String? _tryLocalFilePath(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null ||
+        uri.scheme != 'file' ||
+        uri.host.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        !uri.path.startsWith('/')) {
+      return null;
+    }
+    try {
+      return uri.toFilePath();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static bool _isLocalScheme(String url) =>
+      url.startsWith('file:') ||
+      url.startsWith('${LocalArchiveImageUri.scheme}:');
+
   void _prepare() {
     final generation = ++_localGeneration;
     final url = widget.url;
     if (url == null ||
         url.isEmpty ||
+        _isLocalScheme(url) ||
         const BangumiRoutePolicy().isPublicCover(url)) {
-      // Public covers read disk through the shared image provider itself.
+      // Public covers and local file/archive covers read disk directly.
       _displayedUrl = url == '' ? null : url;
       _localBytes = null;
       _checkingLocal = false;
@@ -500,7 +534,9 @@ class _MediaCoverState extends ConsumerState<MediaCover> {
   @override
   void didUpdateWidget(MediaCover oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.url != widget.url) _prepare();
+    if (oldWidget.url != widget.url || oldWidget.sourceId != widget.sourceId) {
+      _prepare();
+    }
   }
 
   @override
@@ -519,28 +555,8 @@ class _MediaCoverState extends ConsumerState<MediaCover> {
     if (value == null || (_checkingLocal && !widget.keepFrame)) {
       return placeholder;
     }
-    final http = ref.watch(sourceHttpClientProvider);
-    final local = _localBytes;
-    Widget network() {
-      if (widget.sourceId == 'copymanga') {
-        return Consumer(builder: (context, ref, child) {
-          final policy = ref.watch(copyMangaCoverHeadersProvider);
-          final headers = policy.asData?.value;
-          if (policy.isLoading || headers == null) return placeholder;
-          return _image(SourceNetworkImage(value, http: http,
-            sourceId: widget.sourceId, headers: headers), placeholder);
-        });
-      }
-      return _image(SourceNetworkImage(value, http: http,
-        sourceId: widget.sourceId), placeholder);
-    }
-    return local == null
-        ? network()
-        : _image(MemoryImage(local), placeholder, onError: (_, _, _) => network());
-  }
-
-  Widget _image(ImageProvider provider, Widget placeholder, {ImageErrorWidgetBuilder? onError}) =>
-      Image(
+    Widget image(ImageProvider provider, {ImageErrorWidgetBuilder? onError}) =>
+        Image(
           image: provider,
           fit: widget.fit,
           gaplessPlayback: widget.keepFrame,
@@ -550,4 +566,46 @@ class _MediaCoverState extends ConsumerState<MediaCover> {
               : Stack(fit: StackFit.expand, children: [placeholder, child]),
           errorBuilder: onError ?? (_, _, _) => placeholder,
         );
+    if (_isLocalScheme(value)) {
+      if (!isLocalMangaSourceId(widget.sourceId)) return placeholder;
+      final archiveUri = LocalArchiveImageUri.tryParse(value);
+      if (archiveUri != null) {
+        if (widget.sourceId != localMangaSourceId) return placeholder;
+        return image(
+          ResizeImage(
+            LocalArchiveImage(archiveUri, source: activeLocalMangaSource(ref)),
+            width: 480,
+            policy: ResizeImagePolicy.fit,
+          ),
+        );
+      }
+      final filePath = _tryLocalFilePath(value);
+      if (filePath == null) return placeholder;
+      return image(
+        ResizeImage(
+          LocalFileImage(filePath),
+          width: 480,
+          policy: ResizeImagePolicy.fit,
+        ),
+      );
+    }
+    final http = ref.watch(sourceHttpClientProvider);
+    final local = _localBytes;
+    Widget network() {
+      if (widget.sourceId == 'copymanga') {
+        return Consumer(builder: (context, ref, child) {
+          final policy = ref.watch(copyMangaCoverHeadersProvider);
+          final headers = policy.asData?.value;
+          if (policy.isLoading || headers == null) return placeholder;
+          return image(SourceNetworkImage(value, http: http,
+            sourceId: widget.sourceId, headers: headers));
+        });
+      }
+      return image(SourceNetworkImage(value, http: http,
+        sourceId: widget.sourceId));
+    }
+    return local == null
+        ? network()
+        : image(MemoryImage(local), onError: (_, _, _) => network());
+  }
 }

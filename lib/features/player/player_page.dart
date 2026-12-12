@@ -1338,6 +1338,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           remoteId: _item.remoteId,
           chapter: chapter,
           position: position.inSeconds.toDouble(),
+          isComplete: _chapterCompleted,
+          totalUnits: _duration > Duration.zero
+              ? _duration.inSeconds.toDouble()
+              : null,
         );
         return subject;
       });
@@ -2136,200 +2140,203 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                   ),
                   const Spacer(),
                   if (_error == null)
-                  Listener(
-                    behavior: HitTestBehavior.opaque,
-                    onPointerDown: (_) => _revealChrome(),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      decoration: const BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.bottomCenter,
-                          end: Alignment.topCenter,
-                          colors: [
-                            Colors.black87,
-                            Colors.black54,
-                            Colors.transparent,
-                          ],
-                          stops: [0, .57, 1],
+                    Listener(
+                      behavior: HitTestBehavior.opaque,
+                      onPointerDown: (_) => _revealChrome(),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        decoration: const BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.bottomCenter,
+                            end: Alignment.topCenter,
+                            colors: [
+                              Colors.black87,
+                              Colors.black54,
+                              Colors.transparent,
+                            ],
+                            stops: [0, .57, 1],
+                          ),
                         ),
-                      ),
-                      child: SafeArea(
-                        top: false,
-                        bottom: _fullscreen,
-                        left: false,
-                        right: false,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Row(
-                              crossAxisAlignment: CrossAxisAlignment.end,
-                              children: [
-                                Expanded(
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      if (danmakuFeatureEnabled &&
-                                          _danmakuOn &&
-                                          _effectiveDuration > Duration.zero &&
-                                          _danmakuDensity.isNotEmpty)
-                                        Padding(
-                                          padding: const EdgeInsets.fromLTRB(
-                                            16,
-                                            4,
-                                            16,
-                                            0,
-                                          ),
-                                          child: DanmakuDensityBar(
-                                            key: const ValueKey(
-                                              'player-danmaku-density',
+                        child: SafeArea(
+                          top: false,
+                          bottom: _fullscreen,
+                          left: false,
+                          right: false,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  Expanded(
+                                    child: Stack(
+                                      alignment: Alignment.bottomCenter,
+                                      clipBehavior: Clip.none,
+                                      children: [
+                                        if (danmakuFeatureEnabled &&
+                                            _danmakuOn &&
+                                            _effectiveDuration >
+                                                Duration.zero &&
+                                            _danmakuDensity.isNotEmpty)
+                                          Positioned(
+                                            left: 8,
+                                            right: 8,
+                                            bottom: 18,
+                                            height: wide ? 27 : 20,
+                                            child: DanmakuDensityProfile(
+                                              key: const ValueKey(
+                                                'player-danmaku-density',
+                                              ),
+                                              buckets: _danmakuDensity,
                                             ),
-                                            buckets: _danmakuDensity,
-                                            progress: _sliderMax > 0
-                                                ? (_sliderValue / _sliderMax)
-                                                      .clamp(0.0, 1.0)
-                                                : 0.0,
                                           ),
-                                        ),
-                                      SizedBox(
-                                        height: 32,
-                                        child: SliderTheme(
-                                          data: SliderTheme.of(context).copyWith(
-                                            trackHeight: 4,
-                                            trackShape:
-                                                const RoundedRectSliderTrackShape(),
-                                            activeTrackColor: Colors.white,
-                                            secondaryActiveTrackColor:
-                                                Colors.white54,
-                                            inactiveTrackColor: Colors.white30,
-                                            thumbColor: Colors.white,
-                                            overlayColor: Colors.white12,
-                                            overlayShape:
-                                                const RoundSliderOverlayShape(
-                                                  overlayRadius: 18,
-                                                ),
-                                            thumbShape:
-                                                const RoundSliderThumbShape(
-                                                  enabledThumbRadius: 8,
-                                                ),
-                                          ),
-                                          child: Slider(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 8,
-                                            ),
-                                            value: _sliderValue,
-                                            secondaryTrackValue:
-                                                _bufferedSliderValue,
-                                            max: _sliderMax,
-                                            onChangeStart:
-                                                _loading ||
-                                                    _awaitingPlaybackStart ||
-                                                    _error != null
-                                                ? null
-                                                : (_) => _beginScrub(),
-                                            onChanged:
-                                                _loading ||
-                                                    _awaitingPlaybackStart ||
-                                                    _error != null
-                                                ? null
-                                                : (value) => _previewScrub(
-                                                    Duration(
-                                                      milliseconds: value
-                                                          .round(),
-                                                    ),
+                                        SizedBox(
+                                          width: double.infinity,
+                                          height: 32,
+                                          child: SliderTheme(
+                                            data: SliderTheme.of(context).copyWith(
+                                              trackHeight: 4,
+                                              trackShape:
+                                                  const RoundedRectSliderTrackShape(),
+                                              activeTrackColor: const Color(
+                                                0xFF30B5E9,
+                                              ),
+                                              secondaryActiveTrackColor:
+                                                  Colors.white54,
+                                              inactiveTrackColor:
+                                                  Colors.white30,
+                                              thumbColor: Colors.white,
+                                              overlayColor: Colors.white12,
+                                              overlayShape:
+                                                  const RoundSliderOverlayShape(
+                                                    overlayRadius: 18,
                                                   ),
-                                            onChangeEnd: (value) => _endScrub(
-                                              Duration(
-                                                milliseconds: value.round(),
+                                              thumbShape:
+                                                  const RoundSliderThumbShape(
+                                                    enabledThumbRadius: 8,
+                                                  ),
+                                            ),
+                                            child: Slider(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 8,
+                                                  ),
+                                              value: _sliderValue,
+                                              secondaryTrackValue:
+                                                  _bufferedSliderValue,
+                                              max: _sliderMax,
+                                              onChangeStart:
+                                                  _loading ||
+                                                      _awaitingPlaybackStart ||
+                                                      _error != null
+                                                  ? null
+                                                  : (_) => _beginScrub(),
+                                              onChanged:
+                                                  _loading ||
+                                                      _awaitingPlaybackStart ||
+                                                      _error != null
+                                                  ? null
+                                                  : (value) => _previewScrub(
+                                                      Duration(
+                                                        milliseconds: value
+                                                            .round(),
+                                                      ),
+                                                    ),
+                                              onChangeEnd: (value) => _endScrub(
+                                                Duration(
+                                                  milliseconds: value.round(),
+                                                ),
                                               ),
                                             ),
                                           ),
                                         ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                if (!wide)
-                                  Padding(
-                                    padding: const EdgeInsets.only(bottom: 8),
-                                    child: timeLabel,
-                                  ),
-                              ],
-                            ),
-                            Row(
-                              children: [
-                                button(
-                                  '上一集',
-                                  Icons.skip_previous_rounded,
-                                  previous == null
-                                      ? null
-                                      : () => _switchChapter(-1),
-                                ),
-                                button(
-                                  _playing ? '暂停' : '播放',
-                                  _playing
-                                      ? Icons.pause_rounded
-                                      : Icons.play_arrow_rounded,
-                                  _togglePlay,
-                                  prominent: true,
-                                ),
-                                button(
-                                  '下一集',
-                                  Icons.skip_next_rounded,
-                                  next == null ? null : () => _switchChapter(1),
-                                ),
-                                if (wide) timeLabel,
-                                const Spacer(),
-                                if (danmakuFeatureEnabled) ...[
-                                  button(
-                                    _danmakuOn ? '关闭弹幕' : '打开弹幕',
-                                    _danmakuOn
-                                        ? Icons.speaker_notes_outlined
-                                        : Icons.speaker_notes_off_outlined,
-                                    () => unawaited(
-                                      _runMenuAction(
-                                        PlayerMenuAction.toggleDanmaku,
-                                      ),
+                                      ],
                                     ),
                                   ),
+                                  if (!wide)
+                                    Padding(
+                                      padding: const EdgeInsets.only(bottom: 8),
+                                      child: timeLabel,
+                                    ),
+                                ],
+                              ),
+                              Row(
+                                children: [
                                   button(
-                                    '弹幕设置',
-                                    Icons.settings_applications_outlined,
-                                    () => unawaited(
-                                      _runMenuAction(
-                                        PlayerMenuAction.danmakuSettings,
+                                    '上一集',
+                                    Icons.skip_previous_rounded,
+                                    previous == null
+                                        ? null
+                                        : () => _switchChapter(-1),
+                                  ),
+                                  button(
+                                    _playing ? '暂停' : '播放',
+                                    _playing
+                                        ? Icons.pause_rounded
+                                        : Icons.play_arrow_rounded,
+                                    _togglePlay,
+                                    prominent: true,
+                                  ),
+                                  button(
+                                    '下一集',
+                                    Icons.skip_next_rounded,
+                                    next == null
+                                        ? null
+                                        : () => _switchChapter(1),
+                                  ),
+                                  if (wide) timeLabel,
+                                  const Spacer(),
+                                  if (danmakuFeatureEnabled) ...[
+                                    button(
+                                      _danmakuOn ? '关闭弹幕' : '打开弹幕',
+                                      _danmakuOn
+                                          ? Icons.speaker_notes_outlined
+                                          : Icons.speaker_notes_off_outlined,
+                                      () => unawaited(
+                                        _runMenuAction(
+                                          PlayerMenuAction.toggleDanmaku,
+                                        ),
                                       ),
                                     ),
+                                    button(
+                                      '弹幕设置',
+                                      Icons.settings_applications_outlined,
+                                      () => unawaited(
+                                        _runMenuAction(
+                                          PlayerMenuAction.danmakuSettings,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                  button(
+                                    '倍速 · ${_speed}x',
+                                    Icons.speed_rounded,
+                                    _pickSpeed,
+                                  ),
+                                  button(
+                                    '视频比例',
+                                    Icons.aspect_ratio_rounded,
+                                    _pickAspectRatio,
+                                  ),
+                                  button(
+                                    '剧集',
+                                    Icons.playlist_play_rounded,
+                                    _showEpisodes,
+                                  ),
+                                  button(
+                                    _fullscreen ? '退出全屏' : '全屏',
+                                    _fullscreen
+                                        ? Icons.fullscreen_exit_rounded
+                                        : Icons.fullscreen_rounded,
+                                    () => _setFullscreen(!_fullscreen),
                                   ),
                                 ],
-                                button(
-                                  '倍速 · ${_speed}x',
-                                  Icons.speed_rounded,
-                                  _pickSpeed,
-                                ),
-                                button(
-                                  '视频比例',
-                                  Icons.aspect_ratio_rounded,
-                                  _pickAspectRatio,
-                                ),
-                                button(
-                                  '剧集',
-                                  Icons.playlist_play_rounded,
-                                  _showEpisodes,
-                                ),
-                                button(
-                                  _fullscreen ? '退出全屏' : '全屏',
-                                  _fullscreen
-                                      ? Icons.fullscreen_exit_rounded
-                                      : Icons.fullscreen_rounded,
-                                  () => _setFullscreen(!_fullscreen),
-                                ),
-                              ],
-                            ),
-                          ],
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
-                  ),
                 ],
               ),
             ),
@@ -2972,11 +2979,17 @@ class _VideoArea extends StatelessWidget {
             child: SafeArea(
               child: Center(
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 4,
+                  ),
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 460),
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
                       decoration: BoxDecoration(
                         color: const Color(0xF21B1D22),
                         borderRadius: BorderRadius.circular(24),
@@ -3027,8 +3040,12 @@ class _VideoArea extends StatelessWidget {
                                 IconButton(
                                   onPressed: onChangeSource ?? onEpisodes,
                                   color: Colors.white,
-                                  icon: const Icon(Icons.video_library_outlined),
-                                  tooltip: onChangeSource == null ? '选集 / 线路' : '更换来源',
+                                  icon: const Icon(
+                                    Icons.video_library_outlined,
+                                  ),
+                                  tooltip: onChangeSource == null
+                                      ? '选集 / 线路'
+                                      : '更换来源',
                                 ),
                                 if (onCopyDiagnostic != null)
                                   TextButton.icon(

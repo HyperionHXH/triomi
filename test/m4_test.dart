@@ -61,6 +61,30 @@ void main() {
       expect(illustration.aspectRatio, closeTo(400 / 300, 0.001));
     });
 
+    test('相对插图按章节地址补全，同时保留本地强调标记', () {
+      final blocks = ReaderContentParser.parse(
+        bodyHtml:
+            '<p>他说：<strong>「走吧」</strong>。</p>'
+            '<p><img src="images/a.png" width="40" height="20" /></p>',
+        bodyText: '',
+        baseUrl: 'https://novel.example/books/one/chapter-2',
+        preserveEmphasis: true,
+      );
+      final paragraph = blocks.first as ParagraphBlock;
+      expect(paragraph.text, '他说：「走吧」。');
+      expect(paragraph.emphasis, hasLength(1));
+      expect(
+        paragraph.text.substring(
+          paragraph.emphasis.single.start,
+          paragraph.emphasis.single.end,
+        ),
+        '「走吧」',
+      );
+      final illustration = blocks.last as IllustrationBlock;
+      expect(illustration.url, 'https://novel.example/books/one/images/a.png');
+      expect(illustration.aspectRatio, closeTo(2, 0.001));
+    });
+
     test('纯文本兜底：[res] 标记替换为占位提示', () {
       final blocks = ReaderContentParser.parse(
         bodyHtml: '',

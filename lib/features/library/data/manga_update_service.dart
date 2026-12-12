@@ -16,6 +16,7 @@ import '../../../core/source/source_providers.dart';
 import '../../../core/source/source_registry.dart';
 import '../../../core/storage/preferences.dart';
 import '../../downloads/data/download_providers.dart';
+import '../../local/local_manga_source.dart';
 import 'library_repository.dart';
 import 'manga_smart_update_policy.dart';
 
@@ -437,7 +438,9 @@ class MangaUpdateService {
                   discoveredAt: now,
                 ),
             ], mode: InsertMode.insertOrIgnore);
-            if (options.autoDownload && downloadNew != null) {
+            if (options.autoDownload &&
+                downloadNew != null &&
+                !isLocalMangaSourceId(row.sourceId)) {
               batch.insertAll(db.mangaAutoDownloadIntents, [
                 for (final chapter in added)
                   if (!chapter.locked) MangaAutoDownloadIntentsCompanion.insert(

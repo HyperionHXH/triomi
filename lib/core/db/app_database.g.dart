@@ -3636,6 +3636,32 @@ class $HistoriesTable extends Histories
     requiredDuringInsert: false,
     defaultValue: const Constant(0),
   );
+  static const VerificationMeta _isCompleteMeta = const VerificationMeta(
+    'isComplete',
+  );
+  @override
+  late final GeneratedColumn<bool> isComplete = GeneratedColumn<bool>(
+    'is_complete',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("is_complete" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  static const VerificationMeta _totalUnitsMeta = const VerificationMeta(
+    'totalUnits',
+  );
+  @override
+  late final GeneratedColumn<double> totalUnits = GeneratedColumn<double>(
+    'total_units',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _deviceMeta = const VerificationMeta('device');
   @override
   late final GeneratedColumn<String> device = GeneratedColumn<String>(
@@ -3680,6 +3706,8 @@ class $HistoriesTable extends Histories
     chapterRemoteId,
     position,
     mangaPart,
+    isComplete,
+    totalUnits,
     device,
     visitedAt,
     incognito,
@@ -3749,6 +3777,18 @@ class $HistoriesTable extends Histories
         mangaPart.isAcceptableOrUnknown(data['manga_part']!, _mangaPartMeta),
       );
     }
+    if (data.containsKey('is_complete')) {
+      context.handle(
+        _isCompleteMeta,
+        isComplete.isAcceptableOrUnknown(data['is_complete']!, _isCompleteMeta),
+      );
+    }
+    if (data.containsKey('total_units')) {
+      context.handle(
+        _totalUnitsMeta,
+        totalUnits.isAcceptableOrUnknown(data['total_units']!, _totalUnitsMeta),
+      );
+    }
     if (data.containsKey('device')) {
       context.handle(
         _deviceMeta,
@@ -3806,6 +3846,14 @@ class $HistoriesTable extends Histories
         DriftSqlType.int,
         data['${effectivePrefix}manga_part'],
       )!,
+      isComplete: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}is_complete'],
+      )!,
+      totalUnits: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}total_units'],
+      ),
       device: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}device'],
@@ -3840,6 +3888,12 @@ class HistoryRow extends DataClass implements Insertable<HistoryRow> {
   /// Manga display region: 0 = whole image, 1 = left half, 2 = right half.
   final int mangaPart;
 
+  /// Chapter finished at its actual end. Explicit manga read state wins.
+  final bool isComplete;
+
+  /// Total countable units: anime seconds, manga pages, novel layout blocks.
+  final double? totalUnits;
+
   /// 产生该记录的设备标识（多设备同步时用于冲突判断）。
   final String? device;
   final DateTime visitedAt;
@@ -3854,6 +3908,8 @@ class HistoryRow extends DataClass implements Insertable<HistoryRow> {
     required this.chapterRemoteId,
     required this.position,
     required this.mangaPart,
+    required this.isComplete,
+    this.totalUnits,
     this.device,
     required this.visitedAt,
     required this.incognito,
@@ -3868,6 +3924,10 @@ class HistoryRow extends DataClass implements Insertable<HistoryRow> {
     map['chapter_remote_id'] = Variable<String>(chapterRemoteId);
     map['position'] = Variable<double>(position);
     map['manga_part'] = Variable<int>(mangaPart);
+    map['is_complete'] = Variable<bool>(isComplete);
+    if (!nullToAbsent || totalUnits != null) {
+      map['total_units'] = Variable<double>(totalUnits);
+    }
     if (!nullToAbsent || device != null) {
       map['device'] = Variable<String>(device);
     }
@@ -3885,6 +3945,10 @@ class HistoryRow extends DataClass implements Insertable<HistoryRow> {
       chapterRemoteId: Value(chapterRemoteId),
       position: Value(position),
       mangaPart: Value(mangaPart),
+      isComplete: Value(isComplete),
+      totalUnits: totalUnits == null && nullToAbsent
+          ? const Value.absent()
+          : Value(totalUnits),
       device: device == null && nullToAbsent
           ? const Value.absent()
           : Value(device),
@@ -3906,6 +3970,8 @@ class HistoryRow extends DataClass implements Insertable<HistoryRow> {
       chapterRemoteId: serializer.fromJson<String>(json['chapterRemoteId']),
       position: serializer.fromJson<double>(json['position']),
       mangaPart: serializer.fromJson<int>(json['mangaPart']),
+      isComplete: serializer.fromJson<bool>(json['isComplete']),
+      totalUnits: serializer.fromJson<double?>(json['totalUnits']),
       device: serializer.fromJson<String?>(json['device']),
       visitedAt: serializer.fromJson<DateTime>(json['visitedAt']),
       incognito: serializer.fromJson<bool>(json['incognito']),
@@ -3922,6 +3988,8 @@ class HistoryRow extends DataClass implements Insertable<HistoryRow> {
       'chapterRemoteId': serializer.toJson<String>(chapterRemoteId),
       'position': serializer.toJson<double>(position),
       'mangaPart': serializer.toJson<int>(mangaPart),
+      'isComplete': serializer.toJson<bool>(isComplete),
+      'totalUnits': serializer.toJson<double?>(totalUnits),
       'device': serializer.toJson<String?>(device),
       'visitedAt': serializer.toJson<DateTime>(visitedAt),
       'incognito': serializer.toJson<bool>(incognito),
@@ -3936,6 +4004,8 @@ class HistoryRow extends DataClass implements Insertable<HistoryRow> {
     String? chapterRemoteId,
     double? position,
     int? mangaPart,
+    bool? isComplete,
+    Value<double?> totalUnits = const Value.absent(),
     Value<String?> device = const Value.absent(),
     DateTime? visitedAt,
     bool? incognito,
@@ -3947,6 +4017,8 @@ class HistoryRow extends DataClass implements Insertable<HistoryRow> {
     chapterRemoteId: chapterRemoteId ?? this.chapterRemoteId,
     position: position ?? this.position,
     mangaPart: mangaPart ?? this.mangaPart,
+    isComplete: isComplete ?? this.isComplete,
+    totalUnits: totalUnits.present ? totalUnits.value : this.totalUnits,
     device: device.present ? device.value : this.device,
     visitedAt: visitedAt ?? this.visitedAt,
     incognito: incognito ?? this.incognito,
@@ -3964,6 +4036,12 @@ class HistoryRow extends DataClass implements Insertable<HistoryRow> {
           : this.chapterRemoteId,
       position: data.position.present ? data.position.value : this.position,
       mangaPart: data.mangaPart.present ? data.mangaPart.value : this.mangaPart,
+      isComplete: data.isComplete.present
+          ? data.isComplete.value
+          : this.isComplete,
+      totalUnits: data.totalUnits.present
+          ? data.totalUnits.value
+          : this.totalUnits,
       device: data.device.present ? data.device.value : this.device,
       visitedAt: data.visitedAt.present ? data.visitedAt.value : this.visitedAt,
       incognito: data.incognito.present ? data.incognito.value : this.incognito,
@@ -3980,6 +4058,8 @@ class HistoryRow extends DataClass implements Insertable<HistoryRow> {
           ..write('chapterRemoteId: $chapterRemoteId, ')
           ..write('position: $position, ')
           ..write('mangaPart: $mangaPart, ')
+          ..write('isComplete: $isComplete, ')
+          ..write('totalUnits: $totalUnits, ')
           ..write('device: $device, ')
           ..write('visitedAt: $visitedAt, ')
           ..write('incognito: $incognito')
@@ -3996,6 +4076,8 @@ class HistoryRow extends DataClass implements Insertable<HistoryRow> {
     chapterRemoteId,
     position,
     mangaPart,
+    isComplete,
+    totalUnits,
     device,
     visitedAt,
     incognito,
@@ -4011,6 +4093,8 @@ class HistoryRow extends DataClass implements Insertable<HistoryRow> {
           other.chapterRemoteId == this.chapterRemoteId &&
           other.position == this.position &&
           other.mangaPart == this.mangaPart &&
+          other.isComplete == this.isComplete &&
+          other.totalUnits == this.totalUnits &&
           other.device == this.device &&
           other.visitedAt == this.visitedAt &&
           other.incognito == this.incognito);
@@ -4024,6 +4108,8 @@ class HistoriesCompanion extends UpdateCompanion<HistoryRow> {
   final Value<String> chapterRemoteId;
   final Value<double> position;
   final Value<int> mangaPart;
+  final Value<bool> isComplete;
+  final Value<double?> totalUnits;
   final Value<String?> device;
   final Value<DateTime> visitedAt;
   final Value<bool> incognito;
@@ -4035,6 +4121,8 @@ class HistoriesCompanion extends UpdateCompanion<HistoryRow> {
     this.chapterRemoteId = const Value.absent(),
     this.position = const Value.absent(),
     this.mangaPart = const Value.absent(),
+    this.isComplete = const Value.absent(),
+    this.totalUnits = const Value.absent(),
     this.device = const Value.absent(),
     this.visitedAt = const Value.absent(),
     this.incognito = const Value.absent(),
@@ -4047,6 +4135,8 @@ class HistoriesCompanion extends UpdateCompanion<HistoryRow> {
     required String chapterRemoteId,
     this.position = const Value.absent(),
     this.mangaPart = const Value.absent(),
+    this.isComplete = const Value.absent(),
+    this.totalUnits = const Value.absent(),
     this.device = const Value.absent(),
     required DateTime visitedAt,
     this.incognito = const Value.absent(),
@@ -4063,6 +4153,8 @@ class HistoriesCompanion extends UpdateCompanion<HistoryRow> {
     Expression<String>? chapterRemoteId,
     Expression<double>? position,
     Expression<int>? mangaPart,
+    Expression<bool>? isComplete,
+    Expression<double>? totalUnits,
     Expression<String>? device,
     Expression<DateTime>? visitedAt,
     Expression<bool>? incognito,
@@ -4075,6 +4167,8 @@ class HistoriesCompanion extends UpdateCompanion<HistoryRow> {
       if (chapterRemoteId != null) 'chapter_remote_id': chapterRemoteId,
       if (position != null) 'position': position,
       if (mangaPart != null) 'manga_part': mangaPart,
+      if (isComplete != null) 'is_complete': isComplete,
+      if (totalUnits != null) 'total_units': totalUnits,
       if (device != null) 'device': device,
       if (visitedAt != null) 'visited_at': visitedAt,
       if (incognito != null) 'incognito': incognito,
@@ -4089,6 +4183,8 @@ class HistoriesCompanion extends UpdateCompanion<HistoryRow> {
     Value<String>? chapterRemoteId,
     Value<double>? position,
     Value<int>? mangaPart,
+    Value<bool>? isComplete,
+    Value<double?>? totalUnits,
     Value<String?>? device,
     Value<DateTime>? visitedAt,
     Value<bool>? incognito,
@@ -4101,6 +4197,8 @@ class HistoriesCompanion extends UpdateCompanion<HistoryRow> {
       chapterRemoteId: chapterRemoteId ?? this.chapterRemoteId,
       position: position ?? this.position,
       mangaPart: mangaPart ?? this.mangaPart,
+      isComplete: isComplete ?? this.isComplete,
+      totalUnits: totalUnits ?? this.totalUnits,
       device: device ?? this.device,
       visitedAt: visitedAt ?? this.visitedAt,
       incognito: incognito ?? this.incognito,
@@ -4131,6 +4229,12 @@ class HistoriesCompanion extends UpdateCompanion<HistoryRow> {
     if (mangaPart.present) {
       map['manga_part'] = Variable<int>(mangaPart.value);
     }
+    if (isComplete.present) {
+      map['is_complete'] = Variable<bool>(isComplete.value);
+    }
+    if (totalUnits.present) {
+      map['total_units'] = Variable<double>(totalUnits.value);
+    }
     if (device.present) {
       map['device'] = Variable<String>(device.value);
     }
@@ -4153,6 +4257,8 @@ class HistoriesCompanion extends UpdateCompanion<HistoryRow> {
           ..write('chapterRemoteId: $chapterRemoteId, ')
           ..write('position: $position, ')
           ..write('mangaPart: $mangaPart, ')
+          ..write('isComplete: $isComplete, ')
+          ..write('totalUnits: $totalUnits, ')
           ..write('device: $device, ')
           ..write('visitedAt: $visitedAt, ')
           ..write('incognito: $incognito')
@@ -11856,6 +11962,8 @@ typedef $$HistoriesTableCreateCompanionBuilder = HistoriesCompanion Function({
   required String chapterRemoteId,
   Value<double> position,
   Value<int> mangaPart,
+  Value<bool> isComplete,
+  Value<double?> totalUnits,
   Value<String?> device,
   required DateTime visitedAt,
   Value<bool> incognito,
@@ -11868,6 +11976,8 @@ typedef $$HistoriesTableUpdateCompanionBuilder = HistoriesCompanion Function({
   Value<String> chapterRemoteId,
   Value<double> position,
   Value<int> mangaPart,
+  Value<bool> isComplete,
+  Value<double?> totalUnits,
   Value<String?> device,
   Value<DateTime> visitedAt,
   Value<bool> incognito,
@@ -11914,6 +12024,16 @@ class $$HistoriesTableFilterComposer
 
   ColumnFilters<int> get mangaPart => $composableBuilder(
     column: $table.mangaPart,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get isComplete => $composableBuilder(
+    column: $table.isComplete,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get totalUnits => $composableBuilder(
+    column: $table.totalUnits,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -11977,6 +12097,16 @@ class $$HistoriesTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<bool> get isComplete => $composableBuilder(
+    column: $table.isComplete,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get totalUnits => $composableBuilder(
+    column: $table.totalUnits,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get device => $composableBuilder(
     column: $table.device,
     builder: (column) => ColumnOrderings(column),
@@ -12027,6 +12157,16 @@ class $$HistoriesTableAnnotationComposer
   GeneratedColumn<int> get mangaPart =>
       $composableBuilder(column: $table.mangaPart, builder: (column) => column);
 
+  GeneratedColumn<bool> get isComplete => $composableBuilder(
+    column: $table.isComplete,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get totalUnits => $composableBuilder(
+    column: $table.totalUnits,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<String> get device =>
       $composableBuilder(column: $table.device, builder: (column) => column);
 
@@ -12075,6 +12215,8 @@ class $$HistoriesTableTableManager
                 Value<String> chapterRemoteId = const Value.absent(),
                 Value<double> position = const Value.absent(),
                 Value<int> mangaPart = const Value.absent(),
+                Value<bool> isComplete = const Value.absent(),
+                Value<double?> totalUnits = const Value.absent(),
                 Value<String?> device = const Value.absent(),
                 Value<DateTime> visitedAt = const Value.absent(),
                 Value<bool> incognito = const Value.absent(),
@@ -12086,6 +12228,8 @@ class $$HistoriesTableTableManager
                 chapterRemoteId: chapterRemoteId,
                 position: position,
                 mangaPart: mangaPart,
+                isComplete: isComplete,
+                totalUnits: totalUnits,
                 device: device,
                 visitedAt: visitedAt,
                 incognito: incognito,
@@ -12099,6 +12243,8 @@ class $$HistoriesTableTableManager
                 required String chapterRemoteId,
                 Value<double> position = const Value.absent(),
                 Value<int> mangaPart = const Value.absent(),
+                Value<bool> isComplete = const Value.absent(),
+                Value<double?> totalUnits = const Value.absent(),
                 Value<String?> device = const Value.absent(),
                 required DateTime visitedAt,
                 Value<bool> incognito = const Value.absent(),
@@ -12110,6 +12256,8 @@ class $$HistoriesTableTableManager
                 chapterRemoteId: chapterRemoteId,
                 position: position,
                 mangaPart: mangaPart,
+                isComplete: isComplete,
+                totalUnits: totalUnits,
                 device: device,
                 visitedAt: visitedAt,
                 incognito: incognito,

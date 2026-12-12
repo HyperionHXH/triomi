@@ -5,6 +5,7 @@ import '../../../core/models/chapter.dart';
 import '../../../core/models/media_item.dart';
 import '../../../core/models/media_type.dart';
 import '../../../core/storage/preferences.dart';
+import '../../local/local_manga_source.dart';
 import 'library_category.dart';
 import 'library_repository.dart';
 
@@ -57,6 +58,7 @@ final librarySourceLabelsProvider = Provider<Map<String, String>>((ref) {
     for (final row in rows)
       row.id: [row.name, if (row.lang.isNotEmpty) row.lang].join(' · '),
     'local-comic': '本地漫画 · 离线',
+    localMangaSourceId: '本地来源',
   };
   if (metadata is Map) {
     for (final package in metadata.entries) {

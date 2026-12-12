@@ -31,9 +31,11 @@ import '../downloads/data/download_repository.dart';
 import '../library/data/anime_identity_repository.dart';
 import '../library/data/library_providers.dart';
 import '../library/data/library_repository.dart';
+import '../library/data/reading_progress.dart';
 import '../library/merged_manga_page.dart';
 import '../library/missing_source_actions.dart';
 import '../library/source_migration_page.dart';
+import '../local/local_manga_source.dart';
 import '../manga/manga_item_actions.dart';
 import '../novel/data/lns/lns_source.dart';
 import '../novel/export/novel_export_service.dart';
@@ -478,8 +480,12 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     List<Chapter>? expectedChapters,
     int? expectedGeneration,
   }) async {
-    if (widget.item.sourceId == 'local-comic') {
-      _toast('本地漫画无需网络下载；图片缺失时请恢复包含媒体的备份或重新导入原始文件');
+    if (isLocalMangaSourceId(widget.item.sourceId)) {
+      _toast(
+        widget.item.sourceId == localMangaSourceId
+            ? '本地来源作品已在设备存储中，无需下载'
+            : '本地漫画无需网络下载；图片缺失时请恢复包含媒体的备份或重新导入原始文件',
+      );
       return;
     }
     final data = await (_future ?? _load());
@@ -1217,14 +1223,14 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                         onDownload:
                             data.supportsContent &&
                                 data.chapters.isNotEmpty &&
-                                item.sourceId != 'local-comic' &&
+                                !isLocalMangaSourceId(item.sourceId) &&
                                 item.type == MediaType.manga
                             ? _downloadOffline
                             : null,
                         onDownloadSelection:
                             data.supportsContent &&
                                 data.chapters.isNotEmpty &&
-                                item.sourceId != 'local-comic'
+                                !isLocalMangaSourceId(item.sourceId)
                             ? (ids) => _downloadOffline(
                                 selectedChapterIds: ids,
                                 expectedChapters: data.chapters,

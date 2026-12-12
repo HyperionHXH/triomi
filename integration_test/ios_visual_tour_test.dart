@@ -1418,12 +1418,7 @@ void main() {
         AppRoutes.player,
         '生产播放器弹幕显示设置实际关闭顶部类型，即时生效',
       );
-      await tester.tap(
-        find.descendant(
-          of: find.byType(SegmentedButton<int>),
-          matching: find.text('播放'),
-        ),
-      );
+      await tester.tap(find.byTooltip('更多弹幕选项'));
       await pumpFor();
       await tapText('时间校准');
       final calibrationPanel = find.byType(DanmakuSourcesPanel);
@@ -1655,7 +1650,7 @@ void main() {
           AppRoutes.lkAccount => '还没有登录轻之国度',
           AppRoutes.lnsAccount => '还没有登录轻书架',
           AppRoutes.backup => '备份与恢复',
-          AppRoutes.history => '全部历史',
+          AppRoutes.history => '阅读历史',
           AppRoutes.danmakuSettings => '弹幕设置',
           _ => throw StateError('Unspecified tour route $route'),
         };
@@ -1676,7 +1671,10 @@ void main() {
           );
         }
         if (route == AppRoutes.history) {
-          expect(find.textContaining('视觉巡检夹具').evaluate(), isNotEmpty);
+          await until(
+            () => find.textContaining('视觉巡检夹具').evaluate().isNotEmpty,
+            'History must render the anime fixture in the default tab',
+          );
         }
         final name = switch (route) {
           AppRoutes.settings => '07_settings.png',
@@ -1828,17 +1826,7 @@ void main() {
           await pumpFor();
         }
         if (route == AppRoutes.danmakuSettings) {
-          final addRule = find.text('添加规则');
-          await tester.scrollUntilVisible(
-            addRule,
-            300,
-            scrollable: find
-                .descendant(
-                  of: find.byType(DanmakuSettingsPanel),
-                  matching: find.byType(Scrollable),
-                )
-                .first,
-          );
+          await tapText('关键词屏蔽');
           await tapText('添加规则');
           await tester.enterText(
             find.descendant(

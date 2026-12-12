@@ -2,6 +2,12 @@
 
 iOS 开发与发布见 [GitHub Actions 构建与 USB 真机验收](IOS_ADAPTATION.md#github-actions-构建与-usb-真机验收)。
 
+## iOS 主线同步：0.19.0 / 构建 234
+
+同步主线 `06e9cd6..b5168c3`：本地漫画目录、TXT／EPUB 小说导入及段间距、分类搜索历史与下载、已读与进度合并，以及紧凑弹幕面板与 Triomi 番剧规则目录。iOS 保留现有 AVPlayer、离线 MP4／HLS、插件设置与已装版本下载入口。真机验收及发布不在本轮进行。
+
+本地静态分析无问题，21 个定向 Flutter 测试文件共 173 项通过、1 项跳过。覆盖数据库升级、旧容器下载路径、离线播放、插件设置和本地阅读。打包与 USB 验收工具测试共 43 项通过。
+
 ## iOS 主线同步：0.18.26 / 构建 231
 
 同步 `1e047fa..06e9cd6` 的小说界面、下载限流、移动端双击跳转和可靠性修复。保留 iOS 的 AVPlayer、插件设置、书签存储和旧下载路径恢复。
@@ -19,6 +25,55 @@ iOS 漫画更新保留手动刷新，不提供系统定时后台检查；不改�
 源码 `6dbd8c6` 的 [候选构建 47759482338](https://github.com/HyperionHXH/triomi/actions/runs/47759482338) 通过：本地 32 项定向测试和静态分析通过；iOS 15.8.3 独立 USB 验收 App 461 项全通过、零失败和零诊断。21 张实屏截图中查看了切换 180p、MP4 从 4 秒续播及 HLS 从 12 秒续播三张。测试确认切换画质保留暂停状态和进度、源服务关闭后仍能离线续播、缺文件不回退到在线播放。未覆盖正式 App 或清除正式数据；夹具不代表各第三方站点和真实账号重新验收。
 
 [独立 iOS Release](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.22-ios.227) 由同一源码的 [发布流程 47762505092](https://github.com/HyperionHXH/triomi/actions/runs/47762505092) 打包。四项公开附件已匿名回下载，大小及 SHA-256 与 GitHub 一致；正式未签名 IPA 为 14,596,507 字节，SHA-256 `519316cd385876497ca9ff2e2e05f628909f10fb6a4ab861e7e102a7eba8bde7`。仓库 Latest 仍为主线 `v0.18.22`。
+## 0.19.0（构建 234，已发布）
+
+- 下载与历史按追番、漫画、小说切换，各自搜索作品名并保留关键词。历史搜索覆盖更早的记录。
+- 下载显示章节观看时间、漫画页码与小说阅读位置。已读章节与已读漫画书库标题淡化，操作按钮保留清晰显示。
+- 已读状态和阅读进度随便携备份及 WebDAV 历史同步保留。旧记录继续显示已有位置。
+- 同版包含下方已验收的 TXT、EPUB 本地小说及段间距设置。
+- 修复较早设备的已读状态合并，保留较新的阅读位置；标为未读后的旧记录不会恢复已读状态。
+- 322 项定向回归通过，改动范围静态分析无问题。覆盖旧版数据库升级、超过 50 条历史、中文及 `%_` 搜索、分类清理和备份／WebDAV 合并。
+- Android API 35 与 Windows 原生界面均通过下载、历史三类切换、搜索词恢复、已读淡化和精确位置验收，保存 12 张截图。Windows 另通过 TXT／EPUB 离线阅读、切章及旧 PDF 隐藏验收。原生搜索验收使用测试输入连接，避免真实输入法和注入输入冲突。
+
+[标签 CI](https://github.com/HyperionHXH/triomi/actions/runs/48979118536)与[正式发布流程](https://github.com/HyperionHXH/triomi/actions/runs/48980180552)均通过。[v0.19.0 发布附件](https://github.com/HyperionHXH/triomi/releases/tag/v0.19.0)已回下载核验：五个附件的大小和 SHA-256 与 GitHub 一致，四个载荷与发布校验表一致。APK 生产证书、v2 签名及 128 项 Mihon ABI 通过；Windows ZIP 内 466 个文件与更新清单一致，MSI 核验文件哈希，未执行安装。
+
+## 本地小说与阅读排版（随 0.19.0 发布）
+
+- 「小说 → 书架 → ＋」可多选 TXT、EPUB；导入后在「本地」阅读。Android 使用系统选档，Windows 支持选档和书架内拖放。按文件内容去重，保留原始文件；书籍文件缺失时可重选原件续读。
+- TXT 支持自动识别 UTF-8、UTF-16、GB18030，打开章节只读对应字节区间。EPUB 支持可重排正文、目录、插图、粗体和斜体。导入上限：TXT 32 MiB；EPUB 256 MiB。
+- 「文字样式」新增独立段间距，和现有字号、行高、页边距一同记忆。完整便携备份包含本地书籍文件；仅配置备份及 WebDAV 不上传原文件。
+- PDF 仅存在于上一轮本地试用包，已移除导入、阅读器与渲染库。不删除原文件或已导入的试用数据，旧试用 PDF 不再出现在书架和历史中。
+- 三架构 Android 试用 APK 从 146.8 MB 降至 125.2 MB，减少 21.6 MB；APK 与 Windows Release 均不含 PDFium。Android API 35 覆盖安装保留 TXT 续读与 EPUB 插图，并验证 PDF 不可选。Windows 原生集成通过 TXT/EPUB 阅读，定向回归 98 项、静态分析和 Android Mihon ABI 检查均通过。
+
+## 0.18.28（构建 233）
+
+- 漫画「浏览 → 本地来源」可扫描本地目录，自动识别封面，读取图片目录与 ZIP/CBZ，继续上次进度。
+- 播放器弹幕密度改为贴合进度条的曲线。安装规则支持 Kazumi API 10 的现有格式；格式兼容不代表单站可播放。
+- 番剧规则目录独立更新，不随客户端版本捆绑。本版不包含本地小说导入。
+
+## 本地漫画文件夹来源（集成验收完成）
+
+- 新增内置「本地来源」（`local-manga`），接入「漫画 → 浏览」列表顶部，并保留原「本地漫画库」手动复制导入与备份逻辑。
+- 目录解析：优先读取本地漫画专属配置 `localManga.rootPath` 并直接作为作品根目录（不追加 `downloads/local`）；未设置时回退全局 `downloads.storageRootPath -> downloads/local`，仍未设置时 Android 默认使用应用专属外部存储 `Android/data/<包名>/files/downloads/local`（免额外权限，USB/非 root `adb` 验收已证明可放入；Android 11+ 普通文件管理器访问 `Android/data` 受限，系统任意目录仍使用现有「本地漫画库」SAF 导入；外部存储不可用时回退应用文档目录），桌面端默认使用应用文档目录 `downloads/local`。Windows 端来源页通过既有文件夹选择器写入/删除专属键 `localManga.rootPath`，完全不改动全局 `downloads.storageRootPath`；配置写入或恢复失败时界面给出提示并支持重试。每个直接子目录为一部作品；优先识别 `cover.{jpg,jpeg,png,webp,gif,avif}`，缺失时回退至首话首图，支持可选 `ComicInfo.xml` 与只读 `details.json`；子目录内每个图片目录或 `.zip`/`.cbz` 文件为一话，压缩包忽略目录与 `__MACOSX`/`._*` 仅读图片页，作品/章节/页均按自然序排序；下拉或菜单刷新即时重扫。
+- 根目录创建/访问/类型失败、读取失败，以及达到条目数（20000）/单话页数（5000）/章节嵌套层级（4 层）上限时均抛出明确的 `SourceException`（不在来源页伪装成空目录，也不静默截断章节页数）；拒绝符号链接循环、目录穿越、加密/损坏/超大/高压缩比/CRC 失配压缩包，使用 `archive` 流式有界单页读取；`MediaCover` 仅对本地来源放行 `file://` 与 `triomi-local-zip://`。复用现有阅读器、进度、书签、书架与更新检测，本地来源隐藏网络下载并跳过自动下载。
+- Windows 原生集成 `integration_test/local_manga_source_live_test.dart` 通过。Android 隔离试用包在 API 35 复验外部目录创建、放入作品后刷新浏览、自动封面、详情与 CBZ 阅读 `1/2 → 2/2`；保留原安装和应用数据。
+- 便携备份不迁移设备专属 `localManga.rootPath`，导入保留目标设备配置。发布前定向回归 189 项通过，改动范围静态分析无问题。
+
+## 播放进度条与规则兼容验收
+
+- 弹幕密度使用贴合进度条的半透明曲线，开启或关闭弹幕时进度条位置一致。Android API 35 已在 Morevna 实播中验证横竖屏和拖动，Windows 原生播放器已通过本地 XML 密度测试。
+- 客户端可安装和解析 Kazumi API 10 的现有规则。实网探测中，`bnl` 返回《葬送的芙莉莲》28 集。`xzh` 分集请求在客户端超时，回放本站实际响应可解析 56 个分集入口。两个来源的起播均待验证。`mutefun` 要求人工验证，`LMM` 的三个样本关键词无结果。其他已记录的失败包括证书校验和请求超时。
+- Morevna 官方开放动画频道已加入 Triomi 规则仓库。Android 从在线目录安装后搜索 `Pepper`，首次分集请求遇到 TLS 握手中断，重试后《Pepper & Carrot》第 4 集起播并成功拖动。[规则同步](https://github.com/HyperionHXH/triomi-anime-rules/actions/runs/48535201545)
+- 叽哔与海星自建规则已在 Android API 35 和 Windows 原生播放器实播并观察到播放时钟推进。叽哔实播画面包含来源方的 `40864.com` 博彩类赞助文案，属于视频画面内容，Triomi 无法从播放器控件移除；来源只在用户添加后可用，不作为无广告来源推荐。海星实播期间曾出现分片请求失败，线路稳定性仍取决于站点。
+
+## 0.18.27：弹幕面板与番剧规则（构建 232，已发布）
+
+- 播放器显示弹幕屏蔽类型及常用滑杆。关键词屏蔽、校准、匹配和本地 XML 集中在更多菜单。
+- 「番剧规则与来源 → 添加插件来源」优先显示 [Triomi 番剧规则](https://github.com/HyperionHXH/triomi-anime-rules)。已有自定义仓库配置可在「管理仓库」添加 Triomi。已安装规则继续从原仓库更新。归档单独浏览，导入后默认停用。API 10 规则在本版仅展示。
+
+规则同步任务已通过。目录含 13 条现役规则和 77 条归档。Android API 35 覆盖安装后实测目录、归档、Blender 来源安装与《HERO》播放。Windows 原生播放器用本地视频验证弹幕面板和菜单。定向回归 68 项通过，改动范围静态分析无问题。
+
+标签构建与正式发布流程均通过。Android APK、Windows MSI、ZIP 和更新清单已回下载，SHA-256 均与发布清单一致。Android 版本为 0.18.27（232），签名证书与 0.18.26 一致，128 项 Mihon ABI 检查通过。Windows ZIP 内 466 个文件与更新清单一致。[标签构建](https://github.com/HyperionHXH/triomi/actions/runs/48491578264) · [正式发布流程](https://github.com/HyperionHXH/triomi/actions/runs/48493133982) · [正式附件](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.27)
 
 ## 0.18.26：小说界面、下载与可靠性（构建 231，已发布并完成公开核验）
 
