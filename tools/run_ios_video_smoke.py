@@ -50,16 +50,19 @@ def main() -> int:
         url = f'http://127.0.0.1:{server.server_port}/video/sample.mp4'
         entrypoint = ('integration_test/ios_acceptance_test.dart' if args.suite
                       else 'integration_test/ios_video_live_test.dart')
+        # The full suite shares this deadline with the simulator build. A
+        # measured cold run used almost 10 minutes before Dart tests started.
+        deadline_minutes = 30 if args.suite else 20
         with log.open('w', encoding='utf-8') as stream:
             try:
                 result = run_integration(
                     flutter, root, args.device, entrypoint,
                     [f'TRIOMI_VIDEO_URL={url}',
                      f'TRIOMI_MANGA_FIXTURE_URL=http://127.0.0.1:{server.server_port}/__acceptance/manga.png'],
-                    stream, 1200,
+                    stream, deadline_minutes * 60,
                 )
             except subprocess.TimeoutExpired:
-                print('iOS acceptance exceeded its 20-minute build-and-run host deadline.',
+                print(f'iOS acceptance exceeded its {deadline_minutes}-minute build-and-run host deadline.',
                       flush=True)
         if result:
             subprocess.run([

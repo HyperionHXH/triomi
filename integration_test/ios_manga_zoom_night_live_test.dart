@@ -127,7 +127,9 @@ void main() {
     }
     Future<void> closeReader() async {
       await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+      expect(find.byType(MangaReaderPage), findsNothing);
+      expect(tester.takeException(), isNull, reason: 'Unmounting the reader');
     }
     MangaZoomViewState state() => tester.state<MangaZoomViewState>(zoom);
     Future<void> doubleTap() async {
@@ -239,6 +241,10 @@ void main() {
       await until(() => find.text('继续阅读').evaluate().isEmpty &&
           find.byType(MangaPageImage).evaluate().isNotEmpty,
           'Next chapter must render without losing night settings');
+      // The new page can be mounted while its controller and semantics are
+      // still settling. Finish that transition before unmounting the reader.
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'Opening the next chapter');
       expectNight();
       await closeReader();
       await open('night-another', chapter: 1);
