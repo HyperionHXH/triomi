@@ -237,6 +237,7 @@ void main() {
       expectNight();
       await tester.tap(find.byTooltip('下一章'));
       await until(() => find.text('继续阅读').evaluate().isNotEmpty, 'Chapter transition must remain available under the scrim');
+      expect(tester.takeException(), isNull, reason: 'Opening the chapter prompt');
       await tester.tap(find.text('继续阅读'));
       await until(() => find.text('继续阅读').evaluate().isEmpty &&
           find.byType(MangaPageImage).evaluate().isNotEmpty,

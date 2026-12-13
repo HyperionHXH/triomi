@@ -1590,9 +1590,14 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
                 child: Listener(
                   onPointerDown: (_) => _restoreReaderFocus(),
                   onPointerSignal: _handlePointerSignal,
-                  child: _options.flag('cutout')
-                      ? _buildBody(settings)
-                      : SafeArea(child: _buildBody(settings)),
+                  // Keep the viewport's accessibility tree separate from the
+                  // controls when the chapter prompt replaces its scrollable.
+                  child: Semantics(
+                    container: true,
+                    child: _options.flag('cutout')
+                        ? _buildBody(settings)
+                        : SafeArea(child: _buildBody(settings)),
+                  ),
                 ),
               ),
               if (view.night.scrimAlpha > 0)

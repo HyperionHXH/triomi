@@ -320,6 +320,48 @@ void main() {
       );
     },
   );
+  testWidgets('night reader exposes the next chapter to accessibility', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 3;
+    tester.view.physicalSize = const Size(1206, 2622);
+    tester.view.padding = const FakeViewPadding(top: 186, bottom: 102);
+    tester.view.viewPadding = tester.view.padding;
+    addTearDown(tester.view.reset);
+    await open(tester);
+    final settings = find.byTooltip('阅读设置');
+    await tester.tap(settings);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('滤镜'));
+    await tester.pumpAndSettle();
+    final scroll = find.descendant(
+      of: find.byKey(const PageStorageKey<String>('color')),
+      matching: find.byType(Scrollable),
+    );
+    final night = find.widgetWithText(SwitchListTile, '夜间模式');
+    await tester.scrollUntilVisible(night, 250, scrollable: scroll);
+    await tester.tap(night);
+    await tester.pumpAndSettle();
+    final brightness = find.widgetWithText(ChoiceChip, '20%');
+    await tester.scrollUntilVisible(brightness, 150, scrollable: scroll);
+    await tester.tap(brightness);
+    await tester.pumpAndSettle();
+    Navigator.of(tester.element(brightness)).pop();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('manga-night-scrim')), findsOneWidget);
+
+    await tester.tap(find.byTooltip('下一章'));
+    await tester.pump();
+    expect(find.bySemanticsLabel('继续阅读'), findsWidgets);
+    expect(tester.takeException(), isNull, reason: 'Opening the chapter prompt');
+    await tester.tap(find.text('继续阅读'));
+    await settle(tester);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull, reason: 'Opening the next chapter');
+    expect(find.bySemanticsLabel('继续阅读'), findsNothing);
+    expect(find.bySemanticsLabel(RegExp('真正的第二话')), findsWidgets);
+    expect(find.byKey(const ValueKey('manga-night-scrim')), findsOneWidget);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));
   for (final doublePage in [false, true]) {
     testWidgets(
       'dispose persists the last rendered spread (doublePage: $doublePage)',
