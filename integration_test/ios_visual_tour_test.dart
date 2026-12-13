@@ -1558,6 +1558,7 @@ void main() {
 
       // Downloads and account/settings pages remain logged out and credential-free.
       await go(AppRoutes.downloads);
+      await tapText('漫画');
       final mangaDownloadGroup = find.byKey(
         ValueKey((
           fixtures.sourceId(MediaType.manga),
@@ -1568,15 +1569,15 @@ void main() {
         () => mangaDownloadGroup.evaluate().length == 1,
         'production downloads must render the seeded paused work group',
       );
-      final mangaDownloadExpansion = find.descendant(
+      final mangaDownloadHeader = find.descendant(
         of: mangaDownloadGroup,
-        matching: find.byType(ExpansionTile),
+        matching: find.byKey(const ValueKey('download-group-header')),
       );
       final pausedChapter = find.descendant(
         of: mangaDownloadGroup,
         matching: find.text(fixtures.catalog(MediaType.manga)[0].title),
       );
-      expect(mangaDownloadExpansion, findsOneWidget);
+      expect(mangaDownloadHeader.hitTestable(), findsOneWidget);
       expect(
         pausedChapter,
         findsNothing,
@@ -1587,7 +1588,7 @@ void main() {
         AppRoutes.downloads,
         '生产下载按作品折叠；未展开时没有章节操作，不伪造运行中任务',
       );
-      await tester.tap(mangaDownloadExpansion);
+      await tester.tap(mangaDownloadHeader);
       await pumpFor();
       expect(pausedChapter, findsOneWidget);
       expect(
@@ -1912,6 +1913,11 @@ void main() {
       tester.platformDispatcher.textScaleFactorTestValue = 1.4;
       await captureMangaLayouts('10_manga_source_dark_large', Brightness.dark);
       await go(AppRoutes.downloads);
+      await tapText('漫画');
+      await until(
+        () => mangaDownloadGroup.hitTestable().evaluate().isNotEmpty,
+        'dark large-text downloads must show the paused manga group',
+      );
       expect(find.byTooltip('下载操作').hitTestable(), findsOneWidget);
       await screenshot(
         '08_downloads_dark_large_text.png',
