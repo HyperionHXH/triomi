@@ -172,51 +172,61 @@ void main() {
   );
 
   testWidgets(
-    'root layout preserves keyboard avoidance and rejects negative dismissal frames',
+    'keyboard dismissal preserves the active route payload and dialog draft',
     (tester) async {
       tester.view.physicalSize = const Size(400, 900);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
+      final payload = Object();
       final router = GoRouter(
         routes: [
+          GoRoute(path: '/', builder: (_, _) => const SizedBox.shrink()),
           GoRoute(
-            path: '/',
-            builder: (context, _) => Scaffold(
-              bottomNavigationBar: NavigationBar(
-                destinations: const [
-                  NavigationDestination(icon: Icon(Icons.book), label: 'Books'),
-                  NavigationDestination(
-                    icon: Icon(Icons.settings),
-                    label: 'Settings',
-                  ),
-                ],
-              ),
-              body: Center(
-                child: FilledButton(
-                  onPressed: () async {
-                    final saved = await showDialog<bool>(
-                      context: context,
-                      builder: (context) => AlertDialog(
-                        title: const Text('Keyboard consumer'),
-                        content: const TextField(),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.pop(context, true),
-                            child: const Text('Save'),
-                          ),
-                        ],
-                      ),
-                    );
-                    if (saved == true && context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Saved draft')),
-                      );
-                    }
-                  },
-                  child: const Text('Open keyboard consumer'),
+            path: '/consumer',
+            builder: (context, state) {
+              if (!identical(state.extra, payload)) {
+                return const Scaffold(body: Text('Missing route payload'));
+              }
+              return Scaffold(
+                bottomNavigationBar: NavigationBar(
+                  destinations: const [
+                    NavigationDestination(
+                      icon: Icon(Icons.book),
+                      label: 'Books',
+                    ),
+                    NavigationDestination(
+                      icon: Icon(Icons.settings),
+                      label: 'Settings',
+                    ),
+                  ],
                 ),
-              ),
-            ),
+                body: Center(
+                  child: FilledButton(
+                    onPressed: () async {
+                      final saved = await showDialog<bool>(
+                        context: context,
+                        builder: (context) => AlertDialog(
+                          title: const Text('Keyboard consumer'),
+                          content: const TextField(),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.pop(context, true),
+                              child: const Text('Save'),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (saved == true && context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Saved draft')),
+                        );
+                      }
+                    },
+                    child: const Text('Open keyboard consumer'),
+                  ),
+                ),
+              );
+            },
           ),
         ],
       );
@@ -235,6 +245,8 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+        unawaited(router.push<void>('/consumer', extra: payload));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Open keyboard consumer'));
         await tester.pumpAndSettle();
         await tester.enterText(find.byType(TextField), 'retained draft');
@@ -247,6 +259,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 16));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
+        expect(find.text('Missing route payload'), findsNothing);
         expect(
           tester.getSize(find.byType(NavigationBar)).height,
           lessThan(150),

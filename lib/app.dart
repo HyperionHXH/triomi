@@ -162,10 +162,12 @@ class _TriomiAppState extends ConsumerState<TriomiApp>
       themeMode: appearance.themeMode,
       builder: (context, child) {
         final media = MediaQuery.of(context);
-        if (media.viewInsets.isNonNegative) return child!;
-        // iOS keyboard dismissal can briefly report an out-of-view frame.
-        // Normalize once above both Navigator dialogs and Scaffold snackbars;
-        // positive keyboard avoidance and all other system metrics stay intact.
+        // Keep the wrapper mounted through iOS keyboard dismissal. Replacing
+        // the Router would reconstruct its stack from serialized route data,
+        // which does not include the in-memory reader and player arguments.
+        if (media.viewInsets.isNonNegative) {
+          return MediaQuery(data: media, child: child!);
+        }
         final insets = media.viewInsets.clamp(
           EdgeInsets.zero,
           EdgeInsetsGeometry.infinity,
