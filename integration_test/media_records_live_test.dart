@@ -110,12 +110,26 @@ void main() {
             chapters: chapters,
           );
           for (final chapter in chapters) {
-            final id = await downloads.enqueue(
-              sourceId: item.sourceId,
-              remoteId: item.remoteId,
-              chapter: chapter,
+            if (type == MediaType.novel) {
+              await downloads.saveChapterContent(
+                chapter.copyWith(
+                  content: const ChapterContent(text: '离线验收正文。'),
+                ),
+              );
+            } else {
+              final id = await downloads.enqueue(
+                sourceId: item.sourceId,
+                remoteId: item.remoteId,
+                chapter: chapter,
+              );
+              await downloads.markDone(id);
+            }
+          }
+          if (type == MediaType.novel) {
+            expect(
+              await downloads.listForItem(item.sourceId, item.remoteId),
+              isEmpty,
             );
-            await downloads.markDone(id);
           }
           await library.recordHistory(
             sourceId: item.sourceId,
@@ -184,6 +198,7 @@ void main() {
           closeTo(.45, .01),
         );
         expect(find.textContaining('4 / 20 段'), findsOneWidget);
+        expect(find.byTooltip('打开章节'), findsNWidgets(2));
         await shot('downloads-novel');
         await tester.tap(find.text('漫画'));
         await see(find.text('没有匹配的作品'));

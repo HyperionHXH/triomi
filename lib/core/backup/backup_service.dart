@@ -6,6 +6,8 @@ import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../../features/downloads/data/download_repository.dart'
+    show missingRestoredDownload;
 import '../db/app_database.dart';
 import '../db/download_quality.dart';
 import '../db/legacy_category_scopes.dart';
@@ -76,7 +78,6 @@ class BackupSummary {
 /// 备份包结构版本：导入时按版本决定迁移策略。
 const int backupFormatVersion = 1;
 
-const _missingRestoredMedia = '从备份恢复离线索引；原设备文件不在本机，需要明确重新下载';
 const _missingRestoredLocalComic =
     '仅恢复本地漫画目录；图片未包含在备份中。请恢复包含媒体的备份或移除此目录后重新导入原始ZIP/图片，不能从网络重新下载';
 
@@ -1972,16 +1973,17 @@ class BackupService {
                           t.chapterRemoteId.equals(chapter),
                     ))
                     .getSingleOrNull();
-            // Metadata-only imports leave explicit paused, pathless placeholders.
-            // A later complete media backup may fill those, but never a current
-            // queue entry, partial download, or any existing local file index.
+            // A full backup can add files to a pathless restore placeholder
+            // or supplement recovered novel text already stored in SQLite.
             final mediaKind = (row['mediaFiles'] as Map?)?['kind'];
             final fillMissingMedia =
                 existing != null &&
-                existing.status == 'paused' &&
                 existing.path == null &&
-                (existing.errorMessage == _missingRestoredMedia ||
-                    existing.errorMessage == _missingRestoredLocalComic) &&
+                ((existing.status == 'paused' &&
+                        (existing.errorMessage == missingRestoredDownload ||
+                            existing.errorMessage ==
+                                _missingRestoredLocalComic)) ||
+                    (existing.status == 'done' && mediaKind == 'novel')) &&
                 (mediaKind == 'images' ||
                     mediaKind == 'video' ||
                     mediaKind == 'novel');
@@ -2073,7 +2075,7 @@ class BackupService {
                       restoredPath == null
                           ? source == 'local-comic'
                                 ? _missingRestoredLocalComic
-                                : _missingRestoredMedia
+                                : missingRestoredDownload
                           : partial
                           ? '已恢复部分下载文件；明确继续后校验新来源与文件完整性，普通视频还需强ETag验证'
                           : null,

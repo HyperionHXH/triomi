@@ -1742,19 +1742,9 @@ WHERE s.is_read = 1 AND h.id IS NULL
     volumeTitle: row.volumeTitle,
     releaseDate: row.releaseDate,
     locked: row.locked,
-    content: _decodeContent(row.contentJson),
+    content: ChapterContent.decodeStored(row.contentJson),
     sourceMetadata: SourceMetadata.fromStorage(row.sourceMetadataJson),
   );
-
-  /// 离线缓存的正文（下载后写入，未下载为 null）。
-  ChapterContent? _decodeContent(String? raw) {
-    if (raw == null || raw.isEmpty) return null;
-    try {
-      return ChapterContent.fromJson(jsonDecode(raw));
-    } on FormatException {
-      return null;
-    }
-  }
 
   List<String> _decodeTags(String? raw) {
     if (raw == null || raw.isEmpty) return const <String>[];

@@ -16,6 +16,7 @@ import '../../core/source/source_registry.dart';
 import '../../core/storage/preferences.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/page_scaffold.dart';
+import '../downloads/data/download_repository.dart';
 import '../library/data/library_providers.dart';
 import '../library/data/library_repository.dart';
 import '../sources/source_account_entries.dart';
@@ -27,7 +28,6 @@ import 'local/local_novel_library.dart';
 import 'local/local_novel_ui.dart';
 import 'novel_book_card.dart';
 import 'novel_book_list.dart';
-import 'reader/chapter_font.dart';
 
 enum _NovelShelfFilter { all, downloaded, local }
 
@@ -74,26 +74,9 @@ final _localNovelsProvider = StreamProvider<List<_LocalNovel>>((ref) {
           final chapters = await repository.loadChapters(sourceId, remoteId);
           var canReadOffline = false;
           for (final chapter in chapters) {
-            final body = chapter.content;
             if (chapter.locked ||
-                body == null ||
-                ((body.html?.trim().isEmpty ?? true) &&
-                    (body.text?.trim().isEmpty ?? true))) {
+                !isReadableNovelBody(chapter.content, fonts)) {
               continue;
-            }
-            if (body.fontFamily?.isNotEmpty == true) {
-              final data = body.fontData;
-              if (data == null ||
-                  !fonts.putIfAbsent(data, () {
-                    try {
-                      ChapterFont.decode(data);
-                      return true;
-                    } catch (_) {
-                      return false;
-                    }
-                  })) {
-                continue;
-              }
             }
             canReadOffline = true;
             break;

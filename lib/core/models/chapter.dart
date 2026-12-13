@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'source_metadata.dart';
 
 /// 播放线路（番剧多线路，对齐 Kazumi 的多视频源）。
@@ -98,6 +100,17 @@ class ChapterContent {
     'font': fontFamily,
     'fontData': fontData,
   };
+
+  static ChapterContent? decodeStored(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      return fromJson(jsonDecode(raw));
+    } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
+    }
+  }
 
   /// 反序列化；内容为空或格式不对时返回 null。
   static ChapterContent? fromJson(Object? raw) {

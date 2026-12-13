@@ -31,9 +31,13 @@ final downloadRepositoryProvider = Provider<DownloadRepository>(
   (ref) => DownloadRepository(ref.watch(databaseProvider)),
 );
 
-final downloadGroupsProvider = StreamProvider<List<DownloadGroup>>(
-  (ref) => ref.watch(downloadRepositoryProvider).watchGroups(),
-);
+final downloadGroupsProvider = StreamProvider.autoDispose<List<DownloadGroup>>((
+  ref,
+) async* {
+  final repository = ref.watch(downloadRepositoryProvider);
+  await repository.restoreNovelDownloadIndex();
+  yield* repository.watchGroups();
+});
 
 final downloadNotificationVisibilityProvider = StreamProvider<bool?>((
   ref,
@@ -535,7 +539,7 @@ class DownloadController extends AsyncNotifier<List<DownloadGroup>> {
     if (row == null) return;
     await pauseEntry(id);
     final stoppedRow = await _repository.rowById(id);
-    await _repository.deleteRow(id);
+    await _repository.deleteRow(id, removeNovelBody: true);
     await DownloadService.removeFiles([?stoppedRow]);
     _stopped.remove(id);
     _resumeAfterStop.remove(id);
@@ -568,7 +572,7 @@ class DownloadController extends AsyncNotifier<List<DownloadGroup>> {
     return wake.future;
   }
 
-  /// 清理无需文件索引的已完成记录；保留文件型离线内容的唯一持久引用。
+  /// 清理没有文件路径或可读小说正文的已完成记录。
   Future<void> clearFinished({MediaType? type}) async {
     final groups = await _repository.grouped();
     for (final group in groups) {
@@ -576,6 +580,10 @@ class DownloadController extends AsyncNotifier<List<DownloadGroup>> {
       for (final entry in group.entries) {
         if (entry.status == DownloadStatus.done &&
             (entry.row.path == null || entry.row.path!.isEmpty)) {
+          if (group.type == MediaType.novel &&
+              await _repository.hasReadableNovelDownload(entry.row)) {
+            continue;
+          }
           await _repository.deleteRow(entry.row.id);
         }
       }
