@@ -4,7 +4,11 @@ iOS 开发与发布见 [GitHub Actions 构建与 USB 真机验收](IOS_ADAPTATIO
 
 ## iOS 主线同步：0.19.2 / 构建 236
 
-同步 `2ba2d83`：下载管理从可读的旧小说正文补齐离线记录，不重新下载；移除下载时清除相应离线正文，保留章节目录和阅读历史。保留 iOS 的本地 TXT／EPUB 选档、AVPlayer 和离线 MP4／HLS。发布以构建 236 的独立真机验收为准。
+同步 `2ba2d83`。下载管理从仍可读的旧小说正文补齐离线记录，无需重新下载。移除小说下载会清除对应的离线正文，保留章节目录和阅读历史。
+
+源码 `e0d0d00` 通过 [GitHub 候选构建](https://github.com/HyperionHXH/triomi/actions/runs/49138875586) 和 iOS 15.8.3 USB 真机验收。468 项通过，零失败和零诊断。33 张实屏截图中检查了小说下载管理和漫画重开后的夜间模式。独立验收 App 已卸载。
+
+[独立 iOS Release](https://github.com/HyperionHXH/triomi/releases/tag/v0.19.2-ios.236) 由同一提交的 [发布流程](https://github.com/HyperionHXH/triomi/actions/runs/49141678132) 构建。四项公开附件均已匿名回下载，大小和 SHA-256 与 GitHub 一致。未签名 IPA 为 14,968,709 字节，SHA-256 `4650f82d0286750e3b6af717db6062d07a5cc9fef595c017ac872af8bc7cb4ab`。
 
 ## iOS 主线同步：0.19.1 / 构建 235
 
