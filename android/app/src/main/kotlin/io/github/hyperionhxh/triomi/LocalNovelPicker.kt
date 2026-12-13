@@ -3,6 +3,7 @@ package io.github.hyperionhxh.triomi
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
@@ -22,18 +23,22 @@ class LocalNovelPicker(private val activity: Activity) {
     private val executor = Executors.newSingleThreadExecutor()
     private val cancelled = AtomicBoolean(false)
     private var pending: MethodChannel.Result? = null
+    private var pickingDirectory = false
     private var active = false
     private var closed = false
 
-    fun pick(result: MethodChannel.Result) {
+    fun pick(result: MethodChannel.Result, directory: Boolean) {
         if (active || pending != null) {
             result.error("busy", "已有本地小说选择/复制进行中", null)
             return
         }
         pending = result
+        pickingDirectory = directory
         cancelled.set(false)
         try {
-            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            val intent = if (directory) {
+                Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } else Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = "*/*"
                 putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
@@ -66,6 +71,7 @@ class LocalNovelPicker(private val activity: Activity) {
             callback.success(null)
             return true
         }
+        val directory = pickingDirectory
         val uris = buildList {
             val clip = data.clipData
             if (clip != null) {
@@ -86,26 +92,39 @@ class LocalNovelPicker(private val activity: Activity) {
         executor.execute {
             val created = mutableListOf<File>()
             try {
+                val entries = mutableListOf<Map<String, String>>()
+                val documents = if (directory) folderDocuments(requireNotNull(data.data), entries) else uris.map { it to null }
                 val root = File(activity.cacheDir.canonicalFile, ROOT).apply { mkdirs() }
                 require(root.isDirectory && root.absoluteFile == root.canonicalFile) { "私有输入目录无效" }
-                val entries = mutableListOf<Map<String, String>>()
+                // Only the first picker in this app process can reclaim copies
+                // left by a previous process; never sweep a live import.
+                if (sweptPreviousProcess.compareAndSet(false, true)) {
+                    root.listFiles()?.forEach { stale ->
+                        if (stale.name.matches(STAGING_NAME) && stale.isDirectory && stale.absoluteFile == stale.canonicalFile) {
+                            stale.listFiles()?.forEach { file ->
+                                if (file.isFile && file.absoluteFile == file.canonicalFile) file.delete()
+                            }
+                            stale.delete()
+                        }
+                    }
+                }
+                val buffer = ByteArray(64 * 1024)
                 var batchBytes = 0L
-                for (uri in uris) {
+                for ((uri, selectedName) in documents) {
                     if (cancelled.get()) throw InterruptedIOException()
                     var name = "所选文件 ${entries.size + 1}"
                     var folder: File? = null
                     try {
                         require(uri.scheme == "content") { "无法读取所选文档" }
-                        name = displayName(uri)
+                        name = selectedName ?: displayName(uri)
                         val ext = name.substringAfterLast('.', "").lowercase()
-                        require(ext in EXTENSIONS) { "仅支持 TXT 或 EPUB" }
+                        require(ext in EXTENSIONS && name.length > ext.length + 1) { "仅支持 TXT 或 EPUB" }
                         val staging = java.nio.file.Files.createTempDirectory(root.toPath(), "novel-").toFile()
                         folder = staging
-                        val target = File(staging, name)
+                        val target = File(staging, "book.$ext")
                         var copied = 0L
                         activity.contentResolver.openInputStream(uri)?.use { input ->
                             target.outputStream().use { output ->
-                                val buffer = ByteArray(64 * 1024)
                                 while (true) {
                                     if (cancelled.get()) throw InterruptedIOException()
                                     val read = input.read(buffer)
@@ -150,6 +169,10 @@ class LocalNovelPicker(private val activity: Activity) {
 
     /** Delete only cache copies this picker created, never arbitrary paths. */
     fun deleteCopies(paths: List<String>, result: MethodChannel.Result) {
+        if (closed) {
+            result.success(null)
+            return
+        }
         executor.execute {
             try {
                 val root = File(activity.cacheDir.canonicalFile, ROOT).canonicalFile
@@ -174,18 +197,64 @@ class LocalNovelPicker(private val activity: Activity) {
         }
     }
 
+    private fun folderDocuments(tree: Uri, errors: MutableList<Map<String, String>>): List<Pair<Uri, String>> {
+        require(tree.scheme == "content" && DocumentsContract.isTreeUri(tree)) { "请选择系统文件夹" }
+        val books = mutableListOf<Pair<Uri, String>>()
+        val visited = mutableSetOf<String>()
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+        )
+        var scanned = 0
+        fun visit(id: String, name: String, depth: Int) {
+            require(depth <= 32) { "文件夹嵌套超过 32 层" }
+            if (!visited.add(id)) return
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
+            val folders = mutableListOf<Pair<String, String>>()
+            val cursor = try {
+                activity.contentResolver.query(children, projection, null, null, null)
+            } catch (error: Exception) {
+                if (depth == 0) throw error
+                null
+            }
+            if (cursor == null) {
+                check(depth > 0) { "无法读取所选文件夹" }
+                errors.add(mapOf("name" to name, "error" to "无法读取子文件夹"))
+                return
+            }
+            cursor.use {
+                while (it.moveToNext()) {
+                    if (cancelled.get()) throw InterruptedIOException()
+                    require(++scanned <= 20000) { "文件夹超过 20000 个条目" }
+                    val child = it.getString(0)
+                    val display = it.getString(1).orEmpty()
+                    if (child.isNullOrEmpty() || display.isBlank()) continue
+                    if (it.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        folders.add(child to display)
+                    } else {
+                        val ext = display.substringAfterLast('.', "").lowercase()
+                        if (ext !in EXTENSIONS || display.length <= ext.length + 1) continue
+                        require(books.size < 512) { "一次最多导入 512 本" }
+                        books.add(DocumentsContract.buildDocumentUriUsingTree(tree, child) to display)
+                    }
+                }
+            }
+            for ((folder, display) in folders) visit(folder, display, depth + 1)
+        }
+        visit(DocumentsContract.getTreeDocumentId(tree), "", 0)
+        require(books.isNotEmpty() || errors.isNotEmpty()) { "文件夹内没有 TXT 或 EPUB" }
+        return books.sortedBy { it.second }
+    }
+
     private fun displayName(uri: Uri): String {
         var name = ""
         activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) name = cursor.getString(0).orEmpty()
         }
-        require(safeName(name)) { "文件名无效" }
+        require(name.isNotBlank()) { "文件名无效" }
         return name
     }
-
-    private fun safeName(name: String): Boolean =
-        name.isNotBlank() && name != "." && name != ".." && name.length <= 240 &&
-            name.none { it == '/' || it == '\\' || it == ':' || it == '\u0000' }
 
     fun close() {
         closed = true
@@ -201,5 +270,7 @@ class LocalNovelPicker(private val activity: Activity) {
         private const val MAX_FILE_BYTES = 256L * 1024 * 1024
         private const val MAX_BATCH_BYTES = 512L * 1024 * 1024
         private val EXTENSIONS = setOf("txt", "epub")
+        private val STAGING_NAME = Regex("novel-[0-9]+")
+        private val sweptPreviousProcess = AtomicBoolean(false)
     }
 }

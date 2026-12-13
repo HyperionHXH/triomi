@@ -7,6 +7,7 @@ import '../../../core/text/zh_converter.dart';
 enum NovelReadingMode {
   paged('左右翻页'),
   card('卡片翻页'),
+  vertical('上下翻页'),
   scroll('上下滚动');
 
   const NovelReadingMode(this.label);

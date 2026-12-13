@@ -119,6 +119,30 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
   bool get _downloaded => _filter == _NovelShelfFilter.downloaded;
   bool get _showRemote => _filter == _NovelShelfFilter.all;
   bool _refreshing = false;
+  Set<String>? _selectedLocal;
+  bool _removingLocal = false;
+
+  void _toggleLocalBook(String id) {
+    if (_removingLocal) return;
+    setState(() {
+      final selected = _selectedLocal ??= <String>{};
+      if (!selected.add(id)) selected.remove(id);
+    });
+  }
+
+  Future<void> _removeLocalBooks(List<MediaItem> items) async {
+    if (_removingLocal) return;
+    setState(() => _removingLocal = true);
+    try {
+      final failed = await removeLocalNovelCopies(context, ref, items);
+      if (mounted && failed != null) {
+        setState(() => _selectedLocal = failed.isEmpty ? null : failed);
+      }
+    } finally {
+      if (mounted) setState(() => _removingLocal = false);
+    }
+  }
+
   int _refreshGeneration = 0;
   bool _registryChanged = false;
   bool _remoteRegistryFailed = false;
@@ -585,6 +609,15 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
       filtered.removeWhere((book) => book.item.sourceId == localNovelSourceId);
       filtered.insertAll(0, imports);
     }
+    final selected = _selectedLocal;
+    final selection = selected == null
+        ? const <MediaItem>[]
+        : [
+            for (final book in imports)
+              if (selected.contains(book.item.remoteId)) book.item,
+          ];
+    final allSelected =
+        imports.isNotEmpty && selection.length == imports.length;
     final error = local.error ?? library.error ?? categoryState.error;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -596,51 +629,90 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
             runSpacing: 8,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              SegmentedButton<_NovelShelfFilter>(
-                showSelectedIcon: false,
-                segments: const [
-                  ButtonSegment(
-                    value: _NovelShelfFilter.all,
-                    label: Text('全部'),
-                  ),
-                  ButtonSegment(
-                    value: _NovelShelfFilter.downloaded,
-                    label: Text('已下载'),
-                  ),
-                  ButtonSegment(
-                    value: _NovelShelfFilter.local,
-                    label: Text('本地'),
-                  ),
-                ],
-                selected: {_filter},
-                onSelectionChanged: (value) {
-                  setState(() => _filter = value.single);
-                  unawaited(
-                    ref
-                        .read(preferencesProvider)
-                        .set('novel.shelf.filter', _filter.name),
-                  );
-                  if (_showRemote) unawaited(_refreshRemote());
-                },
-              ),
-              if (_showRemote &&
-                  filtered.any(
-                    (book) =>
-                        book.item.sourceId != localNovelSourceId &&
-                        entries.containsKey((
-                          book.item.sourceId,
-                          book.item.remoteId,
-                        )),
-                  ))
-                PopupMenuButton<void>(
-                  tooltip: '书架操作',
-                  itemBuilder: (_) => [
-                    PopupMenuItem<void>(
-                      onTap: () => unawaited(_markRead(filtered, entries)),
-                      child: const Text('本机收藏标为已读'),
+              if (selected != null) ...[
+                IconButton(
+                  tooltip: '退出选择',
+                  onPressed: _removingLocal
+                      ? null
+                      : () => setState(() => _selectedLocal = null),
+                  icon: const Icon(Icons.close),
+                ),
+                Text('已选 ${selection.length}'),
+                IconButton(
+                  tooltip: allSelected ? '取消全选' : '全选',
+                  onPressed: _removingLocal || imports.isEmpty
+                      ? null
+                      : () => setState(() {
+                          _selectedLocal = allSelected
+                              ? <String>{}
+                              : {
+                                  for (final book in imports)
+                                    book.item.remoteId,
+                                };
+                        }),
+                  icon: const Icon(Icons.select_all),
+                ),
+                IconButton(
+                  tooltip: '移除所选',
+                  onPressed: _removingLocal || selection.isEmpty
+                      ? null
+                      : () => unawaited(_removeLocalBooks(selection)),
+                  icon: const Icon(Icons.delete_outline),
+                ),
+              ] else ...[
+                SegmentedButton<_NovelShelfFilter>(
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(
+                      value: _NovelShelfFilter.all,
+                      label: Text('全部'),
+                    ),
+                    ButtonSegment(
+                      value: _NovelShelfFilter.downloaded,
+                      label: Text('已下载'),
+                    ),
+                    ButtonSegment(
+                      value: _NovelShelfFilter.local,
+                      label: Text('本地'),
                     ),
                   ],
+                  selected: {_filter},
+                  onSelectionChanged: (value) {
+                    setState(() => _filter = value.single);
+                    unawaited(
+                      ref
+                          .read(preferencesProvider)
+                          .set('novel.shelf.filter', _filter.name),
+                    );
+                    if (_showRemote) unawaited(_refreshRemote());
+                  },
                 ),
+                if (imports.isNotEmpty)
+                  IconButton(
+                    tooltip: '选择本地书籍',
+                    onPressed: () =>
+                        setState(() => _selectedLocal = <String>{}),
+                    icon: const Icon(Icons.checklist),
+                  ),
+                if (_showRemote &&
+                    filtered.any(
+                      (book) =>
+                          book.item.sourceId != localNovelSourceId &&
+                          entries.containsKey((
+                            book.item.sourceId,
+                            book.item.remoteId,
+                          )),
+                    ))
+                  PopupMenuButton<void>(
+                    tooltip: '书架操作',
+                    itemBuilder: (_) => [
+                      PopupMenuItem<void>(
+                        onTap: () => unawaited(_markRead(filtered, entries)),
+                        child: const Text('本机收藏标为已读'),
+                      ),
+                    ],
+                  ),
+              ],
             ],
           ),
         ),
@@ -774,19 +846,28 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
                 final book = filtered[index];
                 if (book.item.sourceId == localNovelSourceId) {
                   return LocalNovelBookCard(
+                    key: ValueKey(book.item.remoteId),
                     view: entries[(book.item.sourceId, book.item.remoteId)]!,
+                    selected: selected?.contains(book.item.remoteId),
+                    onSelect: () => _toggleLocalBook(book.item.remoteId),
                   );
                 }
-                return NovelBookCard(
-                  item: book.item,
-                  onReturn: _refresh,
-                  sourceLabel:
-                      labels[book.item.sourceId] ??
-                      switch (book.item.sourceId) {
-                        'light-novel-kingdom' => '轻之国度',
-                        'light-novel-shelf' => '轻书架',
-                        _ => book.item.sourceId,
-                      },
+                return ExcludeFocus(
+                  excluding: selected != null,
+                  child: IgnorePointer(
+                    ignoring: selected != null,
+                    child: NovelBookCard(
+                      item: book.item,
+                      onReturn: _refresh,
+                      sourceLabel:
+                          labels[book.item.sourceId] ??
+                          switch (book.item.sourceId) {
+                            'light-novel-kingdom' => '轻之国度',
+                            'light-novel-shelf' => '轻书架',
+                            _ => book.item.sourceId,
+                          },
+                    ),
+                  ),
                 );
               },
             ),

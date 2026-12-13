@@ -154,7 +154,8 @@ class MainActivity : FlutterActivity() {
                     }
                     "pickLocalComic" -> localComicPicker.pick(result, call.argument<Boolean>("directory") == true)
                     "cancelLocalComicPick" -> { localComicPicker.cancel(); result.success(null) }
-                    "pickLocalNovels" -> localNovelPicker.pick(result)
+                    "pickLocalNovels" -> localNovelPicker.pick(result, call.argument<Boolean>("directory") == true)
+                    "cancelLocalNovelPick" -> { localNovelPicker.cancel(); result.success(null) }
                     "deleteLocalNovelPickerCopies" -> localNovelPicker.deleteCopies(call.argument<List<String>>("paths") ?: emptyList(), result)
                     "pickDanmakuXml" -> pickDanmakuXml(result)
                     "availableDiskBytes" -> {

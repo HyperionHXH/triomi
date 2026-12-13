@@ -426,6 +426,7 @@ List<ReaderPage> paginateReaderBlocks(
   final pages = <ReaderPage>[];
   var elements = <ReaderPageElement>[];
   var remainingHeight = style.pageHeight;
+  final lineHeights = <TextStyle, double>{};
 
   void finishPage() {
     if (elements.isEmpty) return;
@@ -475,13 +476,16 @@ List<ReaderPage> paginateReaderBlocks(
     final baseStyle = heading ? style.headingStyle : style.paragraphStyle;
     // Flutter rounds glyph line metrics; fontSize * height can undercount each
     // line and admit a final line that does not actually fit on the page.
-    final lineProbe = TextPainter(
-      text: TextSpan(text: ' ', style: baseStyle),
-      textDirection: TextDirection.ltr,
-      textScaler: TextScaler.noScaling,
-    )..layout(maxWidth: style.pageWidth);
-    final lineHeight = lineProbe.height;
-    lineProbe.dispose();
+    final lineHeight = lineHeights.putIfAbsent(baseStyle, () {
+      final probe = TextPainter(
+        text: TextSpan(text: ' ', style: baseStyle),
+        textDirection: TextDirection.ltr,
+        textScaler: TextScaler.noScaling,
+      )..layout(maxWidth: style.pageWidth);
+      final height = probe.height;
+      probe.dispose();
+      return height;
+    });
     var offset = 0;
 
     while (offset < sourceText.length) {
@@ -492,37 +496,57 @@ List<ReaderPage> paginateReaderBlocks(
 
       // 首行缩进用两个全角空格近似（TextPainter 没有 textIndent）；
       // 缩进前缀参与测量，保证行数计算与显示一致。
-      final remainingText = indentThisFragment
-          ? '　　${sourceText.substring(offset)}'
-          : sourceText.substring(offset);
+      final prefix = indentThisFragment ? 2 : 0;
+      // Shape a window around the visible lines, not the entire remaining
+      // paragraph on every page. Grow when the window fits or ends near the cut.
+      var limit = math.max(
+        256,
+        (style.pageWidth / (baseStyle.fontSize ?? 14) * maxLines * 3).ceil(),
+      );
       final painter = TextPainter(
-        text: ReaderEmphasis.span(
-          remainingText,
-          emphasis.isEmpty
-              ? emphasis
-              : ReaderEmphasis.cut(
-                  emphasis,
-                  offset,
-                  sourceText.length,
-                  indent: indentThisFragment ? 2 : 0,
-                ),
-          baseStyle,
-        ),
         textDirection: TextDirection.ltr,
         maxLines: maxLines,
         textScaler: TextScaler.noScaling,
-      )..layout(maxWidth: style.pageWidth);
+      );
+      late String remainingText;
+      late int end;
+      while (true) {
+        var boundary = math.min(offset + limit, sourceText.length);
+        if (boundary < sourceText.length &&
+            sourceText.codeUnitAt(boundary) & 0xfc00 == 0xdc00) {
+          boundary++;
+        }
+        final text = sourceText.substring(offset, boundary);
+        remainingText = indentThisFragment ? '　　$text' : text;
+        painter.text = ReaderEmphasis.span(
+          remainingText,
+          emphasis.isEmpty
+              ? emphasis
+              : ReaderEmphasis.cut(emphasis, offset, boundary, indent: prefix),
+          baseStyle,
+        );
+        painter.layout(maxWidth: style.pageWidth);
+        final lastLine = painter.computeLineMetrics().last;
+        end = painter
+            .getPositionForOffset(Offset(style.pageWidth, lastLine.baseline))
+            .offset;
+        if (boundary == sourceText.length ||
+            (painter.didExceedMaxLines && remainingText.length - end > 64)) {
+          break;
+        }
+        limit *= 2;
+      }
 
       // 取最后一行行尾的字符位置：命中最后一行的右端
       // （整行则行尾，残行则文本末尾）。x 取行中点会命中行中间字符，
       // 导致每个段落都被切成两半。
-      final lineMetrics = painter.computeLineMetrics();
-      final lastLine = lineMetrics.last;
-      final end = painter
-          .getPositionForOffset(Offset(style.pageWidth, lastLine.baseline))
-          .offset;
-      final prefix = indentThisFragment ? 2 : 0;
-      final safeEnd = end.clamp(prefix + 1, remainingText.length);
+      var safeEnd = painter.didExceedMaxLines
+          ? end.clamp(prefix + 1, remainingText.length)
+          : remainingText.length;
+      if (safeEnd < remainingText.length &&
+          remainingText.codeUnitAt(safeEnd) & 0xfc00 == 0xdc00) {
+        safeEnd++;
+      }
       elements.add(
         TextElement(
           remainingText.substring(0, safeEnd),
