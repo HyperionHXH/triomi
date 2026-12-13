@@ -10,6 +10,8 @@ iOS 开发与发布见 [GitHub Actions 构建与 USB 真机验收](IOS_ADAPTATIO
 
 [独立 iOS Release](https://github.com/HyperionHXH/triomi/releases/tag/v0.19.2-ios.236) 由同一提交的 [发布流程](https://github.com/HyperionHXH/triomi/actions/runs/49141678132) 构建。四项公开附件均已匿名回下载，大小和 SHA-256 与 GitHub 一致。未签名 IPA 为 14,968,709 字节，SHA-256 `4650f82d0286750e3b6af717db6062d07a5cc9fef595c017ac872af8bc7cb4ab`。
 
+发布后，`28c5dcc` 修复了模拟器中漫画切章触发的 Flutter 无障碍树断言，保留读屏和手势检查。本地 36 项漫画切章与缩放测试、静态分析及 [iOS 模拟器综合测试](https://github.com/HyperionHXH/triomi/actions/runs/49144780923) 通过。该修复在 `feat/ios`，不在上述已发布 IPA 中。
+
 ## iOS 主线同步：0.19.1 / 构建 235
 
 同步主线 `54628b0` 的四种小说阅读模式、换章预读和本地书架多选移除。iOS 保留「文件」App 中 TXT／EPUB 多选导入、插图独立重试及原有进度。文件夹递归导入仍仅在 Android 和 Windows 提供。真机验收及发布不在本轮进行。
