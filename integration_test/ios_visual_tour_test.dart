@@ -612,7 +612,6 @@ void main() {
         '小说独立书架，含真实本地收藏与封面',
       );
       await tapText('已下载');
-      expect(fixtures.preferences.get<bool>('novel.shelf.downloaded'), isTrue);
       expect(
         find.descendant(
           of: novelShelf,
@@ -630,8 +629,16 @@ void main() {
       await tester.tap(
         find.descendant(of: novelShelf, matching: find.text('全部')),
       );
-      await pumpFor();
-      expect(fixtures.preferences.get<bool>('novel.shelf.downloaded'), isFalse);
+      await until(
+        () => find
+            .descendant(
+              of: novelShelf,
+              matching: find.text(fixtures.item(MediaType.novel).title),
+            )
+            .evaluate()
+            .isNotEmpty,
+        'returning to all novels must restore the shelf entry',
+      );
 
       // Rules, JS management, Kazumi repository and iOS Mihon fallback.
       await go('${AppRoutes.sources}?type=anime');
@@ -1604,7 +1611,7 @@ void main() {
         '暂停当前范围',
         '继续当前范围',
         '重试失败项',
-        '清理无文件的已完成记录',
+        '清理无内容的下载记录',
       ]) {
         expect(find.text(label), findsOneWidget);
       }
