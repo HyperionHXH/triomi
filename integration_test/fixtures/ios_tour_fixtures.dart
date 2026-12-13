@@ -367,15 +367,16 @@ class IosTourFixtures {
             status: '连载中',
           ),
       ];
+      final first = collection.first;
       chapters[type] = [
         for (var index = 1; index <= 3; index++)
           Chapter(
             sourceId: sourceId(type),
-            remoteId: 'tour-${type.name}-chapter-$index',
+            remoteId: '${first.remoteId}-chapter-$index',
             title: type == MediaType.anime
                 ? '第 $index 集 · 30 秒测试片'
                 : '第 $index 章 · 海风与来信',
-            url: base.resolve('/tour/${type.name}/chapter-$index').toString(),
+            url: '${first.url}/chapter-$index',
             sortIndex: index - 1,
             number: index.toDouble(),
             volumeTitle: type == MediaType.novel ? '第一卷 · 视觉巡检夹具' : null,
@@ -409,10 +410,18 @@ class IosTourFixtures {
       final script =
           '''
 var books = ${jsonEncode(collection.map((item) => item.toJson()).toList())};
-var catalog = ${jsonEncode(catalog(type).map((chapter) => {'remoteId': chapter.remoteId, 'title': chapter.title, 'url': chapter.url, 'number': chapter.number, 'sortIndex': chapter.sortIndex, if (chapter.volumeTitle != null) 'volumeTitle': chapter.volumeTitle}).toList())};
+var catalog = ${jsonEncode(catalog(type).map((chapter) => {'title': chapter.title, 'number': chapter.number, 'sortIndex': chapter.sortIndex, if (chapter.volumeTitle != null) 'volumeTitle': chapter.volumeTitle}).toList())};
 function discover(url, page) { return page === 1 ? books : []; }
 function search(keyword, page) { return page === 1 ? books : []; }
-function detail(url, item) { return {item: item, chapters: catalog}; }
+function detail(url, item) {
+  return {item: item, chapters: catalog.map(function(chapter) {
+    var suffix = 'chapter-' + chapter.number;
+    return Object.assign({}, chapter, {
+      remoteId: item.remoteId + '-' + suffix,
+      url: url + '/' + suffix
+    });
+  })};
+}
 function content(url, chapter) { return ${jsonEncode(fixtureContent)}; }
 ''';
       await repository.upsert(

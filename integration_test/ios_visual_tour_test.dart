@@ -1101,15 +1101,9 @@ void main() {
       );
       expect(await identity.subjectFor(fixtures.item(MediaType.anime)), isNull);
 
-      // The legacy tour source shares chapter IDs across its synthetic works.
-      // Restore the original player's directory after exercising another work.
+      // Opening another work must leave the original directory intact.
       final playerItem = fixtures.item(MediaType.anime);
       final library = container.read(libraryRepositoryProvider);
-      await library.saveChapters(
-        itemSourceId: playerItem.sourceId,
-        itemRemoteId: playerItem.remoteId,
-        chapters: fixtures.catalog(MediaType.anime),
-      );
       expect(
         (await library.loadChapters(
           playerItem.sourceId,

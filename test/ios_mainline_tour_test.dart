@@ -7,6 +7,9 @@ import 'package:triomi/core/db/database_provider.dart';
 import 'package:triomi/core/models/media_item.dart';
 import 'package:triomi/core/models/media_type.dart';
 import 'package:triomi/core/models/source_descriptor.dart';
+import 'package:triomi/core/source/js/js_source.dart';
+import 'package:triomi/core/source/js/runtime/flutter_js_runtime.dart';
+import 'package:triomi/core/source/rule_schema.dart';
 import 'package:triomi/core/source/source_api.dart';
 import 'package:triomi/core/source/source_filters.dart';
 import 'package:triomi/core/source/source_providers.dart';
@@ -22,6 +25,7 @@ import 'package:triomi/features/anime/data/anime_follow_metadata.dart';
 import 'package:triomi/features/discover/manga_feed_repository.dart';
 import 'package:triomi/features/discover/widgets/media_item_card.dart';
 import 'package:triomi/features/library/data/library_providers.dart';
+import 'package:triomi/features/library/data/library_repository.dart';
 import 'package:triomi/features/manga/manga_source_layout.dart';
 import 'package:triomi/features/manga/manga_source_page.dart';
 import 'package:triomi/features/sources/kazumi_repositories_sheet.dart';
@@ -118,6 +122,50 @@ Future<void> _tap(WidgetTester tester, Finder target) async {
 }
 
 void main() {
+  test(
+    'visual tour JS catalogs for different works coexist in the library',
+    () async {
+      final fixtures = IosTourFixtures(Uri.parse('http://127.0.0.1:19090'));
+      addTearDown(fixtures.close);
+      await fixtures.seed('http://127.0.0.1:19090/video/sample.mp4');
+      final library = LibraryRepository(fixtures.database);
+      final sources = SourceRepository(fixtures.database);
+      for (final type in MediaType.values) {
+        final row = await sources.byId(fixtures.sourceId(type));
+        final source = JsSource(
+          rule: SourceRule.parseJson(row!.ruleText!),
+          runtime: FlutterJsRuntime(),
+          http: fixtures.http,
+        );
+        addTearDown(source.dispose);
+        final works = await source.search('视觉巡检夹具');
+        final original = works.first;
+        final selected = works[1];
+        final originalIds = fixtures.catalog(type).map((chapter) => chapter.remoteId);
+        expect(
+          (await source.chapters(original)).map((chapter) => chapter.remoteId),
+          originalIds,
+        );
+        final selectedChapters = await source.chapters(selected);
+        expect(selectedChapters, hasLength(fixtures.catalog(type).length));
+        await library.saveChapters(
+          itemSourceId: selected.sourceId,
+          itemRemoteId: selected.remoteId,
+          chapters: selectedChapters,
+        );
+        expect(
+          (await library.loadChapters(original.sourceId, original.remoteId))
+              .map((chapter) => chapter.remoteId),
+          originalIds,
+        );
+        expect(
+          (await library.loadChapters(selected.sourceId, selected.remoteId))
+              .map((chapter) => chapter.remoteId),
+          selectedChapters.map((chapter) => chapter.remoteId),
+        );
+      }
+    },
+  );
   testWidgets(
     'home follows subset, all six buckets and sync cancellation use production state',
     (tester) async {
