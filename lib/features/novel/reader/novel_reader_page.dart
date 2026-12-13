@@ -48,7 +48,7 @@ class NovelReaderArgs {
   final LocalNovelBook? localBook;
 }
 
-/// 小说阅读器：左右翻页、卡片翻页与上下滚动，共享稳定的正文位置。
+/// 小说阅读器：横向、卡片、纵向翻页与连续滚动，共享正文位置。
 class NovelReaderPage extends ConsumerStatefulWidget {
   const NovelReaderPage({super.key, required this.args});
 
@@ -98,11 +98,16 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
   Future<void> _saveQueue = Future<void>.value();
 
   bool _chromeVisible = false;
-  double _pageDrag = 0;
-  int _turnDirection = 1;
   late final AnimationController _pageMotion;
-  double _pageWidth = 1;
-  double _viewportWidth = 1;
+  double _pageExtent = 1;
+  Size _pageViewport = Size.zero;
+  bool _tapMoved = false;
+  Offset _tapOrigin = Offset.zero;
+  Key _scrollChapterKey = UniqueKey();
+  double _scrollOvershoot = 0;
+  final _localChapters = <int, Future<_LocalChapterBody>>{};
+  final _localPositions = <int, double>{};
+  bool get _verticalPaging => _settings.mode == NovelReadingMode.vertical;
   double? _lastScrollContentWidth;
   int _scrollResizeToken = 0;
   late final WindowsReaderFullscreen _windowFullscreen;
@@ -135,10 +140,7 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
       },
       onError: () => _toast('全屏切换失败，请重试'),
     );
-    _pageMotion = AnimationController.unbounded(vsync: this)
-      ..addListener(() {
-        if (mounted) setState(() => _pageDrag = _pageMotion.value);
-      });
+    _pageMotion = AnimationController.unbounded(vsync: this);
     WidgetsBinding.instance.addObserver(this);
     _positions.itemPositions.addListener(_onScrollPositionsChanged);
     _libraryRepository = ref.read(libraryRepositoryProvider);
@@ -241,7 +243,7 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
       }
       _publishedScrollPosition = _readingPosition;
       _publishedScrollPercent = _percent;
-      setState(() {});
+      if (_chromeVisible) setState(() {});
       _saveDebounce?.cancel();
       _saveDebounce = Timer(const Duration(seconds: 1), () {
         unawaited(_persistProgress(commit: false));
@@ -283,7 +285,9 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
     final raw = _rawContent;
     if (raw == null) return;
     final seq = _requestSeq;
-    _zh ??= await ZhConverter.instance();
+    if (_settings.zhMode != ZhConversionMode.off) {
+      _zh ??= await ZhConverter.instance();
+    }
     if (!mounted || seq != _requestSeq) return;
     final blocks = ReaderContentParser.parse(
       bodyHtml: _localized(raw.html),
@@ -291,21 +295,65 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
       baseUrl: _chapter.url ?? _item.url,
       preserveEmphasis: _localBook != null,
     );
-    if (mounted) setState(() => _blocks = blocks);
+    if (mounted) {
+      setState(() {
+        _blocks = blocks;
+        _layoutKey = null;
+      });
+    }
   }
 
-  Future<void> _load() async {
-    _pageMotion.stop();
-    _pageDrag = 0;
+  Future<_LocalChapterBody> _localChapter(int index) {
+    return _localChapters.putIfAbsent(index, () async {
+      final mode = _settings.zhMode;
+      final converter = mode == ZhConversionMode.off
+          ? null
+          : _zh ??= await ZhConverter.instance();
+      final content = await _localBook!.readChapter(_chapters[index]);
+      final raw = (html: content.html ?? '', text: content.text ?? '');
+      if (raw.html.trim().isEmpty && raw.text.trim().isEmpty) {
+        throw const FormatException('本章没有正文');
+      }
+      final blocks = await compute(_parseLocalChapter, (raw, converter, mode));
+      return (raw: raw, blocks: blocks);
+    });
+  }
+
+  void _preloadLocalNeighbors(int index) {
+    if (_localBook == null) return;
+    _localChapters.removeWhere((other, _) => (other - index).abs() > 1);
+    // Prefer forward reading. Keep the previous chapter if it was just read.
+    final adjacent = index + 1;
+    if (adjacent >= _chapters.length) return;
+    final pending = _localChapter(adjacent);
+    unawaited(
+      pending.then<void>(
+        (_) {},
+        onError: (Object _, StackTrace _) {
+          if (identical(_localChapters[adjacent], pending)) {
+            _localChapters.remove(adjacent);
+          }
+        },
+      ),
+    );
+  }
+
+  Future<void> _load({int? target, bool fromEnd = false}) async {
+    _pageMotion.value = 0;
     final seq = ++_requestSeq;
-    final chapter = _chapter;
+    final index = target ?? _chapterIndex;
+    final chapter = _chapters[index];
+    final keepBody =
+        _localBook != null && target != null && _hasReadableContent;
     _saveDebounce?.cancel();
-    _restoring = true;
-    _resumePosition = null;
-    _lastScrollContentWidth = null;
-    ++_scrollResizeToken;
-    setState(() {
-      _loading = true;
+    void resetChapter() {
+      _chapterIndex = index;
+      _restoring = true;
+      _resumePosition = null;
+      _lastScrollContentWidth = null;
+      _scrollChapterKey = UniqueKey();
+      _scrollOvershoot = 0;
+      ++_scrollResizeToken;
       _error = null;
       _locked = chapter.locked;
       _blocks = const <ReaderBlock>[];
@@ -314,52 +362,73 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
       _layoutKey = null;
       _rawContent = null;
       _pageIndex = 0;
-    });
-
-    if (_locked) {
-      setState(() => _loading = false);
-      return;
     }
 
+    if (!keepBody) {
+      setState(() {
+        resetChapter();
+        _loading = !chapter.locked;
+      });
+    }
+    if (chapter.locked) return;
+
     try {
-      final saved = await _libraryRepository.chapterPositionOf(
-        _item.sourceId,
-        _item.remoteId,
-        chapter.remoteId,
-      );
+      final saved = fromEnd
+          ? null
+          : _localPositions[index] ??
+                await _libraryRepository.chapterPositionOf(
+                  _item.sourceId,
+                  _item.remoteId,
+                  chapter.remoteId,
+                );
       if (!mounted || seq != _requestSeq) return;
-      final ChapterContent? downloaded;
-      final ChapterContent content;
-      if (_localBook case final book?) {
-        downloaded = null;
-        content = await book.readChapter(chapter);
-      } else {
-        downloaded = await ref
-            .read(downloadRepositoryProvider)
-            .localChapterContent(chapter.sourceId, chapter.remoteId);
-        if (!mounted || seq != _requestSeq) return;
-        if (downloaded != null && !downloaded.isEmpty) {
-          content = downloaded;
-        } else {
-          final snapshot = await ref.read(sourcesProvider.future);
-          if (!mounted || seq != _requestSeq) return;
-          final entry = snapshot.entries
-              .where((candidate) => candidate.descriptor.id == _item.sourceId)
-              .firstOrNull;
-          if (entry == null || !entry.enabled) {
-            throw StateError('来源已停用或移除，本章没有本地缓存');
-          }
-          final provider = entry.source;
-          if (provider is! ContentProvider) {
-            throw StateError('来源没有提供正文能力');
-          }
-          content = await provider.content(chapter);
+      if (_localBook != null) {
+        if (target == null) {
+          _localChapters.removeWhere((key, _) => key == index);
         }
+        final body = await _localChapter(index);
+        if (!mounted || seq != _requestSeq) return;
+        setState(() {
+          if (keepBody) resetChapter();
+          _rawContent = body.raw;
+          _blocks = body.blocks;
+          _resumePosition =
+              saved ?? (fromEnd ? body.blocks.length.toDouble() : 0);
+          _loading = false;
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || seq != _requestSeq) return;
+          _finishRestore(seq);
+          _preloadLocalNeighbors(index);
+        });
+        return;
+      }
+      final ChapterContent content;
+      final downloaded = await ref
+          .read(downloadRepositoryProvider)
+          .localChapterContent(chapter.sourceId, chapter.remoteId);
+      if (!mounted || seq != _requestSeq) return;
+      if (downloaded != null && !downloaded.isEmpty) {
+        content = downloaded;
+      } else {
+        final snapshot = await ref.read(sourcesProvider.future);
+        if (!mounted || seq != _requestSeq) return;
+        final entry = snapshot.entries
+            .where((candidate) => candidate.descriptor.id == _item.sourceId)
+            .firstOrNull;
+        if (entry == null || !entry.enabled) {
+          throw StateError('来源已停用或移除，本章没有本地缓存');
+        }
+        final provider = entry.source;
+        if (provider is! ContentProvider) {
+          throw StateError('来源没有提供正文能力');
+        }
+        content = await provider.content(chapter);
       }
       if (!mounted || seq != _requestSeq) return;
       final raw = (html: content.html ?? '', text: content.text ?? '');
       if (raw.html.trim().isEmpty && raw.text.trim().isEmpty) {
-        throw StateError(_localBook == null ? '本章没有取到正文，请重试或切换来源' : '本章没有正文');
+        throw StateError('本章没有取到正文，请重试或切换来源');
       }
       _rawContent = raw;
       if (content.fontFamily != null &&
@@ -370,20 +439,21 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
       final sourceFont = content.fontData == null
           ? content.fontFamily
           : await ChapterFont.register(content.fontData!);
-      _zh ??= await ZhConverter.instance();
+      if (_settings.zhMode != ZhConversionMode.off) {
+        _zh ??= await ZhConverter.instance();
+      }
       if (!mounted || seq != _requestSeq) return;
       final blocks = ReaderContentParser.parse(
         bodyHtml: _localized(raw.html),
         bodyText: _localized(raw.text),
         baseUrl: chapter.url ?? _item.url,
-        preserveEmphasis: _localBook != null,
       );
       if (mounted) {
         setState(() {
           _blocks = blocks;
           _sourceFont = sourceFont;
           _imageHeaders = Map.unmodifiable(content.imageHeaders);
-          _resumePosition = saved ?? 0;
+          _resumePosition = saved ?? (fromEnd ? blocks.length.toDouble() : 0);
           _loading = false;
         });
       }
@@ -394,43 +464,52 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
       });
     } catch (error) {
       if (mounted && seq == _requestSeq) {
-        setState(() {
-          _loading = false;
-          _error = '$error';
-        });
+        _localChapters.removeWhere((key, _) => key == index);
+        if (keepBody) {
+          _toast('无法打开章节：$error');
+        } else {
+          setState(() {
+            _loading = false;
+            _error = '$error';
+          });
+        }
       }
     }
   }
 
-  /// 正文样式：来源要求专用字体时（轻书架 B7）覆盖用户选的字体——
-  /// 站点替换过字形，用别的字体渲染出来是乱码。
   void _finishRestore(int seq) {
     if (!mounted || seq != _requestSeq) return;
     if (_settings.mode == NovelReadingMode.scroll &&
         _resumePosition != null &&
         _blocks.isNotEmpty) {
-      final saved = _resumePosition!;
-      final index = saved.floor().clamp(0, _blocks.length - 1);
-      final item = _positions.itemPositions.value
-          .where((p) => p.index == index)
-          .firstOrNull;
-      if (_itemScroll.isAttached && item != null) {
-        final fraction = (saved - saved.floor()).clamp(0.0, 0.999999);
-        _itemScroll.jumpTo(
-          index: index,
-          alignment: -fraction * (item.itemTrailingEdge - item.itemLeadingEdge),
-        );
-      }
-      _resumePosition = null;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || seq != _requestSeq) return;
-        _restoring = false;
-        unawaited(_persistProgress(commit: false));
-      });
+      unawaited(_finishScrollRestore(seq, _resumePosition!));
     } else {
       _restoring = false;
       unawaited(_persistProgress(commit: true));
     }
+  }
+
+  Future<void> _finishScrollRestore(int seq, double saved) async {
+    final token = ++_scrollResizeToken;
+    bool current() =>
+        mounted && seq == _requestSeq && token == _scrollResizeToken;
+    final binding = WidgetsBinding.instance;
+    // PositionedList publishes positions after layout. Wait for the freshly
+    // mounted chapter, then wait again after applying its fractional anchor.
+    binding.scheduleFrame();
+    await binding.endOfFrame;
+    if (!current()) return;
+    if (_itemScroll.isAttached) {
+      final index = saved.floor().clamp(0, _blocks.length - 1);
+      final fraction = saved >= _blocks.length ? 0.0 : saved - index;
+      _restoreScrollAnchor(index + fraction, token);
+      await binding.endOfFrame;
+      await binding.endOfFrame;
+      if (!current()) return;
+    }
+    _resumePosition = null;
+    _restoring = false;
+    await _persistProgress(commit: false);
   }
 
   TextStyle _paragraphStyle(BuildContext context) =>
@@ -470,7 +549,7 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
   // ---------------------------------------------------------------- 进度
 
   void _scheduleSave() {
-    unawaited(_persistProgress(commit: false));
+    if (_localBook == null) unawaited(_persistProgress(commit: false));
     _saveDebounce?.cancel();
     _saveDebounce = Timer(const Duration(seconds: 3), () {
       unawaited(_persistProgress(commit: false));
@@ -489,7 +568,9 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
     final complete = _atExactEnd;
     final chapter = _chapter;
     final position = _readingPosition;
+    if (_localBook != null) _localPositions[_chapterIndex] = position;
     final paragraph = _progressParagraph;
+    final totalUnits = _blocks.length.toDouble();
     final sourceFuture = _localBook == null && commit && mounted && !_disposing
         ? ref.read(sourcesProvider.future)
         : null;
@@ -506,7 +587,7 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
           chapter: chapter,
           position: position,
           isComplete: complete,
-          totalUnits: _blocks.length.toDouble(),
+          totalUnits: totalUnits,
         );
         // 进度上报（追踪服务）：尽力而为，失败不影响阅读。
         unawaited(
@@ -519,8 +600,8 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
               ) ??
               Future<void>.value(),
         );
-        if (mounted) {
-          ref.invalidate(libraryByTypeProvider);
+        if (mounted && !_disposing) {
+          if (_localBook == null) ref.invalidate(libraryByTypeProvider);
           ref.invalidate(historyProvider);
           ref.invalidate(historyByTypeProvider);
         }
@@ -632,14 +713,12 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
   Future<void> _settlePageTurn(int delta) async {
     if (_pageAnimating) return;
     _pageAnimating = true;
-    if (delta != 0) _turnDirection = delta;
     try {
-      _pageMotion.value = _pageDrag;
       await _pageMotion
           .animateTo(
-            delta == 0 ? 0 : -delta * _pageWidth,
-            duration: const Duration(milliseconds: 180),
-            curve: Curves.easeOut,
+            delta == 0 ? 0 : -delta * _pageExtent,
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeOutCubic,
           )
           .orCancel;
       if (!mounted) return;
@@ -655,7 +734,7 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
   void _commitPageTurn(int delta) {
     final target = _pageIndex + delta;
     if (target < 0) {
-      unawaited(_switchChapter(-1));
+      unawaited(_switchChapter(-1, fromEnd: true));
       return;
     }
     if (target >= _pages.length) {
@@ -663,14 +742,13 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
       return;
     }
     setState(() {
-      _turnDirection = delta;
       _pageIndex = target;
     });
     _scheduleSave();
   }
 
-  Future<void> _switchChapter(int delta) async {
-    if (_switchingChapter) return;
+  Future<void> _switchChapter(int delta, {bool fromEnd = false}) async {
+    if (_switchingChapter || (_restoring && _hasReadableContent)) return;
     final target = _chapterIndex + delta;
     if (target < 0 || target >= _chapters.length) {
       _toast(delta > 0 ? '已经是最后一章' : '已经是第一章');
@@ -678,10 +756,10 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
     }
     _switchingChapter = true;
     try {
-      await _persistProgress(commit: false);
+      final saving = _persistProgress(commit: false);
+      if (_localBook == null) await saving;
       if (!mounted) return;
-      setState(() => _chapterIndex = target);
-      await _load();
+      await _load(target: target, fromEnd: fromEnd);
     } finally {
       _switchingChapter = false;
     }
@@ -842,20 +920,22 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
-    if (_chromeVisible || !_hasReadableContent) {
+    if (_chromeVisible || !_hasReadableContent || _switchingChapter) {
       return KeyEventResult.ignored;
     }
     if (hasModifier) {
       return KeyEventResult.ignored;
     }
     if (_settings.mode == NovelReadingMode.scroll) {
-      if (key == LogicalKeyboardKey.pageDown ||
+      if (key == LogicalKeyboardKey.arrowDown ||
+          key == LogicalKeyboardKey.pageDown ||
           (key == LogicalKeyboardKey.space &&
               !HardwareKeyboard.instance.isShiftPressed)) {
         _scrollByScreen(1);
         return KeyEventResult.handled;
       }
-      if (key == LogicalKeyboardKey.pageUp ||
+      if (key == LogicalKeyboardKey.arrowUp ||
+          key == LogicalKeyboardKey.pageUp ||
           (key == LogicalKeyboardKey.space &&
               HardwareKeyboard.instance.isShiftPressed)) {
         _scrollByScreen(-1);
@@ -875,10 +955,14 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
       }
     }
     switch (key) {
-      case LogicalKeyboardKey.arrowRight || LogicalKeyboardKey.pageDown:
+      case LogicalKeyboardKey.arrowRight ||
+          LogicalKeyboardKey.arrowDown ||
+          LogicalKeyboardKey.pageDown:
         _turnPage(1);
         return KeyEventResult.handled;
-      case LogicalKeyboardKey.arrowLeft || LogicalKeyboardKey.pageUp:
+      case LogicalKeyboardKey.arrowLeft ||
+          LogicalKeyboardKey.arrowUp ||
+          LogicalKeyboardKey.pageUp:
         _turnPage(-1);
         return KeyEventResult.handled;
     }
@@ -888,6 +972,7 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
   // ---------------------------------------------------------------- 设置
 
   Future<void> _showSettings({bool textOnly = false}) async {
+    if (_switchingChapter) return;
     final updated = await showDialog<NovelReaderSettings>(
       context: context,
       builder: (context) => _SettingsSheet(
@@ -896,10 +981,9 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
         sourceFontRequired: _sourceFont != null,
       ),
     );
-    if (!mounted || updated == null) return;
+    if (!mounted || updated == null || _switchingChapter) return;
     final anchor = _readingPosition;
-    _pageMotion.stop();
-    _pageDrag = 0;
+    _pageMotion.value = 0;
     final modeChanged = updated.mode != _settings.mode;
     final zhChanged = updated.zhMode != _settings.zhMode;
     if (updated.orientation != _settings.orientation) {
@@ -913,13 +997,18 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
     }
     setState(() {
       _resumePosition = anchor;
+      _scrollChapterKey = UniqueKey();
       _settings = updated;
       _layoutKey = null;
       _restoring = true;
     });
     if (modeChanged && updated.mode == NovelReadingMode.scroll) _pageIndex = 0;
     // 先重转换再落盘：设置变更立即生效，持久化是尽力而为的收尾。
-    if (zhChanged) await _reconvert();
+    if (zhChanged) {
+      _localChapters.clear();
+      await _reconvert();
+      if (mounted) _preloadLocalNeighbors(_chapterIndex);
+    }
     if (!mounted) return;
     WidgetsBinding.instance.addPostFrameCallback(
       (_) => _finishRestore(_requestSeq),
@@ -1015,6 +1104,7 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
             constraints.maxHeight -
             _settings.pageMargin * 2 -
             _pageIndicatorHeight;
+        if (contentHeight <= 0) return const SizedBox.shrink();
         // 分页很贵（TextPainter 逐段排版）：按布局键缓存，键不变不重排。
         final layoutKey =
             '$_chapterIndex|${_settings.mode}|'
@@ -1028,8 +1118,9 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
           final anchor = _resumePosition ?? _readingPosition;
           // A resize/reflow keeps the committed character anchor, not a
           // partially animated target measured against the old viewport.
-          _pageMotion.stop();
-          _pageDrag = 0;
+          if (_pageMotion.value != 0 || _pageMotion.isAnimating) {
+            _pageMotion.value = 0;
+          }
           _layoutKey = layoutKey;
           _pages = paginateReaderBlocks(
             _blocks,
@@ -1058,49 +1149,32 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
           return const Center(child: Text('本章没有内容'));
         }
         final current = _pageIndex.clamp(0, _pages.length - 1);
-        _viewportWidth = constraints.maxWidth;
-        _pageWidth =
-            _settings.mode == NovelReadingMode.card &&
-                bodyLayout.horizontalPadding == _settings.pageMargin
-            ? constraints.maxWidth
-            : contentWidth;
+        _pageViewport = constraints.biggest;
+        _pageExtent = _verticalPaging ? contentHeight : contentWidth;
+        final previous = current > 0 ? _pageContent(current - 1) : null;
+        final next = current + 1 < _pages.length
+            ? _pageContent(current + 1)
+            : null;
+        final body = _pageContent(current);
+        final card = _settings.mode == NovelReadingMode.card;
+        final background = _settings.theme.background;
+        Offset translation(double value) =>
+            _verticalPaging ? Offset(0, value) : Offset(value, 0);
         return Listener(
-          onPointerDown: (_) => _restoreReaderFocus(),
+          onPointerDown: _startBodyPointer,
+          onPointerMove: _moveBodyPointer,
           onPointerSignal: _handlePagedPointerSignal,
-          onPointerCancel: (_) {
-            // Flutter can end an accepted drag after pointer cancellation.
-            // Roll back first so that terminal callback cannot commit a page.
-            if (_pageDrag != 0) unawaited(_settlePageTurn(0));
-          },
+          onPointerCancel: (_) => _cancelPageDrag(),
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             dragStartBehavior: DragStartBehavior.down,
             onTapUp: _handlePageTap,
-            // Paged and card modes both follow the finger; their page composition
-            // stays distinct (edge-to-edge slide versus a stationary under-page).
-            onHorizontalDragUpdate: (details) {
-              if (_pageAnimating) return;
-              setState(() {
-                _pageDrag = (_pageDrag + details.delta.dx).clamp(
-                  -_pageWidth,
-                  _pageWidth,
-                );
-                if (_pageDrag != 0) _turnDirection = _pageDrag < 0 ? 1 : -1;
-              });
-            },
-            onHorizontalDragCancel: () {
-              if (_pageDrag != 0) unawaited(_settlePageTurn(0));
-            },
-            onHorizontalDragEnd: (details) {
-              if (_pageAnimating) return;
-              final velocity = details.primaryVelocity ?? 0;
-              final delta = _pageDrag.abs() > _pageWidth * 0.25
-                  ? (_pageDrag < 0 ? 1 : -1)
-                  : velocity.abs() > 500
-                  ? (velocity < 0 ? 1 : -1)
-                  : 0;
-              unawaited(_settlePageTurn(delta));
-            },
+            onHorizontalDragUpdate: _verticalPaging ? null : _updatePageDrag,
+            onHorizontalDragCancel: _verticalPaging ? null : _cancelPageDrag,
+            onHorizontalDragEnd: _verticalPaging ? null : _endPageDrag,
+            onVerticalDragUpdate: _verticalPaging ? _updatePageDrag : null,
+            onVerticalDragCancel: _verticalPaging ? _cancelPageDrag : null,
+            onVerticalDragEnd: _verticalPaging ? _endPageDrag : null,
             child: Padding(
               padding: EdgeInsets.symmetric(
                 horizontal: bodyLayout.horizontalPadding,
@@ -1111,43 +1185,62 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
                 children: <Widget>[
                   Expanded(
                     child: ClipRect(
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          if (_pageDrag != 0 &&
-                              current + (_pageDrag < 0 ? 1 : -1) >= 0 &&
-                              current + (_pageDrag < 0 ? 1 : -1) <
-                                  _pages.length)
-                            Transform.translate(
-                              offset: Offset(
-                                _settings.mode == NovelReadingMode.card
-                                    ? 0
-                                    : _pageDrag + _turnDirection * _pageWidth,
-                                0,
-                              ),
-                              child: SizedBox.expand(
-                                key: const ValueKey('novel-adjacent-page'),
-                                child: _pageContent(
-                                  current + (_pageDrag < 0 ? 1 : -1),
+                      child: AnimatedBuilder(
+                        animation: _pageMotion,
+                        child: RepaintBoundary(child: body),
+                        builder: (context, child) {
+                          final drag = _pageMotion.value;
+                          final adjacent = drag < 0 ? next : previous;
+                          final cardBack = card && drag > 0 && adjacent != null;
+                          final incoming = drag == 0 || adjacent == null
+                              ? null
+                              : Transform.translate(
+                                  offset: translation(
+                                    card && !cardBack
+                                        ? 0
+                                        : drag +
+                                              (drag < 0
+                                                  ? _pageExtent
+                                                  : -_pageExtent),
+                                  ),
+                                  child: Material(
+                                    color: background,
+                                    elevation: cardBack ? 8 : 0,
+                                    child: RepaintBoundary(
+                                      key: const ValueKey(
+                                        'novel-adjacent-page',
+                                      ),
+                                      child: adjacent,
+                                    ),
+                                  ),
+                                );
+                          return Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              if (incoming != null && !cardBack) incoming,
+                              Transform.translate(
+                                offset: translation(
+                                  cardBack
+                                      ? 0
+                                      : adjacent == null
+                                      ? drag * 0.15
+                                      : drag,
+                                ),
+                                child: Material(
+                                  elevation: card && drag < 0 && next != null
+                                      ? 8
+                                      : 0,
+                                  color: background,
+                                  child: SizedBox.expand(
+                                    key: const ValueKey('novel-current-page'),
+                                    child: child,
+                                  ),
                                 ),
                               ),
-                            ),
-                          Transform.translate(
-                            offset: Offset(_pageDrag, 0),
-                            child: Material(
-                              elevation:
-                                  _settings.mode == NovelReadingMode.card &&
-                                      _pageDrag != 0
-                                  ? 8
-                                  : 0,
-                              color: _settings.theme.background,
-                              child: SizedBox.expand(
-                                key: const ValueKey('novel-current-page'),
-                                child: _pageContent(current),
-                              ),
-                            ),
-                          ),
-                        ],
+                              if (incoming != null && cardBack) incoming,
+                            ],
+                          );
+                        },
                       ),
                     ),
                   ),
@@ -1182,13 +1275,63 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
     localBook: _localBook,
   );
 
-  void _handlePageTap(TapUpDetails details) {
+  void _startBodyPointer(PointerDownEvent event) {
     _restoreReaderFocus();
-    final width = _viewportWidth;
-    final x = details.localPosition.dx;
-    if (x < width * 0.25) {
+    _tapOrigin = event.position;
+    _tapMoved = false;
+    _scrollOvershoot = 0;
+  }
+
+  void _moveBodyPointer(PointerMoveEvent event) {
+    // Flutter's tap slop is larger than the displacement of a short swipe.
+    if ((event.position - _tapOrigin).distanceSquared > 64) _tapMoved = true;
+  }
+
+  void _updatePageDrag(DragUpdateDetails details) {
+    if (_pageAnimating || _switchingChapter || _restoring) return;
+    _pageMotion.value = (_pageMotion.value + details.primaryDelta!).clamp(
+      -_pageExtent,
+      _pageExtent,
+    );
+  }
+
+  void _cancelPageDrag() {
+    if (_pageMotion.value != 0) unawaited(_settlePageTurn(0));
+  }
+
+  void _endPageDrag(DragEndDetails details) {
+    if (_pageAnimating || _switchingChapter) return;
+    final drag = _pageMotion.value;
+    final velocity = details.primaryVelocity ?? 0;
+    final delta =
+        drag.abs() > _pageExtent * 0.22 ||
+            (drag.abs() >= 12 &&
+                velocity.abs() > 500 &&
+                drag.sign == velocity.sign)
+        ? (drag < 0 ? 1 : -1)
+        : 0;
+    if (delta != 0 &&
+        (_pageIndex + delta < 0 || _pageIndex + delta >= _pages.length)) {
+      if (_chapterIndex + delta < 0 ||
+          _chapterIndex + delta >= _chapters.length) {
+        unawaited(_settlePageTurn(0));
+      } else {
+        _pageMotion.value = 0;
+        _commitPageTurn(delta);
+      }
+    } else if (drag != 0) {
+      unawaited(_settlePageTurn(delta));
+    }
+  }
+
+  void _handlePageTap(TapUpDetails details) {
+    if (_tapMoved || _pageAnimating || _switchingChapter || _restoring) return;
+    final fraction = _verticalPaging
+        ? details.localPosition.dy / _pageViewport.height
+        : details.localPosition.dx / _pageViewport.width;
+    if (fraction < 0.25) {
       _turnPage(-1);
-    } else if (x > width * 0.75) {
+    } else if (fraction > 0.75) {
       _turnPage(1);
     } else {
       setState(() => _chromeVisible = !_chromeVisible);
@@ -1225,44 +1368,57 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
           });
         }
         return Listener(
-          onPointerDown: (_) => _restoreReaderFocus(),
+          onPointerDown: _startBodyPointer,
+          onPointerMove: _moveBodyPointer,
+          onPointerSignal: _handleScrollChapterWheel,
+          onPointerUp: (_) => _finishScrollChapterDrag(),
+          onPointerCancel: (_) => _scrollOvershoot = 0,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: () {
-              _restoreReaderFocus();
-              setState(() => _chromeVisible = !_chromeVisible);
+              if (!_tapMoved) setState(() => _chromeVisible = !_chromeVisible);
             },
             child: NotificationListener<ScrollNotification>(
               onNotification: (notification) {
-                if (notification is ScrollEndNotification) {
-                  _scheduleSave();
-                  setState(() {});
-                }
+                if (notification.depth != 0) return false;
+                _handleScrollChapterDrag(notification);
+                if (notification is ScrollEndNotification) _scheduleSave();
                 return false;
               },
-              child: ScrollablePositionedList.separated(
-                key: ValueKey('$_chapterIndex:$_requestSeq'),
-                itemScrollController: _itemScroll,
-                scrollOffsetController: _scrollOffset,
-                itemPositionsListener: _positions,
-                initialScrollIndex: (_resumePosition ?? 0).floor().clamp(
-                  0,
-                  _blocks.length - 1,
+              child: ScrollConfiguration(
+                behavior: ScrollConfiguration.of(context).copyWith(
+                  dragDevices: {
+                    ...ScrollConfiguration.of(context).dragDevices,
+                    if (_isWindows) PointerDeviceKind.mouse,
+                  },
                 ),
-                padding: EdgeInsets.symmetric(
-                  horizontal: bodyLayout.horizontalPadding,
-                  vertical: _settings.pageMargin,
-                ),
-                itemCount: _blocks.length,
-                separatorBuilder: (context, index) =>
-                    SizedBox(height: _settings.paragraphGap),
-                itemBuilder: (context, index) => _BlockView(
-                  block: _blocks[index],
-                  settings: _settings,
-                  sourceId: _item.sourceId,
-                  imageHeaders: _imageHeaders,
-                  sourceFont: _sourceFont,
-                  localBook: _localBook,
+                child: ScrollablePositionedList.separated(
+                  physics: const ClampingScrollPhysics(
+                    parent: AlwaysScrollableScrollPhysics(),
+                  ),
+                  key: _scrollChapterKey,
+                  itemScrollController: _itemScroll,
+                  scrollOffsetController: _scrollOffset,
+                  itemPositionsListener: _positions,
+                  initialScrollIndex: (_resumePosition ?? 0).floor().clamp(
+                    0,
+                    _blocks.length - 1,
+                  ),
+                  padding: EdgeInsets.symmetric(
+                    horizontal: bodyLayout.horizontalPadding,
+                    vertical: _settings.pageMargin,
+                  ),
+                  itemCount: _blocks.length,
+                  separatorBuilder: (context, index) =>
+                      SizedBox(height: _settings.paragraphGap),
+                  itemBuilder: (context, index) => _BlockView(
+                    block: _blocks[index],
+                    settings: _settings,
+                    sourceId: _chapter.sourceId,
+                    imageHeaders: _imageHeaders,
+                    sourceFont: _sourceFont,
+                    localBook: _localBook,
+                  ),
                 ),
               ),
             ),
@@ -1270,6 +1426,50 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
         );
       },
     );
+  }
+
+  void _handleScrollChapterDrag(ScrollNotification notification) {
+    if (notification is ScrollUpdateNotification &&
+        notification.dragDetails != null) {
+      _scrollOvershoot = 0;
+    } else if (notification is OverscrollNotification &&
+        notification.dragDetails != null) {
+      _scrollOvershoot += notification.overscroll;
+    }
+  }
+
+  void _finishScrollChapterDrag() {
+    final distance = _scrollOvershoot;
+    _scrollOvershoot = 0;
+    if (distance.abs() >= 56 && _routeCurrent && !_restoring) {
+      _advanceScrollChapter(distance > 0 ? 1 : -1);
+    }
+  }
+
+  void _advanceScrollChapter(int direction) {
+    if (_chapterIndex + direction < 0 ||
+        _chapterIndex + direction >= _chapters.length) {
+      return;
+    }
+    unawaited(_switchChapter(direction, fromEnd: direction < 0));
+  }
+
+  void _handleScrollChapterWheel(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent || event.scrollDelta.dy == 0) return;
+    final inBurst = _wheelInertiaTimer?.isActive ?? false;
+    _wheelInertiaTimer?.cancel();
+    _wheelInertiaTimer = Timer(const Duration(milliseconds: 240), () {});
+    if (inBurst || _switchingChapter || _restoring || !_routeCurrent) return;
+    // The positioned list claims wheel events when it can still scroll.
+    // At the boundary, consume the next tick only if the real end is visible.
+    final direction = event.scrollDelta.dy > 0 ? 1 : -1;
+    final atStart = _positions.itemPositions.value.any(
+      (item) => item.index == 0 && item.itemLeadingEdge >= -0.001,
+    );
+    if (direction > 0 ? !_atExactEnd : !atStart) return;
+    GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+      _advanceScrollChapter(direction);
+    });
   }
 
   Widget _buildChrome() {
@@ -1283,16 +1483,6 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
     return Positioned.fill(
       child: Stack(
         children: [
-          if (_hasReadableContent)
-            Positioned.fill(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () {
-                  setState(() => _chromeVisible = false);
-                  _restoreReaderFocus();
-                },
-              ),
-            ),
           Align(
             alignment: Alignment.topCenter,
             child: Material(
@@ -1453,6 +1643,22 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
 /// DefaultTextStyle 合并进来——Material 的 `bodyMedium` 带 `letterSpacing: 0.3` 与
 /// `leadingDistribution: even`，于是同一个片段渲染时换行更多、整页比模型高，
 /// 表现为「这页正好填满时」正文底部溢出（实测 10px）。渲染与测量必须是同一份样式。
+typedef _LocalChapterBody = ({
+  ({String html, String text}) raw,
+  List<ReaderBlock> blocks,
+});
+
+List<ReaderBlock> _parseLocalChapter(
+  (({String html, String text}), ZhConverter?, ZhConversionMode) input,
+) {
+  final (raw, converter, mode) = input;
+  return ReaderContentParser.parse(
+    bodyHtml: converter?.convert(raw.html, mode) ?? raw.html,
+    bodyText: converter?.convert(raw.text, mode) ?? raw.text,
+    preserveEmphasis: true,
+  );
+}
+
 /// Windows 宽窗下的舒适单栏正文最大宽度（逻辑像素）。
 @visibleForTesting
 const double novelDesktopMaxContentWidth = 760;

@@ -60,7 +60,11 @@ void main() {
     expect((await books.open(item))?.chapters.last.remoteId, second.remoteId);
     expect(await Directory('${root.path}/local-novels').list().length, 1);
 
-    await books.remove(item);
+    final reopened = (await books.open(item))!;
+    final reading = reopened.readChapter(reopened.chapters.last);
+    final removing = books.remove(item);
+    expect((await reading).text, contains('第二段正文'));
+    await removing;
     expect(await books.open(item), isNull);
     expect(await library.watchLibrary(type: MediaType.novel).first, isEmpty);
     expect(await original.readAsString(), contains('第二段正文'));

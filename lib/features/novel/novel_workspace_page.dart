@@ -26,6 +26,7 @@ class _NovelWorkspacePageState extends ConsumerState<NovelWorkspacePage> {
   int _tab = 0;
   bool _openedShelf = false;
   bool _importing = false;
+  bool _importCancelled = false;
   bool _dropEnabled = false;
   bool _branchActive = false;
   GoRouter? _router;
@@ -42,7 +43,7 @@ class _NovelWorkspacePageState extends ConsumerState<NovelWorkspacePage> {
         if (mounted &&
             _dropEnabled &&
             !Navigator.of(context, rootNavigator: true).canPop()) {
-          unawaited(_import(files));
+          unawaited(_import(files: files));
         }
       });
     }
@@ -76,12 +77,52 @@ class _NovelWorkspacePageState extends ConsumerState<NovelWorkspacePage> {
     unawaited(setLocalNovelDropEnabled(enabled));
   }
 
-  Future<void> _import([List<PickedLocalNovel>? files]) async {
+  Future<void> _chooseImport() async {
+    final directory = await showModalBottomSheet<bool>(
+      context: context,
+      useSafeArea: true,
+      builder: (context) => SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.description_outlined),
+              title: const Text('选择文件'),
+              onTap: () => Navigator.pop(context, false),
+            ),
+            if (defaultTargetPlatform == TargetPlatform.android ||
+                defaultTargetPlatform == TargetPlatform.windows)
+              ListTile(
+                leading: const Icon(Icons.folder_open),
+                title: const Text('导入文件夹'),
+                onTap: () => Navigator.pop(context, true),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (mounted && directory != null) await _import(directory: directory);
+  }
+
+  Future<void> _import({
+    List<PickedLocalNovel>? files,
+    bool directory = false,
+  }) async {
     if (_importing) return;
-    setState(() => _importing = true);
+    setState(() {
+      _importing = true;
+      _importCancelled = false;
+    });
     _updateDrop();
     try {
-      await importLocalNovels(context, ref, files: files);
+      await importLocalNovels(
+        context,
+        ref,
+        files: files,
+        directory: directory,
+        isCancelled: () => _importCancelled || !mounted,
+      );
     } finally {
       if (mounted) {
         setState(() => _importing = false);
@@ -111,13 +152,22 @@ class _NovelWorkspacePageState extends ConsumerState<NovelWorkspacePage> {
           )
         else
           IconButton(
-            tooltip: '导入本地小说',
-            onPressed: _importing ? null : _import,
+            tooltip: _importing ? '取消导入' : '导入本地小说',
+            onPressed: _importing
+                ? (_importCancelled
+                      ? null
+                      : () {
+                          setState(() => _importCancelled = true);
+                          unawaited(cancelLocalNovelPick());
+                        })
+                : _chooseImport,
             icon: _importing
-                ? const SizedBox.square(
-                    dimension: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
+                ? (_importCancelled
+                      ? const SizedBox.square(
+                          dimension: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.stop_circle_outlined))
                 : const Icon(Icons.add),
           ),
         IconButton(
@@ -159,7 +209,7 @@ class _NovelWorkspacePageState extends ConsumerState<NovelWorkspacePage> {
           if (_openedShelf)
             NovelShelfView(
               active: _tab == 1,
-              onImportLocal: _importing ? null : _import,
+              onImportLocal: _importing ? null : _chooseImport,
             )
           else
             const SizedBox.shrink(),

@@ -247,7 +247,7 @@ void main({Future<void> Function(String name)? capture}) {
       '${mode.name}: manual retry decodes source bytes without reflow',
       (tester) async {
         final (html, expectedUrl) = switch (mode) {
-          NovelReadingMode.paged => (
+          NovelReadingMode.paged || NovelReadingMode.vertical => (
             '<img src="http://images.example/page.png?token=a%2Fb&amp;redirect=https://novel.example/origin" alt="A > B" width=400 height=300>',
             'http://images.example/page.png?token=a%2Fb&redirect=https://novel.example/origin',
           ),

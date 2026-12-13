@@ -28,17 +28,22 @@ Future<void> importLocalNovels(
   BuildContext context,
   WidgetRef ref, {
   List<PickedLocalNovel>? files,
+  bool directory = false,
+  bool Function()? isCancelled,
   String? expectedId,
 }) async {
   final store = ref.read(localNovelLibraryProvider);
   List<PickedLocalNovel> selected = const [];
   try {
-    selected = files ?? await pickLocalNovels();
+    selected =
+        files ??
+        await pickLocalNovels(directory: directory, isCancelled: isCancelled);
     if (!context.mounted || selected.isEmpty) return;
     final failures = <(PickedLocalNovel, String)>[];
     var added = 0, duplicates = 0;
     for (final file in selected) {
       if (!context.mounted) return;
+      if (isCancelled?.call() == true) break;
       if (file.error case final reason?) {
         failures.add((file, reason));
         continue;
@@ -50,12 +55,17 @@ Future<void> importLocalNovels(
           expectedId: expectedId,
         );
         result.duplicate ? duplicates++ : added++;
+        await deleteLocalNovelPickerCopies([file]);
       } catch (error) {
         failures.add((file, _errorMessage(error)));
       }
     }
     if (!context.mounted) return;
     if (added > 0) ref.invalidate(localNovelFilesProvider);
+    if (isCancelled?.call() == true) {
+      _notify(context, added == 0 ? '已取消导入' : '已取消，保留已导入的 $added 本');
+      return;
+    }
     if (failures.isEmpty) {
       _notify(context, added > 0 ? '已导入 $added 本' : '所选书籍已存在');
       return;
@@ -214,10 +224,59 @@ Future<void> openLocalNovel(
   }
 }
 
+/// Returns failed book IDs, or null when the confirmation was cancelled.
+Future<Set<String>?> removeLocalNovelCopies(
+  BuildContext context,
+  WidgetRef ref,
+  List<MediaItem> items,
+) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text('移除 ${items.length} 本本地小说？'),
+      content: const Text('只删除应用内副本，保留原文件。'),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('移除'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed != true || !context.mounted) return null;
+  final library = ref.read(localNovelLibraryProvider);
+  final failed = <String>{};
+  String? reason;
+  for (final item in items) {
+    try {
+      await library.remove(item);
+    } catch (error) {
+      failed.add(item.remoteId);
+      reason ??= error is FileSystemException ? '无法删除应用内副本' : '移除未完成，请重试';
+    }
+  }
+  if (context.mounted) {
+    ref.invalidate(localNovelFilesProvider);
+    if (reason != null) _notify(context, '${failed.length} 本未能移除：$reason');
+  }
+  return failed;
+}
+
 class LocalNovelBookCard extends ConsumerWidget {
-  const LocalNovelBookCard({super.key, required this.view});
+  const LocalNovelBookCard({
+    super.key,
+    required this.view,
+    required this.onSelect,
+    this.selected,
+  });
 
   final LibraryItemView view;
+  final VoidCallback onSelect;
+  final bool? selected;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -231,9 +290,11 @@ class LocalNovelBookCard extends ConsumerWidget {
     return Card(
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: () => openLocalNovel(context, ref, item),
-        onLongPress: actions,
-        onSecondaryTap: actions,
+        onTap: selected == null
+            ? () => openLocalNovel(context, ref, item)
+            : onSelect,
+        onLongPress: selected == null ? onSelect : null,
+        onSecondaryTap: selected == null ? actions : onSelect,
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: Row(
@@ -275,11 +336,18 @@ class LocalNovelBookCard extends ConsumerWidget {
                   ],
                 ),
               ),
-              IconButton(
-                onPressed: actions,
-                tooltip: '书籍操作',
-                icon: const Icon(Icons.more_vert),
-              ),
+              if (selected case final checked?)
+                Checkbox(
+                  value: checked,
+                  semanticLabel: item.title,
+                  onChanged: (_) => onSelect(),
+                )
+              else
+                IconButton(
+                  onPressed: actions,
+                  tooltip: '书籍操作',
+                  icon: const Icon(Icons.more_vert),
+                ),
             ],
           ),
         ),
@@ -373,30 +441,7 @@ class LocalNovelBookCard extends ConsumerWidget {
           ),
         );
       case 'remove':
-        final confirmed = await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('移除本地小说？'),
-            content: const Text('只删除应用内副本，保留原文件。'),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: const Text('移除'),
-              ),
-            ],
-          ),
-        );
-        if (confirmed != true || !context.mounted) return;
-        try {
-          await ref.read(localNovelLibraryProvider).remove(item);
-          if (context.mounted) ref.invalidate(localNovelFilesProvider);
-        } catch (error) {
-          if (context.mounted) _notify(context, _errorMessage(error));
-        }
+        await removeLocalNovelCopies(context, ref, [item]);
     }
   }
 }

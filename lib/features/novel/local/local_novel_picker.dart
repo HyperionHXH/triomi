@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 
 /// A novel file chosen or dropped for local import.
 ///
@@ -60,16 +62,79 @@ Stream<List<PickedLocalNovel>> get localNovelDrops {
   return _dropController.stream;
 }
 
-/// Opens the platform picker for TXT and EPUB files.
-///
-/// Returns an empty list when the user cancels or the platform has no picker.
-Future<List<PickedLocalNovel>> pickLocalNovels() async {
+/// Opens the system file or folder picker for TXT and EPUB import.
+Future<List<PickedLocalNovel>> pickLocalNovels({
+  bool directory = false,
+  bool Function()? isCancelled,
+}) async {
   try {
+    if (directory && defaultTargetPlatform == TargetPlatform.windows) {
+      final folder = await _platform.invokeMethod<String>('pickDirectory');
+      if (folder == null || isCancelled?.call() == true) return const [];
+      if (!p.isAbsolute(folder)) throw const FormatException('无法读取所选文件夹');
+      return await _scanNovelFolder(folder, isCancelled);
+    }
     return _parsePicked(
-      await _platform.invokeMethod<Object?>('pickLocalNovels'),
+      await _platform.invokeMethod<Object?>(
+        'pickLocalNovels',
+        directory ? const {'directory': true} : null,
+      ),
     );
   } on MissingPluginException {
     return const <PickedLocalNovel>[];
+  }
+}
+
+Future<List<PickedLocalNovel>> _scanNovelFolder(
+  String folder,
+  bool Function()? isCancelled,
+) async {
+  final result = <PickedLocalNovel>[];
+  var scanned = 0, books = 0;
+  Future<void> visit(Directory directory, int depth) async {
+    if (depth > 32) throw const FormatException('文件夹嵌套超过 32 层');
+    final children = <Directory>[];
+    try {
+      await for (final entry in directory.list(followLinks: false)) {
+        if (isCancelled?.call() == true) return;
+        if (++scanned > 20000) throw const FormatException('文件夹超过 20000 个条目');
+        if (entry is Directory) {
+          children.add(entry);
+        } else if (entry is File &&
+            const {
+              '.txt',
+              '.epub',
+            }.contains(p.extension(entry.path).toLowerCase())) {
+          if (++books > 512) throw const FormatException('一次最多导入 512 本');
+          result.add(PickedLocalNovel(entry.path, p.basename(entry.path)));
+        }
+      }
+    } on FileSystemException {
+      if (depth == 0) rethrow;
+      result.add(
+        PickedLocalNovel(
+          '',
+          p.relative(directory.path, from: folder),
+          error: '无法读取子文件夹',
+        ),
+      );
+    }
+    for (final child in children) {
+      if (isCancelled?.call() == true) return;
+      await visit(child, depth + 1);
+    }
+  }
+
+  await visit(Directory(folder), 0);
+  if (isCancelled?.call() == true) return const [];
+  if (result.isEmpty) throw const FormatException('文件夹内没有 TXT 或 EPUB');
+  result.sort((a, b) => a.path.compareTo(b.path));
+  return result;
+}
+
+Future<void> cancelLocalNovelPick() async {
+  if (Platform.isAndroid || Platform.isIOS) {
+    await _platform.invokeMethod<void>('cancelLocalNovelPick');
   }
 }
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -20,6 +21,29 @@ import 'local_novel_format.dart';
 
 const localNovelSourceId = 'local-novel';
 final _bookId = RegExp(r'^[0-9a-f]{64}$');
+final _bookOperations = <String, Future<void>>{};
+
+// A Windows rename cannot proceed while a reader or illustration still has
+// the file open. Queue by book directory, not by widget or book instance.
+Future<T> _withBookFiles<T>(String directory, Future<T> Function() work) {
+  final previous = _bookOperations[directory];
+  final next = previous == null
+      ? Future<T>.sync(work)
+      : previous.then((_) => work());
+  late final Future<void> tail;
+  void complete() {
+    if (identical(_bookOperations[directory], tail)) {
+      unawaited(_bookOperations.remove(directory));
+    }
+  }
+
+  tail = next.then<void>(
+    (_) => complete(),
+    onError: (Object _, StackTrace _) => complete(),
+  );
+  _bookOperations[directory] = tail;
+  return next;
+}
 
 Future<LocalNovelMetadata> _inspectBook(
   (String, String, LocalNovelFormat, String?) args,
@@ -80,11 +104,16 @@ class LocalNovelBook {
         chapter.remoteId != '$id:${section.id}') {
       throw const FormatException('本地章节归属不一致');
     }
-    return compute(_readChapter, (file.path, format, metadata, section));
+    return _withBookFiles(
+      file.parent.path,
+      () => compute(_readChapter, (file.path, format, metadata, section)),
+    );
   }
 
-  Future<Uint8List> readImage(String entry) =>
-      compute(_readImage, (file.path, entry));
+  Future<Uint8List> readImage(String entry) => _withBookFiles(
+    file.parent.path,
+    () => compute(_readImage, (file.path, entry)),
+  );
 }
 
 class LocalNovelLibrary {
@@ -123,7 +152,11 @@ class LocalNovelLibrary {
   Future<LocalNovelBook?> open(MediaItem item) async {
     final format = formatOf(item);
     if (format == null) return null;
-    return _openDirectory(await _root(), item.remoteId, format);
+    final root = await _root();
+    return _withBookFiles(
+      p.join(root.path, item.remoteId),
+      () => _openDirectory(root, item.remoteId, format),
+    );
   }
 
   Future<LocalNovelBook?> _openDirectory(
@@ -214,60 +247,62 @@ class LocalNovelLibrary {
       await File(p.join(staging.path, 'book.json'))
           .writeAsString(index, flush: true);
       final destination = Directory(p.join(root.path, id));
-      final destinationType = await FileSystemEntity.type(
-        destination.path,
-        followLinks: false,
-      );
-      if (destinationType != FileSystemEntityType.notFound &&
-          destinationType != FileSystemEntityType.directory) {
-        throw const FormatException('本地书籍目录异常');
-      }
-      final alternate = destinationType == FileSystemEntityType.directory
-          ? await root.createTemp('.replaced-')
-          : null;
-      Directory? replaced;
-      var preserveAlternate = false;
-      try {
-        if (alternate != null) {
-          replaced = await destination.rename(p.join(alternate.path, 'book'));
+      return await _withBookFiles(destination.path, () async {
+        final destinationType = await FileSystemEntity.type(
+          destination.path,
+          followLinks: false,
+        );
+        if (destinationType != FileSystemEntityType.notFound &&
+            destinationType != FileSystemEntityType.directory) {
+          throw const FormatException('本地书籍目录异常');
         }
-        published = await staging.rename(destination.path);
-        final book = LocalNovelBook(
-          id,
-          File(p.join(destination.path, 'book.${format.name}')),
-          format,
-          metadata,
-        );
-        final item = MediaItem(
-          sourceId: localNovelSourceId,
-          remoteId: id,
-          type: MediaType.novel,
-          title: title,
-          author: metadata.author,
-          url: 'triomi-local-book:${format.name}',
-        );
-        await _database.transaction(() async {
-          await library.addToLibrary(item);
-          await library.saveChapters(
-            itemSourceId: item.sourceId,
-            itemRemoteId: item.remoteId,
-            chapters: book.chapters,
-          );
-        });
-        published = null;
-        return (item: item, duplicate: false);
-      } catch (_) {
+        final alternate = destinationType == FileSystemEntityType.directory
+            ? await root.createTemp('.replaced-')
+            : null;
+        Directory? replaced;
+        var preserveAlternate = false;
         try {
-          await published?.delete(recursive: true);
-          await replaced?.rename(destination.path);
+          if (alternate != null) {
+            replaced = await destination.rename(p.join(alternate.path, 'book'));
+          }
+          published = await staging.rename(destination.path);
+          final book = LocalNovelBook(
+            id,
+            File(p.join(destination.path, 'book.${format.name}')),
+            format,
+            metadata,
+          );
+          final item = MediaItem(
+            sourceId: localNovelSourceId,
+            remoteId: id,
+            type: MediaType.novel,
+            title: title,
+            author: metadata.author,
+            url: 'triomi-local-book:${format.name}',
+          );
+          await _database.transaction(() async {
+            await library.addToLibrary(item);
+            await library.saveChapters(
+              itemSourceId: item.sourceId,
+              itemRemoteId: item.remoteId,
+              chapters: book.chapters,
+            );
+          });
+          published = null;
+          return (item: item, duplicate: false);
         } catch (_) {
-          preserveAlternate = replaced != null;
+          try {
+            await published?.delete(recursive: true);
+            await replaced?.rename(destination.path);
+          } catch (_) {
+            preserveAlternate = replaced != null;
+            rethrow;
+          }
           rethrow;
+        } finally {
+          if (!preserveAlternate) await alternate?.delete(recursive: true);
         }
-        rethrow;
-      } finally {
-        if (!preserveAlternate) await alternate?.delete(recursive: true);
-      }
+      });
     } finally {
       if (await staging.exists()) await staging.delete(recursive: true);
     }
@@ -277,32 +312,34 @@ class LocalNovelLibrary {
     if (formatOf(item) == null) throw ArgumentError('不是本地小说');
     final root = await _root();
     final directory = Directory(p.join(root.path, item.remoteId));
-    final exists =
-        await FileSystemEntity.type(directory.path, followLinks: false) ==
-        FileSystemEntityType.directory;
-    final trash = exists ? await root.createTemp('.removed-') : null;
-    Directory? moved;
-    var preserveTrash = false;
-    try {
-      if (trash != null) {
-        moved = await directory.rename(p.join(trash.path, 'book'));
-      }
-      await library.removeFromLibrary(
-        localNovelSourceId,
-        item.remoteId,
-        type: MediaType.novel,
-      );
-    } catch (_) {
+    await _withBookFiles(directory.path, () async {
+      final exists =
+          await FileSystemEntity.type(directory.path, followLinks: false) ==
+          FileSystemEntityType.directory;
+      final trash = exists ? await root.createTemp('.removed-') : null;
+      Directory? moved;
+      var preserveTrash = false;
       try {
-        await moved?.rename(directory.path);
+        if (trash != null) {
+          moved = await directory.rename(p.join(trash.path, 'book'));
+        }
+        await library.removeFromLibrary(
+          localNovelSourceId,
+          item.remoteId,
+          type: MediaType.novel,
+        );
       } catch (_) {
-        preserveTrash = true;
+        try {
+          await moved?.rename(directory.path);
+        } catch (_) {
+          preserveTrash = true;
+          rethrow;
+        }
         rethrow;
+      } finally {
+        if (!preserveTrash) await trash?.delete(recursive: true);
       }
-      rethrow;
-    } finally {
-      if (!preserveTrash) await trash?.delete(recursive: true);
-    }
+    });
   });
 
   Future<String> _copyAndHash(File source, File output) async {

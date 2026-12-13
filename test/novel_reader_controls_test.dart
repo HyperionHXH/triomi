@@ -391,6 +391,28 @@ void main() {
     },
   );
 
+  testWidgets('vertical paging follows a drag while controls stay open', (
+    tester,
+  ) async {
+    await open(tester);
+    await controls(tester);
+    await mode(tester, '上下翻页');
+    final reader = find.byType(NovelReaderPage);
+    final current = find.byKey(const ValueKey('novel-current-page'));
+    final center = tester.getCenter(reader);
+    final origin = tester.getRect(current);
+    final initial = indicator(tester);
+    final gesture = await tester.startGesture(center);
+    await gesture.moveBy(Offset(0, -origin.height * .4));
+    await tester.pump();
+    expect(tester.getTopLeft(current).dy, lessThan(origin.top));
+    expect(indicator(tester), initial);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(indicator(tester), startsWith('2 /'));
+    expect(find.byTooltip('阅读菜单'), findsOneWidget);
+  });
+
   testWidgets('paged default tap zones reserve the middle half for controls', (
     tester,
   ) async {

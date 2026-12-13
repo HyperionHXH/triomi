@@ -100,9 +100,12 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
         self.deleteLocalNovelCopies(paths)
         DispatchQueue.main.async { result(true) }
       }
-    case "cancelLocalComicPick":
-      cancellationLock.lock(); cancelled = true; cancellationLock.unlock()
-      if pickerKind == "pickLocalComic", !copying { picker?.dismiss(animated: true); finishPicker(nil) }
+    case "cancelLocalComicPick", "cancelLocalNovelPick":
+      let kind = call.method == "cancelLocalComicPick" ? "pickLocalComic" : "pickLocalNovels"
+      if pickerKind == kind {
+        cancellationLock.lock(); cancelled = true; cancellationLock.unlock()
+        if !copying { picker?.dismiss(animated: true); finishPicker(nil) }
+      }
       result(nil)
     case "writeToTree":
       worker.async {
@@ -418,9 +421,12 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
     presenter.present(view, animated: true)
   }
 
-  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finishPicker(nil) }
+  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+    if picker === controller, !copying { finishPicker(nil) }
+  }
 
   func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    guard picker === controller, !copying else { return }
     guard !urls.isEmpty else { finishPicker(nil); return }
     let kind = pickerKind
     copying = true
@@ -564,6 +570,7 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
     var total: Int64 = 0
     do {
       for input in urls {
+        try checkCancellation()
         var name = "所选文件 \(entries.count + 1)"
         var stage: URL?
         let before = total
@@ -597,6 +604,7 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
           entries.append(["name": name, "error": message])
         }
       }
+      try checkCancellation()
       return entries
     } catch {
       for folder in created { try? self.files.removeItem(at: folder) }
