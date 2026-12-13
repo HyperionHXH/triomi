@@ -77,10 +77,16 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
   }
 
   deinit {
-    channel.setMethodCallHandler(nil)
-    cacheChannel.setMethodCallHandler(nil)
-    backupDocumentsChannel.setMethodCallHandler(nil)
-    updateChannel.setMethodCallHandler(nil)
+    // File work can hold the last bridge reference. Flutter requires handler
+    // changes on the platform thread even when the bridge is released elsewhere.
+    let unregister = { [channel, cacheChannel, backupDocumentsChannel, updateChannel] in
+      channel.setMethodCallHandler(nil)
+      cacheChannel.setMethodCallHandler(nil)
+      backupDocumentsChannel.setMethodCallHandler(nil)
+      updateChannel.setMethodCallHandler(nil)
+    }
+    if Thread.isMainThread { unregister() }
+    else { DispatchQueue.main.async(execute: unregister) }
     IosBackupArtifactRegistry.releaseOwner(artifactOwner)
   }
 
@@ -287,12 +293,16 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
               self.updateActivityController = sheet
               sheet.popoverPresentationController?.sourceView = presenter.view
               sheet.popoverPresentationController?.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 1, height: 1)
-              sheet.completionWithItemsHandler = { [weak self] _, _, _, _ in
-                guard let self else { return }
-                self.updateActivityController = nil
-                self.worker.async {
-                  if self.updateHandoffPath == path { self.updateHandoffPath = nil }
+              sheet.completionWithItemsHandler = { [weak self, weak sheet] _, _, _, _ in
+                let finish = { [weak self, weak sheet] in
+                  guard let self, let sheet, self.updateActivityController === sheet else { return }
+                  self.updateActivityController = nil
+                  self.worker.async {
+                    if self.updateHandoffPath == path { self.updateHandoffPath = nil }
+                  }
                 }
+                if Thread.isMainThread { finish() }
+                else { DispatchQueue.main.async(execute: finish) }
               }
               presenter.present(sheet, animated: true) { result(true) }
             } else {

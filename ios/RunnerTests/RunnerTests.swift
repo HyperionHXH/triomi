@@ -152,6 +152,19 @@ final class RunnerTests: XCTestCase {
     XCTAssertTrue(FileManager.default.fileExists(atPath: path))
   }
 
+  func testIosBridgeUnregistersItsChannelsOnMainWhenReleasedOnWorker() {
+    let cleaned = expectation(description: "unregister all four Flutter channels")
+    cleaned.expectedFulfillmentCount = 4
+    let messenger = IosVideoTestMessenger()
+    messenger.didCleanUpConnection = { _ in
+      XCTAssertTrue(Thread.isMainThread)
+      cleaned.fulfill()
+    }
+    let bridge = Unmanaged.passRetained(IosPlatformBridge(messenger: messenger))
+    DispatchQueue.global().async { bridge.release() }
+    wait(for: [cleaned], timeout: 15)
+  }
+
   func testIosUpdaterPinsIpaUntilCancelledFallbackShareCompletion() throws {
     let bridge = try makeBridge()
     let path = try XCTUnwrap(invokeUpdate(bridge, "beginIosStage") as? String)
@@ -884,6 +897,7 @@ private final class IosMediaScriptProbe: NSObject, WKScriptMessageHandler, WKNav
 
 private final class IosVideoTestMessenger: NSObject, FlutterBinaryMessenger {
   var prepared: (() -> Void)?
+  var didCleanUpConnection: ((FlutterBinaryMessengerConnection) -> Void)?
   func send(onChannel channel: String, message: Data?) {
     if let message = message,
        FlutterStandardMethodCodec.sharedInstance().decodeMethodCall(message).method == "prepared" {
@@ -895,5 +909,7 @@ private final class IosVideoTestMessenger: NSObject, FlutterBinaryMessenger {
     callback?(nil)
   }
   func setMessageHandlerOnChannel(_ channel: String, binaryMessageHandler handler: FlutterBinaryMessageHandler?) -> FlutterBinaryMessengerConnection { 1 }
-  func cleanUpConnection(_ connection: FlutterBinaryMessengerConnection) {}
+  func cleanUpConnection(_ connection: FlutterBinaryMessengerConnection) {
+    didCleanUpConnection?(connection)
+  }
 }
