@@ -304,17 +304,26 @@ void main() {
         expect(find.byTooltip('搜索小说'), findsNothing);
         await tester.tap(find.text('纸上小说'));
         await see(find.textContaining('海边开始了'));
+        // The body can appear while the iOS route is still sliding in.
+        // Measure the page only after its screen position has settled.
+        await tester.pumpAndSettle();
         final center = tester.getCenter(reader);
         final initial = pageIndicator();
         final current = find.byKey(const ValueKey('novel-current-page'));
         final original = tester.getRect(current);
-        final horizontal = await tester.startGesture(center);
-        await horizontal.moveBy(Offset(-original.width * .3, 0));
+        final horizontal = await tester.startGesture(tester.getCenter(current));
+        await horizontal.moveBy(
+          Offset(-original.width * .3, 0),
+          timeStamp: const Duration(milliseconds: 180),
+        );
         await tester.pump();
-        expect(tester.getRect(current).left, lessThan(original.left));
+        expect(
+          original.left - tester.getRect(current).left,
+          closeTo(original.width * .3, 1),
+        );
         expect(pageIndicator(), initial);
         expect(find.byTooltip('阅读菜单'), findsNothing);
-        await horizontal.up();
+        await horizontal.up(timeStamp: const Duration(milliseconds: 240));
         await tester.pumpAndSettle();
         expect(pageIndicator(), startsWith('2 /'));
 
