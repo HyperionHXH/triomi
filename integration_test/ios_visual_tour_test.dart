@@ -1061,20 +1061,27 @@ void main() {
       );
       await tapText('开始观看');
       // Keep the first item untouched for the later native player/danmaku tour.
-      final playbackItem = fixtures.items[MediaType.anime]![1];
+      final playbackItems = fixtures.items[MediaType.anime]!;
+      final playbackItem = playbackItems[1];
+      final expandResults = '展开全部 ${playbackItems.length} 个结果';
       await until(
-        () => find.text(playbackItem.title).hitTestable().evaluate().isNotEmpty,
+        () => find.text(expandResults).hitTestable().evaluate().isNotEmpty,
         'production playback-source picker must execute the anime JS search',
       );
+      await tapText(expandResults);
       await tapText(playbackItem.title);
+      final episodes = find.byType(EpisodeSelector);
+      final lastEpisode = find.descendant(
+        of: episodes,
+        matching: find.text(fixtures.catalog(MediaType.anime).last.title),
+      );
       await until(
-        () => find
-            .text(fixtures.catalog(MediaType.anime).last.title)
-            .hitTestable()
-            .evaluate()
-            .isNotEmpty,
+        () => lastEpisode.evaluate().isNotEmpty,
         'selected playback source must expose its actual fixture episodes',
       );
+      await tester.ensureVisible(lastEpisode);
+      await pumpFor();
+      expect(lastEpisode.hitTestable(), findsOneWidget);
       final identity = container.read(animeIdentityRepositoryProvider);
       final subject = await identity.subjectFor(playbackItem);
       expect(subject?.sourceId, 'bangumi-anime');
