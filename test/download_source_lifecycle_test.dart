@@ -304,6 +304,111 @@ void main() {
     },
   );
 
+  test(
+    'download management recovers readable novel bodies without queued work',
+    () async {
+      final source = QueueSource('legacy');
+      await setup([source.entry()]);
+      final library = LibraryRepository(db);
+      await library.cacheItem(
+        const MediaItem(
+          sourceId: 'legacy',
+          remoteId: 'book',
+          type: MediaType.novel,
+          title: '旧版小说',
+        ),
+      );
+      for (final (id, body, locked) in [
+        ('readable', const ChapterContent(text: '保留下来的离线正文'), false),
+        ('empty', const ChapterContent(text: '  '), false),
+        (
+          'font',
+          const ChapterContent(text: '正文', fontFamily: 'missing'),
+          false,
+        ),
+        ('locked', const ChapterContent(text: '锁定正文'), true),
+        ('broken', const ChapterContent(text: '坏数据'), false),
+      ]) {
+        await repository.saveChapterContent(
+          Chapter(
+            sourceId: 'legacy',
+            remoteId: id,
+            title: id,
+            content: body,
+            locked: locked,
+          ),
+          itemSourceId: 'legacy',
+          itemRemoteId: 'book',
+        );
+      }
+      await db.customUpdate(
+        "UPDATE chapters SET content_json = '{\"text\":7}' WHERE remote_id = 'broken'",
+        updates: {db.chapters},
+      );
+      final controller = container.read(downloadsProvider.notifier);
+      expect(await repository.grouped(), isEmpty);
+      final visible = container.listen(downloadGroupsProvider, (_, _) {});
+      addTearDown(visible.close);
+      final group = (await container.read(downloadGroupsProvider.future))
+          .single;
+      expect(group.title, '旧版小说');
+      final restored = group.entries.single;
+      expect(restored.row.chapterRemoteId, 'readable');
+      expect(restored.status, DownloadStatus.done);
+      expect(restored.row.path, isNull);
+      expect(source.requested, isEmpty);
+      await controller.clearFinished(type: MediaType.novel);
+      expect(
+        (await repository.grouped()).single.entries.single.row.id,
+        restored.row.id,
+      );
+      await controller.cancelEntry(restored.row.id);
+      container.invalidate(downloadGroupsProvider);
+      expect(await container.read(downloadGroupsProvider.future), isEmpty);
+      expect(await repository.grouped(), isEmpty);
+      expect(
+        await repository.localChapterContent('legacy', 'readable'),
+        isNull,
+      );
+    },
+  );
+
+  test('removing novel downloads clears their bodies and preserves the catalog and reading history', () async {
+    final source = QueueSource('novel-delete');
+    await setup([source.entry()]);
+    await enqueue(source.id, ['one', 'two']);
+    final controller = container.read(downloadsProvider.notifier);
+    await controller.resume();
+    await waitIdle();
+    final library = LibraryRepository(db);
+    final chapters = await library.loadChapters(source.id, 'book');
+    await library.recordHistory(
+      sourceId: source.id,
+      remoteId: 'book',
+      chapter: chapters.last,
+      position: 0.5,
+    );
+    final rows = await repository.listForItem(source.id, 'book');
+    final first = rows.singleWhere((row) => row.chapterRemoteId == 'one');
+    final second = rows.singleWhere((row) => row.chapterRemoteId == 'two');
+    await controller.cancelEntry(first.id);
+    expect(await repository.localChapterContent(source.id, 'one'), isNull);
+    expect(await File(first.path!).exists(), isFalse);
+    expect(await repository.localChapterContent(source.id, 'two'), isNotNull);
+    await controller.removeItem(source.id, 'book');
+    expect(await File(second.path!).exists(), isFalse);
+    expect(await repository.localChapterContent(source.id, 'two'), isNull);
+    expect(await repository.grouped(), isEmpty);
+    expect(
+      (await library.loadChapters(
+        source.id,
+        'book',
+      )).map((chapter) => chapter.remoteId),
+      unorderedEquals(['one', 'two']),
+    );
+    expect((await library.lastReadOf(source.id, 'book'))?.position, 0.5);
+  });
+
   test('disabled source never receives a chapter request; another source continues', () async {
     final disabled = QueueSource('disabled');
     final good = QueueSource('good');

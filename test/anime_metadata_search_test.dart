@@ -13,6 +13,7 @@ import 'package:triomi/core/models/media_item.dart';
 import 'package:triomi/core/models/media_type.dart';
 import 'package:triomi/core/models/source_descriptor.dart';
 import 'package:triomi/core/router/app_router.dart';
+import 'package:triomi/core/source/bangumi_route_policy.dart';
 import 'package:triomi/core/source/bangumi_source.dart';
 import 'package:triomi/core/source/http_client.dart';
 import 'package:triomi/core/source/rule_schema.dart';
@@ -97,13 +98,20 @@ Future<ProviderContainer> _render(
   List<SourceEntry> entries = const [],
   List<SourceFailure> failures = const [],
   bool sourceLoadFails = false,
+  bool mirrorEnabled = true,
   GoRouter? router,
 }) async {
+  if (!tester.testTextInput.isRegistered) {
+    tester.testTextInput.register();
+    addTearDown(tester.testTextInput.unregister);
+  }
+  final preferences = memoryPreferences();
+  await preferences.set(BangumiMirrorController.key, mirrorEnabled);
   final db = openTestDatabase();
   final container = ProviderContainer(
     overrides: [
       databaseProvider.overrideWithValue(db),
-      preferencesProvider.overrideWithValue(memoryPreferences()),
+      preferencesProvider.overrideWithValue(preferences),
       secureStoreProvider.overrideWithValue(MemorySecureStore()),
       sourceHttpClientProvider.overrideWithValue(http),
       sourcesProvider.overrideWith(
@@ -226,7 +234,7 @@ void main() {
           : Future.value(_results('新资料结果', id: 43));
     });
     final site = _Site();
-    await _render(tester, http, entries: [_entry(site)]);
+    await _render(tester, http, entries: [_entry(site)], mirrorEnabled: false);
     await _search(tester, 'old');
     expect(http.requests, hasLength(1));
     final owner = http.requests.single.cancellation!;

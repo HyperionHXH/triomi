@@ -128,7 +128,7 @@ class _DownloadsPageState extends ConsumerState<DownloadsPage> {
             const PopupMenuItem(value: 'pause', child: Text('暂停当前范围')),
             const PopupMenuItem(value: 'resume', child: Text('继续当前范围')),
             const PopupMenuItem(value: 'retry', child: Text('重试失败项')),
-            const PopupMenuItem(value: 'clear', child: Text('清理无文件的已完成记录')),
+            const PopupMenuItem(value: 'clear', child: Text('清理无内容的下载记录')),
           ],
         ),
       ],
@@ -143,7 +143,17 @@ class _DownloadsPageState extends ConsumerState<DownloadsPage> {
           ),
           Expanded(
             child: RefreshIndicator(
-              onRefresh: () => ref.read(downloadsProvider.notifier).refresh(),
+              onRefresh: () async {
+                await ref
+                    .refresh(downloadGroupsProvider.future)
+                    .then<void>(
+                      (_) {},
+                      onError: (
+                        Object _,
+                        StackTrace _,
+                      ) {}, // Shown by groups.when.
+                    );
+              },
               child: ListView(
                 physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.only(bottom: AppSpacing.xl),
@@ -491,7 +501,7 @@ class _DownloadsPageState extends ConsumerState<DownloadsPage> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('清理已完成记录'),
-        content: const Text('清理不含离线文件的已完成记录，保留缓存正文和文件索引。删除文件请移除对应作品的下载。'),
+        content: const Text('清理没有文件索引或可读正文的记录。'),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
@@ -728,10 +738,7 @@ class _DownloadGroupCardState extends State<_DownloadGroupCard> {
                           ),
                         if (!_expanded && latest != null)
                           Text(
-                            [
-                              latest.chapterTitle,
-                              ?lastPosition,
-                            ].join(' · '),
+                            [latest.chapterTitle, ?lastPosition].join(' · '),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: Theme.of(context).textTheme.bodySmall
@@ -939,10 +946,7 @@ class _DownloadChapterTile extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      [
-                        ?readingLabel,
-                        _chapterStatus(entry),
-                      ].join(' · '),
+                      [?readingLabel, _chapterStatus(entry)].join(' · '),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: textTheme.bodySmall?.copyWith(

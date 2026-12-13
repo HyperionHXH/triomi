@@ -42,15 +42,38 @@ class _NoRemoteSources extends SourceRegistryController {
       const SourceRegistrySnapshot(entries: [], failures: []);
 }
 
+Future<File> _mangaFixture(Directory root) async {
+  if (const bool.fromEnvironment('TRIOMI_DEVICE_ACCEPTANCE')) {
+    final documents = await getApplicationDocumentsDirectory();
+    final file = File('${documents.path}/fixture_media/ui-tour-manga.png');
+    expect(await file.exists(), isTrue, reason: 'Push tools/fixture_media before USB acceptance');
+    return file;
+  }
+
+  final url = Uri.parse(const String.fromEnvironment('TRIOMI_MANGA_FIXTURE_URL'));
+  expect((url.scheme, url.host, url.path), ('http', '127.0.0.1', '/__acceptance/manga.png'));
+  final file = File('${root.path}/fixture.png');
+  final client = HttpClient();
+  try {
+    final request = await client.getUrl(url);
+    request.followRedirects = false;
+    final response = await request.close();
+    expect(response.statusCode, HttpStatus.ok);
+    expect(response.headers.contentType?.mimeType, 'image/png');
+    await response.pipe(file.openWrite());
+    return file;
+  } finally {
+    client.close(force: true);
+  }
+}
+
 void main() {
   initializeIosIntegrationBinding();
   testWidgets('iOS real PNG pinch wins paging and global night survives Hive reopen', (tester) async {
     expect(Platform.isIOS, isTrue, reason: 'Run on an iOS simulator or USB device');
     final root = await Directory.systemTemp.createTemp('ios-zoom-night-');
     final pages = await Directory('${root.path}/pages').create();
-    final documents = await getApplicationDocumentsDirectory();
-    final fixture = File('${documents.path}/fixture_media/ui-tour-manga.png');
-    expect(await fixture.exists(), isTrue, reason: 'Push tools/fixture_media before USB acceptance');
+    final fixture = await _mangaFixture(root);
     for (var index = 0; index < 3; index++) {
       await fixture.copy('${pages.path}/$index.png');
     }

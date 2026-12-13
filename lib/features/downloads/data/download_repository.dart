@@ -11,9 +11,33 @@ import '../../../core/models/media_type.dart';
 import '../../../core/models/source_metadata.dart';
 import '../../../core/storage/storage_paths.dart';
 import '../../library/data/library_repository.dart';
+import '../../novel/reader/chapter_font.dart';
 import 'image_download_checkpoint.dart';
 
 const _legacyRetryExhausted = '自动重试已达上限，请检查网络后手动继续：';
+
+const missingRestoredDownload = '从备份恢复离线索引；原设备文件不在本机，需要明确重新下载';
+
+bool isReadableNovelBody(ChapterContent? body, Map<String, bool> checkedFonts) {
+  if (body == null ||
+      ((body.html?.trim().isEmpty ?? true) &&
+          (body.text?.trim().isEmpty ?? true))) {
+    return false;
+  }
+  if (body.fontFamily == null) return true;
+  final data = body.fontData;
+  if (data == null) return false;
+  return checkedFonts.putIfAbsent(data, () {
+    try {
+      ChapterFont.decode(data);
+      return true;
+    } on FormatException {
+      return false;
+    } on StateError {
+      return false;
+    }
+  });
+}
 
 /// 下载任务状态。
 enum DownloadStatus {
@@ -126,16 +150,20 @@ class DownloadRepository {
       }
       return existing.id;
     }
-    return _db.into(_db.downloads).insert(DownloadsCompanion.insert(
-      sourceId: sourceId,
-      remoteId: remoteId,
-      chapterSourceId: chapter.sourceId,
-      chapterRemoteId: chapter.remoteId,
-      status: DownloadStatus.queued.value,
-      createdAt: DateTime.now(),
-      queuePosition: Value(await _nextPosition()),
-      preferredHeight: Value(preferredHeight),
-    ));
+    return _db
+        .into(_db.downloads)
+        .insert(
+          DownloadsCompanion.insert(
+            sourceId: sourceId,
+            remoteId: remoteId,
+            chapterSourceId: chapter.sourceId,
+            chapterRemoteId: chapter.remoteId,
+            status: DownloadStatus.queued.value,
+            createdAt: DateTime.now(),
+            queuePosition: Value(await _nextPosition()),
+            preferredHeight: Value(preferredHeight),
+          ),
+        );
   });
 
   Future<DownloadRow?> findRow({
@@ -478,25 +506,138 @@ class DownloadRepository {
     return groups.values.toList();
   }
 
-  Future<void> deleteRow(int id) {
-    final statement = _db.delete(_db.downloads)
-      ..where((table) => table.id.equals(id));
-    return statement.go();
+  /// Restore indexes for database-only downloads without re-queuing them.
+  Future<void> restoreNovelDownloadIndex() => _db.transaction(() async {
+    // Take the write lock before looking for missing rows, as in enqueue.
+    await _db.customStatement('UPDATE downloads SET id = id WHERE 0');
+    var lastRowId = 0;
+    while (true) {
+      final rows = await _db
+          .customSelect(
+            '''
+        SELECT c.rowid AS cursor_id, c.item_source_id, c.item_remote_id,
+               c.source_id, c.remote_id, c.content_json, d.id AS existing_id
+        FROM chapters c
+        JOIN media_items m
+          ON m.source_id = c.item_source_id AND m.remote_id = c.item_remote_id
+        LEFT JOIN downloads d
+          ON d.source_id = c.item_source_id AND d.remote_id = c.item_remote_id
+          AND d.chapter_source_id = c.source_id AND d.chapter_remote_id = c.remote_id
+        WHERE c.rowid > ? AND m.type = 'novel' AND m.source_id <> 'local-novel'
+          AND c.locked = 0 AND c.content_json IS NOT NULL
+          AND (d.id IS NULL OR (d.status = 'paused' AND d.path IS NULL
+            AND d.error_message = ?))
+        ORDER BY c.rowid LIMIT 32
+        ''',
+            variables: [
+              Variable<int>(lastRowId),
+              Variable<String>(missingRestoredDownload),
+            ],
+            readsFrom: {_db.chapters, _db.mediaItems, _db.downloads},
+          )
+          .get();
+      if (rows.isEmpty) break;
+      lastRowId = rows.last.read<int>('cursor_id');
+      final fonts = <String, bool>{};
+      for (final row in rows) {
+        final body = ChapterContent.decodeStored(
+          row.read<String>('content_json'),
+        );
+        if (!isReadableNovelBody(body, fonts)) continue;
+        final existingId = row.readNullable<int>('existing_id');
+        if (existingId != null) {
+          await (_db.update(
+            _db.downloads,
+          )..where((d) => d.id.equals(existingId))).write(
+            const DownloadsCompanion(
+              status: Value('done'),
+              progress: Value(1),
+              errorMessage: Value(null),
+            ),
+          );
+        } else {
+          await _db
+              .into(_db.downloads)
+              .insert(
+                DownloadsCompanion.insert(
+                  sourceId: row.read<String>('item_source_id'),
+                  remoteId: row.read<String>('item_remote_id'),
+                  chapterSourceId: row.read<String>('source_id'),
+                  chapterRemoteId: row.read<String>('remote_id'),
+                  status: DownloadStatus.done.value,
+                  progress: const Value(1),
+                  createdAt: DateTime.fromMillisecondsSinceEpoch(0),
+                ),
+              );
+        }
+      }
+    }
+  });
+
+  Future<bool> hasReadableNovelDownload(DownloadRow row) async {
+    final chapter =
+        await (_db.select(_db.chapters)..where(
+              (c) =>
+                  c.itemSourceId.equals(row.sourceId) &
+                  c.itemRemoteId.equals(row.remoteId) &
+                  c.sourceId.equals(row.chapterSourceId) &
+                  c.remoteId.equals(row.chapterRemoteId) &
+                  c.locked.equals(false),
+            ))
+            .getSingleOrNull();
+    return isReadableNovelBody(
+      ChapterContent.decodeStored(chapter?.contentJson),
+      {},
+    );
   }
 
+  Future<void> deleteRow(int id, {bool removeNovelBody = false}) =>
+      _db.transaction(() async {
+        if (removeNovelBody) {
+          final row = await rowById(id);
+          if (row != null) {
+            await _clearNovelBodies(row.sourceId, row.remoteId, chapter: row);
+          }
+        }
+        await (_db.delete(
+          _db.downloads,
+        )..where((table) => table.id.equals(id))).go();
+      });
+
   /// 删除一本书的全部下载记录（离线文件由调用方清理）。
-  Future<List<DownloadRow>> deleteForItem(
+  Future<List<DownloadRow>> deleteForItem(String sourceId, String remoteId) =>
+      _db.transaction(() async {
+        final rows = await listForItem(sourceId, remoteId);
+        await _clearNovelBodies(sourceId, remoteId);
+        final statement = _db.delete(_db.downloads)
+          ..where(
+            (table) =>
+                table.sourceId.equals(sourceId) &
+                table.remoteId.equals(remoteId),
+          );
+        await statement.go();
+        return rows;
+      });
+
+  Future<void> _clearNovelBodies(
     String sourceId,
-    String remoteId,
-  ) async {
-    final rows = await listForItem(sourceId, remoteId);
-    final statement = _db.delete(_db.downloads)
-      ..where(
-        (table) =>
-            table.sourceId.equals(sourceId) & table.remoteId.equals(remoteId),
-      );
-    await statement.go();
-    return rows;
+    String remoteId, {
+    DownloadRow? chapter,
+  }) async {
+    if (sourceId == 'local-novel') return;
+    final item = await itemOf(sourceId, remoteId);
+    if (item?.type != MediaType.novel) return;
+    await (_db.update(_db.chapters)..where(
+          (c) =>
+              c.itemSourceId.equals(sourceId) &
+              c.itemRemoteId.equals(remoteId) &
+              c.contentJson.isNotNull() &
+              (chapter == null
+                  ? const Constant(true)
+                  : c.sourceId.equals(chapter.chapterSourceId) &
+                        c.remoteId.equals(chapter.chapterRemoteId)),
+        ))
+        .write(const ChaptersCompanion(contentJson: Value(null)));
   }
 
   Future<List<DownloadRow>> listForItem(
@@ -588,6 +729,40 @@ class DownloadRepository {
         );
   }
 
+  /// Publish the body and completed index together while this task owns them.
+  Future<void> completeNovelDownload(
+    DownloadRow row,
+    Chapter chapter, {
+    required String path,
+    required void Function() check,
+  }) => _db.transaction(() async {
+    check();
+    final updated =
+        await (_db.update(_db.downloads)..where(
+              (table) =>
+                  table.id.equals(row.id) & table.status.equals('running'),
+            ))
+            .write(
+              DownloadsCompanion(
+                status: const Value('done'),
+                progress: const Value(1),
+                path: Value(path),
+                finishedAt: Value(DateTime.now()),
+                errorMessage: const Value(null),
+                retryAt: const Value(null),
+                speedBytesPerSecond: const Value(0),
+              ),
+            );
+    if (updated == 0) return;
+    check();
+    await saveChapterContent(
+      chapter,
+      itemSourceId: row.sourceId,
+      itemRemoteId: row.remoteId,
+    );
+    check();
+  });
+
   /// 章节行（含 url 与标题）：下载正文要用目录里的地址，不能只靠 remoteId。
   Future<Chapter?> chapterOf(
     String sourceId,
@@ -631,13 +806,7 @@ class DownloadRepository {
             table.remoteId.equals(chapterRemoteId),
       );
     final row = await query.getSingleOrNull();
-    final raw = row?.contentJson;
-    if (raw == null || raw.isEmpty) return null;
-    try {
-      return ChapterContent.fromJson(jsonDecode(raw));
-    } on FormatException {
-      return null;
-    }
+    return ChapterContent.decodeStored(row?.contentJson);
   }
 
   /// A partial manga directory is readable only through its verified manifest.

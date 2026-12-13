@@ -118,82 +118,243 @@ void main() {
     expect(await File('${chapter.path}/0001.png').readAsBytes(), image);
   });
 
-  for (final kind in ['images', 'video']) {
-    test('later $kind backup fills only restored missing-byte placeholders and keeps current progress', () async {
+  test(
+    'restored novel body is readable before its portable file is imported',
+    () async {
       final source = openTestDatabase(), target = openTestDatabase();
       addTearDown(source.close);
       addTearDown(target.close);
-      final root = await Directory('${docs.path}/original-$kind').create();
-      // Indexed media lives below the storage root, never at the root itself.
-      final media = await Directory('${root.path}/chapter').create();
-      final bytes = [1, 2, 3, 4];
-      final file = await File('${media.path}/${kind == 'images' ? 'page.png' : 'video.mp4'}').writeAsBytes(bytes);
-      if (kind == 'images') {
-        await DownloadManifest.write(directory: media.path, files: ['page.png'], title: 'Page');
-      }
-      final item = MediaItem(sourceId: 'normal', remoteId: 'book',
-        type: kind == 'images' ? MediaType.manga : MediaType.anime, title: 'Original');
-      final library = LibraryRepository(source);
-      await library.addToLibrary(item);
-      final chapters = [for (final id in ['fill', 'active', 'present', 'paused'])
-        Chapter(sourceId: 'normal', remoteId: id, title: id, number: 1)];
-      await library.saveChapters(itemSourceId: 'normal', itemRemoteId: 'book', chapters: chapters);
-      final original = DownloadRepository(source);
-      for (final chapter in chapters) {
-        final id = await original.enqueue(sourceId: 'normal', remoteId: 'book', chapter: chapter);
-        await original.markDone(id, path: kind == 'images' ? media.path : file.path);
-      }
-      BackupService service(AppDatabase database, Directory mediaRoot) => BackupService(
-        database: database, preferences: memoryPreferences(),
-        http: FakeHttpClient((_) async => throw StateError('restore must stay offline')),
-        downloadFiles: DownloadBackupFiles(mediaRoot),
+      final storage = await Directory('${docs.path}/novel-original').create();
+      final folder = await Directory('${storage.path}/chapter').create();
+      const body = ChapterContent(text: '保留原设备的正文。');
+      const chapter = Chapter(
+        sourceId: 'novel-source',
+        remoteId: 'c1',
+        title: '第一章',
+        content: body,
       );
-      final exporter = service(source, root);
-      final metadata = await exporter.exportToFile(includeCovers: false);
-      final full = await exporter.exportToFile(includeCovers: false, includeDownloadedMedia: true);
-      expect(full.summary.downloadedMedia, chapters.length);
-      final importer = service(target, Directory('${docs.path}/restored-$kind'));
-      await importer.importFromFile(metadata.path);
-      final repository = DownloadRepository(target);
-      final rows = {for (final row in await repository.listForItem('normal', 'book')) row.chapterRemoteId: row};
-      expect(rows['fill']!.path, isNull);
-      expect(rows['fill']!.status, 'paused');
-      await repository.markProgress(rows['fill']!.id, .25);
-      await repository.markRunning(rows['active']!.id);
-      await repository.markProgress(rows['active']!.id, .65);
-      final currentBytes = await File('${docs.path}/current-$kind').writeAsBytes([9, 8, 7]);
-      await repository.markPath(rows['present']!.id, currentBytes.path);
-      await repository.markProgress(rows['present']!.id, .75);
-      // A user's ordinary paused job is not a metadata-only restore placeholder.
-      await repository.markPaused(rows['paused']!.id, message: 'user paused');
-      await repository.markProgress(rows['paused']!.id, .4);
-      final restoredLibrary = LibraryRepository(target);
-      await restoredLibrary.updateProgress(sourceId: 'normal', remoteId: 'book', chapterNumber: 9);
-      await restoredLibrary.recordHistory(sourceId: 'normal', remoteId: 'book', chapter: chapters.first, position: 7);
-      final summary = await importer.importFromFile(full.path);
-      expect(summary.downloadedMedia, 1);
-      final after = {for (final row in await repository.listForItem('normal', 'book')) row.chapterRemoteId: row};
-      expect(after['fill']!.status, 'done');
-      expect(after['fill']!.progress, 1);
-      expect(after['fill']!.errorMessage, isNull);
-      final restoredFile = kind == 'images' ? File('${after['fill']!.path}/page.png') : File(after['fill']!.path!);
-      expect(await restoredFile.readAsBytes(), bytes);
-      expect(after['active']!.status, 'running');
-      expect(after['active']!.progress, .65);
-      expect(after['active']!.path, isNull);
-      expect(after['present']!.path, currentBytes.path);
-      expect(after['present']!.progress, .75);
-      expect(await currentBytes.readAsBytes(), [9, 8, 7]);
-      expect(after['paused']!.path, isNull);
-      expect(after['paused']!.progress, .4);
-      expect(after['paused']!.errorMessage, 'user paused');
-      expect((await restoredLibrary.listLibrary(includeAnime: true)).single.entry.progress, 9);
-      expect(await restoredLibrary.chapterPositionOf('normal', 'book', 'fill'), 7);
-      final repeated = await importer.importFromFile(full.path);
-      expect(repeated.downloadedMedia, 0);
-      expect((await repository.findRow(sourceId: 'normal', remoteId: 'book', chapterRemoteId: 'fill'))!.path, after['fill']!.path);
-      expect(await restoredFile.readAsBytes(), bytes);
-    });
+      final file = await File('${folder.path}/chapter.json').writeAsString(
+        jsonEncode({
+          'version': 1,
+          'title': chapter.title,
+          'content': body.toJson(),
+        }),
+      );
+      await LibraryRepository(source).cacheItem(
+        const MediaItem(
+          sourceId: 'novel-source',
+          remoteId: 'book',
+          type: MediaType.novel,
+          title: '备份小说',
+        ),
+      );
+      final original = DownloadRepository(source);
+      await original.saveChapterContent(
+        chapter,
+        itemSourceId: 'novel-source',
+        itemRemoteId: 'book',
+      );
+      final id = await original.enqueue(
+        sourceId: 'novel-source',
+        remoteId: 'book',
+        chapter: chapter,
+      );
+      await original.markDone(id, path: file.path);
+      BackupService service(AppDatabase db, Directory root) => BackupService(
+        database: db,
+        preferences: memoryPreferences(),
+        http: FakeHttpClient(
+          (_) async => throw StateError('restore must stay offline'),
+        ),
+        downloadFiles: DownloadBackupFiles(root),
+      );
+      final exporter = service(source, storage);
+      final bodyOnly = await exporter.exportToFile(
+        includeCovers: false,
+        includeOfflineContent: true,
+        includeDownloadedMedia: false,
+      );
+      final full = await exporter.exportToFile(
+        includeCovers: false,
+        includeDownloadedMedia: true,
+      );
+      final importer = service(
+        target,
+        Directory('${docs.path}/novel-restored'),
+      );
+      await importer.importFromFile(bodyOnly.path);
+      final repo = DownloadRepository(target);
+      final placeholder = (await repo.listForItem(
+        'novel-source',
+        'book',
+      )).single;
+      expect(placeholder.status, 'paused');
+      await repo.restoreNovelDownloadIndex();
+      final recovered = (await repo.grouped()).single.entries.single;
+      expect(recovered.status, DownloadStatus.done);
+      expect(recovered.row.id, placeholder.id);
+      expect(recovered.row.path, isNull);
+      expect(
+        (await repo.localChapterContent('novel-source', 'c1'))?.text,
+        body.text,
+      );
+      await importer.importFromFile(full.path);
+      final restored = (await repo.listForItem('novel-source', 'book')).single;
+      expect(restored.id, placeholder.id);
+      expect(restored.status, 'done');
+      expect(
+        await File(restored.path!).readAsBytes(),
+        await file.readAsBytes(),
+      );
+    },
+  );
+
+  for (final kind in ['images', 'video']) {
+    test(
+      'later $kind backup fills only restored missing-byte placeholders and keeps current progress',
+      () async {
+        final source = openTestDatabase(), target = openTestDatabase();
+        addTearDown(source.close);
+        addTearDown(target.close);
+        final root = await Directory('${docs.path}/original-$kind').create();
+        // Indexed media lives below the storage root, never at the root itself.
+        final media = await Directory('${root.path}/chapter').create();
+        final bytes = [1, 2, 3, 4];
+        final file = await File(
+          '${media.path}/${kind == 'images' ? 'page.png' : 'video.mp4'}',
+        ).writeAsBytes(bytes);
+        if (kind == 'images') {
+          await DownloadManifest.write(
+            directory: media.path,
+            files: ['page.png'],
+            title: 'Page',
+          );
+        }
+        final item = MediaItem(
+          sourceId: 'normal',
+          remoteId: 'book',
+          type: kind == 'images' ? MediaType.manga : MediaType.anime,
+          title: 'Original',
+        );
+        final library = LibraryRepository(source);
+        await library.addToLibrary(item);
+        final chapters = [
+          for (final id in ['fill', 'active', 'present', 'paused'])
+            Chapter(sourceId: 'normal', remoteId: id, title: id, number: 1),
+        ];
+        await library.saveChapters(
+          itemSourceId: 'normal',
+          itemRemoteId: 'book',
+          chapters: chapters,
+        );
+        final original = DownloadRepository(source);
+        for (final chapter in chapters) {
+          final id = await original.enqueue(
+            sourceId: 'normal',
+            remoteId: 'book',
+            chapter: chapter,
+          );
+          await original.markDone(
+            id,
+            path: kind == 'images' ? media.path : file.path,
+          );
+        }
+        BackupService service(AppDatabase database, Directory mediaRoot) =>
+            BackupService(
+              database: database,
+              preferences: memoryPreferences(),
+              http: FakeHttpClient(
+                (_) async => throw StateError('restore must stay offline'),
+              ),
+              downloadFiles: DownloadBackupFiles(mediaRoot),
+            );
+        final exporter = service(source, root);
+        final metadata = await exporter.exportToFile(includeCovers: false);
+        final full = await exporter.exportToFile(
+          includeCovers: false,
+          includeDownloadedMedia: true,
+        );
+        expect(full.summary.downloadedMedia, chapters.length);
+        final importer = service(
+          target,
+          Directory('${docs.path}/restored-$kind'),
+        );
+        await importer.importFromFile(metadata.path);
+        final repository = DownloadRepository(target);
+        final rows = {
+          for (final row in await repository.listForItem('normal', 'book'))
+            row.chapterRemoteId: row,
+        };
+        expect(rows['fill']!.path, isNull);
+        expect(rows['fill']!.status, 'paused');
+        await repository.markProgress(rows['fill']!.id, .25);
+        await repository.markRunning(rows['active']!.id);
+        await repository.markProgress(rows['active']!.id, .65);
+        final currentBytes = await File('${docs.path}/current-$kind')
+            .writeAsBytes([9, 8, 7]);
+        await repository.markPath(rows['present']!.id, currentBytes.path);
+        await repository.markProgress(rows['present']!.id, .75);
+        // A user's ordinary paused job is not a metadata-only restore placeholder.
+        await repository.markPaused(rows['paused']!.id, message: 'user paused');
+        await repository.markProgress(rows['paused']!.id, .4);
+        final restoredLibrary = LibraryRepository(target);
+        await restoredLibrary.updateProgress(
+          sourceId: 'normal',
+          remoteId: 'book',
+          chapterNumber: 9,
+        );
+        await restoredLibrary.recordHistory(
+          sourceId: 'normal',
+          remoteId: 'book',
+          chapter: chapters.first,
+          position: 7,
+        );
+        final summary = await importer.importFromFile(full.path);
+        expect(summary.downloadedMedia, 1);
+        final after = {
+          for (final row in await repository.listForItem('normal', 'book'))
+            row.chapterRemoteId: row,
+        };
+        expect(after['fill']!.status, 'done');
+        expect(after['fill']!.progress, 1);
+        expect(after['fill']!.errorMessage, isNull);
+        final restoredFile = kind == 'images'
+            ? File('${after['fill']!.path}/page.png')
+            : File(after['fill']!.path!);
+        expect(await restoredFile.readAsBytes(), bytes);
+        expect(after['active']!.status, 'running');
+        expect(after['active']!.progress, .65);
+        expect(after['active']!.path, isNull);
+        expect(after['present']!.path, currentBytes.path);
+        expect(after['present']!.progress, .75);
+        expect(await currentBytes.readAsBytes(), [9, 8, 7]);
+        expect(after['paused']!.path, isNull);
+        expect(after['paused']!.progress, .4);
+        expect(after['paused']!.errorMessage, 'user paused');
+        expect(
+          (await restoredLibrary.listLibrary(includeAnime: true))
+              .single
+              .entry
+              .progress,
+          9,
+        );
+        expect(
+          await restoredLibrary.chapterPositionOf('normal', 'book', 'fill'),
+          7,
+        );
+        final repeated = await importer.importFromFile(full.path);
+        expect(repeated.downloadedMedia, 0);
+        expect(
+          (await repository.findRow(
+            sourceId: 'normal',
+            remoteId: 'book',
+            chapterRemoteId: 'fill',
+          ))!.path,
+          after['fill']!.path,
+        );
+        expect(await restoredFile.readAsBytes(), bytes);
+      },
+    );
   }
 
   test('existing destination download wins over incoming bytes; media paths and resume secrets are absent', () async {
@@ -307,8 +468,10 @@ void main() {
       row['preferredHeight'] = preferred;
       row['videoHeight'] = video;
       await expectLater(
-        service(forged, Directory('${docs.path}/quality-forged'))
-            .importFromBytes(zipOf(payload)),
+        service(
+          forged,
+          Directory('${docs.path}/quality-forged'),
+        ).importFromBytes(zipOf(payload)),
         throwsA(isA<FormatException>()),
       );
       expect(await forged.select(forged.downloads).get(), isEmpty);
@@ -375,7 +538,8 @@ void main() {
       downloadFiles: DownloadBackupFiles(Directory('${docs.path}/target-hls')),
     );
     await importer.importFromFile(backup.path);
-    final restored = await DownloadRepository(target).localVideoPath('s', 'b', 'c');
+    final restored = await DownloadRepository(target)
+        .localVideoPath('s', 'b', 'c');
     expect(await File(restored!).readAsString(), await playlist.readAsString());
     expect(await File('${File(restored).parent.path}/part.ts').readAsBytes(), [
       1,

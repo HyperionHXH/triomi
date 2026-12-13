@@ -11,6 +11,7 @@ import 'package:triomi/core/models/media_item.dart';
 import 'package:triomi/core/models/media_type.dart';
 import 'package:triomi/core/models/source_descriptor.dart';
 import 'package:triomi/core/source/bangumi_public_client.dart';
+import 'package:triomi/core/source/bangumi_route_policy.dart';
 import 'package:triomi/core/source/bangumi_source.dart';
 import 'package:triomi/core/source/http_client.dart';
 import 'package:triomi/core/source/rule_schema.dart';
@@ -44,9 +45,15 @@ void main({Future<void> Function(String name)? capture}) {
     SourceHttpClient? metadataHttp,
     CoverLayout layout = CoverLayout.adaptive,
     double textScale = 1,
+    bool mirrorEnabled = true,
   }) async {
+    if (!tester.testTextInput.isRegistered) {
+      tester.testTextInput.register();
+      addTearDown(tester.testTextInput.unregister);
+    }
     final db = AppDatabase.forTesting(NativeDatabase.memory());
     final preferences = memoryPreferences();
+    await preferences.set(BangumiMirrorController.key, mirrorEnabled);
     if (type == MediaType.anime) {
       await preferences.set('anime.calendar.filter', {
         'year': 2020,
@@ -175,9 +182,7 @@ void main({Future<void> Function(String name)? capture}) {
   testWidgets('anime results fill the available search viewport', (
     tester,
   ) async {
-    tester.view.physicalSize = const Size(1200, 500);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
+    _useTestViewport(tester, const Size(1200, 500));
     final close = await render(
       tester,
       MediaType.anime,
@@ -208,11 +213,10 @@ void main({Future<void> Function(String name)? capture}) {
     testWidgets(
       'anime ${scenario.layout.name} at ${scenario.width} scrolls every result and pagination',
       (tester) async {
-        tester.view.physicalSize = Size(
-          scenario.width, scenario.layout == CoverLayout.adaptive ? 500 : 1000,
+        _useTestViewport(
+          tester,
+          Size(scenario.width, scenario.layout == CoverLayout.adaptive ? 500 : 1000),
         );
-        tester.view.devicePixelRatio = 1;
-        addTearDown(tester.view.reset);
         final pages = <int>[];
         var failNextPage = true;
         final http = FakeHttpClient((request) async {
@@ -560,6 +564,7 @@ void main({Future<void> Function(String name)? capture}) {
         tags: ['奇幻'],
         sourceId: source.descriptor.id,
         metadataHttp: http,
+        mirrorEnabled: false,
       );
       expect(http.requests, hasLength(1));
       final request = http.requests.single;
@@ -878,6 +883,16 @@ SourceResponse metadataPage(int start, int end) => SourceResponse(
     ],
   }),
 );
+
+void _useTestViewport(WidgetTester tester, Size size) {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1;
+  // These layout cases use a synthetic screen, with no device cutout or IME.
+  tester.view.padding = const FakeViewPadding();
+  tester.view.viewPadding = const FakeViewPadding();
+  tester.view.viewInsets = const FakeViewPadding();
+  addTearDown(tester.view.reset);
+}
 
 Future<void> advance(WidgetTester tester) async {
   for (var index = 0; index < 8; index++) {

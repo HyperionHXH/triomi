@@ -563,6 +563,18 @@ void main() {
       expect(find.text('仅下载小说'), findsOneWidget);
       expect(find.text('仅阅读历史'), findsNothing);
       expect(await repository.isInLibrary('lk', 'download'), false);
+      final downloads = DownloadRepository(db);
+      await downloads.restoreNovelDownloadIndex();
+      final recovered = (await downloads.grouped()).single.entries.single;
+      expect(recovered.status, DownloadStatus.done);
+      expect(recovered.itemTitle, '仅下载小说');
+      await downloads.deleteRow(recovered.row.id, removeNovelBody: true);
+      await tester.pumpAndSettle();
+      expect(find.text('仅下载小说'), findsNothing);
+      expect(
+        (await repository.loadChapters('lk', 'download')).single.title,
+        '缓存',
+      );
     },
   );
 

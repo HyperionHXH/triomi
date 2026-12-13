@@ -444,19 +444,18 @@ class DownloadService {
       check();
       await temporary.rename(novel.path);
       await repository.markPath(row.id, novel.path);
-      await repository.saveChapterContent(
+      await meter.flush();
+      await repository.completeNovelDownload(
+        row,
         Chapter(
           sourceId: row.chapterSourceId,
           remoteId: row.chapterRemoteId,
           title: chapter.title,
           content: content,
         ),
-        itemSourceId: row.sourceId,
-        itemRemoteId: row.remoteId,
+        path: novel.path,
+        check: check,
       );
-      check();
-      await meter.flush();
-      await repository.markDone(row.id, path: novel.path, onlyRunning: true);
     } catch (error) {
       await meter.flush();
       if (error is DownloadPaused ||

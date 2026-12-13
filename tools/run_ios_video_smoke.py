@@ -14,6 +14,15 @@ from dev_fixture_server import Handler
 from ios_integration_runner import run_integration
 
 
+class AcceptanceHandler(Handler):
+    def do_GET(self):
+        if self.path == '/__acceptance/manga.png':
+            png = Path(__file__).resolve().parent / 'fixture_media/ui-tour-manga.png'
+            self._send(png.read_bytes(), 'image/png')
+            return
+        super().do_GET()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--device', required=True)
@@ -27,7 +36,9 @@ def main() -> int:
     fixture = root / 'tools/fixture_media/sample.mp4'
     if not fixture.is_file():
         raise SystemExit(f'Missing existing video fixture: {fixture}')
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    if args.suite and not (fixture.parent / 'ui-tour-manga.png').is_file():
+        raise SystemExit('Missing manga zoom fixture: ui-tour-manga.png')
+    server = ThreadingHTTPServer(('127.0.0.1', 0), AcceptanceHandler)
     server.daemon_threads = True
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -43,7 +54,9 @@ def main() -> int:
             try:
                 result = run_integration(
                     flutter, root, args.device, entrypoint,
-                    [f'TRIOMI_VIDEO_URL={url}'], stream, 1200,
+                    [f'TRIOMI_VIDEO_URL={url}',
+                     f'TRIOMI_MANGA_FIXTURE_URL=http://127.0.0.1:{server.server_port}/__acceptance/manga.png'],
+                    stream, 1200,
                 )
             except subprocess.TimeoutExpired:
                 print('iOS acceptance exceeded its 20-minute build-and-run host deadline.',
