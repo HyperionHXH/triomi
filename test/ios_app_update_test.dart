@@ -209,11 +209,15 @@ class _Service extends AppUpdateService {
   final _Transport transport;
   @override
   Future<AppUpdateInfo> current() async => _installed;
+
+  @override
+  Future<AppUpdateCandidate?> pendingCandidate() async => null;
 }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel('triomi/app-update');
+  const platformChannel = MethodChannel('triomi/platform');
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   late Directory root;
@@ -233,6 +237,17 @@ void main() {
     handoffs = 0;
     sharePinned = false;
     lastHandoff = null;
+    messenger.setMockMethodCallHandler(platformChannel, (call) async {
+      switch (call.method) {
+        case 'beginAppUpdate':
+        case 'endAppUpdate':
+        case 'updateAppUpdate':
+        case 'downloadWake':
+          return true;
+        default:
+          throw StateError('Unexpected updater platform call: ${call.method}');
+      }
+    });
     messenger.setMockMethodCallHandler(channel, (call) async {
       final args = (call.arguments as Map?)?.cast<String, Object?>();
       switch (call.method) {
@@ -265,6 +280,7 @@ void main() {
   });
   tearDown(() async {
     messenger.setMockMethodCallHandler(channel, null);
+    messenger.setMockMethodCallHandler(platformChannel, null);
     service.close();
     await root.delete(recursive: true);
   });

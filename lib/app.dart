@@ -118,7 +118,6 @@ class _TriomiAppState extends ConsumerState<TriomiApp>
       final shouldOpen = await showStartupUpdateDialog(
         navigatorContext,
         release: update,
-        windows: current.platform == 'windows',
       );
       if (!mounted) return;
       if (shouldOpen == true) {

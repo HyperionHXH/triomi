@@ -73,16 +73,18 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - name: Build acceptance APK without production signing
+      - name: Build acceptance APKs without production signing
         env:
           ORG_GRADLE_PROJECT_triomiAcceptanceSigning: 'true'
-        run: flutter build apk --release
-      - name: Verify retained Mihon source API in release DEX
-        run: python tools/check_mihon_abi.py --apk build/app/outputs/flutter-apk/app-release.apk
+        shell: bash
+        run: bash tools/build_android_packages.sh
+      - name: Verify architectures and retained Mihon API
+        # Keep apksigner output stable across runner image upgrades.
+        run: python tools/verify_android_release.py build/android-release --acceptance --build-tools "$ANDROID_HOME/build-tools/36.0.0"
       - uses: actions/upload-artifact@v4
         with:
           name: triomi-android-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: build/android-release/*.apk
           if-no-files-found: error
 
   # Windows ZIP + per-user MSI from the same release tree.

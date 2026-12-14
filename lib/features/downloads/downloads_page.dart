@@ -1294,12 +1294,6 @@ class _EmptyDownloads extends StatelessWidget {
             Icon(Icons.download_outlined, size: 44, color: palette.primary),
             const SizedBox(height: AppSpacing.sm),
             Text('还没有下载内容', style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: AppSpacing.xxs),
-            Text(
-              '在作品详情页点「下载」，小说正文、漫画图片与番剧视频会存到本地，离线也能读。',
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
           ],
         ),
       ),

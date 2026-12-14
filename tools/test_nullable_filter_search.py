@@ -8,7 +8,7 @@ import tempfile
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--java-home', required=True, type=Path)
-    parser.add_argument('--server-jar', required=True, type=Path)
+    parser.add_argument('--server-jar', required=True, help='Server classpath; semicolon-separated on Windows')
     parser.add_argument('--java', type=Path)
     parser.add_argument('--work-root', required=True, type=Path)
     parser.add_argument('--mangadex-jar', type=Path)
@@ -32,12 +32,12 @@ def main():
             'server.extensionStores = []\nserver.globalUpdateInterval = 0.0\n'
             'server.backupInterval = 0\n', encoding='utf-8')
         subprocess.run([str(args.java_home / 'bin/javac.exe'), '--release', '21', '-encoding', 'UTF-8',
-                        '-cp', str(args.server_jar.resolve()), '-d', str(classes),
+                        '-cp', args.server_jar, '-d', str(classes),
                         str(root / 'tools/desktop/NullableFilterSearch.java'),
                         str(root / 'tools/tests/NullableFilterSearchTest.java')], check=True)
         command = [str(args.java or args.java_home / 'bin/java.exe'), '-Xmx512m', '-Djava.awt.headless=true',
                    f'-Dsuwayomi.tachidesk.config.server.rootDir={server_root.as_posix()}', '-cp',
-                   str(classes) + ';' + str(args.server_jar.resolve()), 'triomi.desktop.NullableFilterSearchTest']
+                   str(classes) + ';' + args.server_jar, 'triomi.desktop.NullableFilterSearchTest']
         if args.mangadex_jar:
             command.append(str(args.mangadex_jar.resolve()))
         subprocess.run(command, check=True, timeout=90)

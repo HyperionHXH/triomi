@@ -158,12 +158,7 @@ class SettingsPage extends ConsumerWidget {
               ),
               ListTile(
                 leading: const Icon(Icons.system_update_outlined),
-                title: const Text('版本管理与应用更新'),
-                subtitle: Text(
-                  defaultTargetPlatform == TargetPlatform.iOS && !kIsWeb
-                      ? '独立 iOS 发布、SHA-256 核验与 IPA 安装工具交接'
-                      : 'GitHub 发布版本、更新说明、下载与安装',
-                ),
+                title: const Text('应用更新'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.push(
                   context,

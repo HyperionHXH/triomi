@@ -124,15 +124,17 @@ jobs:
           before = json.loads(pathlib.Path('before.json').read_text())
           tag = os.environ['RELEASE_TAG']
           assert not before['draft'] and not before['prerelease'] and before['tag_name'] == tag
-          android = next(asset for asset in before['assets'] if asset['name'] == 'triomi-android.apk')
-          assert re.fullmatch(r'sha256:[a-f0-9]{64}', android['digest'])
+          android = {asset['name']: asset for asset in before['assets']
+                     if re.fullmatch(r'triomi-android(?:-(?:arm64-v8a|armeabi-v7a|x86_64))?\.apk', asset['name'])}
+          assert 'triomi-android.apk' in android
+          assert all(re.fullmatch(r'sha256:[a-f0-9]{64}', asset['digest']) for asset in android.values())
           root = pathlib.Path('artifacts')
           manifest = json.loads((root / 'triomi-windows.update.json').read_text())
           assert tag == 'v' + manifest['version'] and manifest['windowsRevision'] > 0
           assert hashlib.file_digest((root / 'triomi-windows.zip').open('rb'), 'sha256').hexdigest() == manifest['sha256']
           manifest['sourceCommit'] = os.environ['SOURCE_REF']
           (root / 'triomi-windows.update.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
-          lines = [android['digest'][7:] + '  triomi-android.apk\n']
+          lines = [f"{asset['digest'][7:]}  {name}\n" for name, asset in sorted(android.items())]
           for name in ['triomi-windows.zip', 'triomi-windows.msi', 'triomi-windows.update.json']:
               lines.append(hashlib.file_digest((root / name).open('rb'), 'sha256').hexdigest() + '  ' + name + '\n')
           (root / 'SHA256SUMS.txt').write_text(''.join(lines))
@@ -140,11 +142,11 @@ jobs:
           gh release upload "$RELEASE_TAG" artifacts/triomi-windows.zip artifacts/triomi-windows.msi artifacts/triomi-windows.update.json artifacts/SHA256SUMS.txt --clobber
           gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" > after.json
           python - <<'PY'
-          import json, pathlib
+          import json, pathlib, re
           before, after = [json.loads(pathlib.Path(name + '.json').read_text()) for name in ['before', 'after']]
           def android(doc):
-              a = next(a for a in doc['assets'] if a['name'] == 'triomi-android.apk')
-              return {key: a[key] for key in ['id', 'name', 'size', 'digest']}
+              return {a['name']: (a['id'], a['size'], a['digest']) for a in doc['assets']
+                      if re.fullmatch(r'triomi-android(?:-(?:arm64-v8a|armeabi-v7a|x86_64))?\.apk', a['name'])}
           assert android(before) == android(after), 'Android release asset must not change'
           assert before['id'] == after['id'] and before['tag_name'] == after['tag_name']
           PY

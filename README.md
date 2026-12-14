@@ -12,9 +12,9 @@ Triomi 是一款开源聚合客户端。三个工作区各自提供搜索、收�
 
 | 平台 | 安装包 | 安装方式 |
 | --- | --- | --- |
-| iOS / iPadOS 15.0+ | [未签名 IPA](https://github.com/HyperionHXH/triomi/releases/download/v0.18.26-ios.231/Triomi-iOS-Unsigned.ipa) | 下载后使用与你的设备兼容的签名工具侧载；不能直接点开安装。 |
+| iOS / iPadOS 15.0+ | [未签名 IPA](https://github.com/HyperionHXH/triomi/releases/download/v0.19.2-ios.236/Triomi-iOS-Unsigned.ipa) | 下载后使用与你的设备兼容的签名工具侧载；不能直接点开安装。 |
 
-在同一发布页下载 [SHA-256 校验文件](https://github.com/HyperionHXH/triomi/releases/download/v0.18.26-ios.231/SHA256SUMS.txt) 核对 IPA。覆盖升级请沿用原有应用标识和签名身份，不要先卸载。安装与应用内更新步骤见 [iOS 适配与侧载指南](docs/IOS_ADAPTATION.md)。Android 和 Windows 版见 [主线 README](https://github.com/HyperionHXH/triomi/tree/master#readme)。
+在同一发布页下载 [SHA-256 校验文件](https://github.com/HyperionHXH/triomi/releases/download/v0.19.2-ios.236/SHA256SUMS.txt) 核对 IPA。覆盖升级请沿用原有应用标识和签名身份，不要先卸载。安装与应用内更新步骤见 [iOS 适配与侧载指南](docs/IOS_ADAPTATION.md)。Android 和 Windows 版见 [主线 README](https://github.com/HyperionHXH/triomi/tree/master#readme)。
 
 ## 快速上手
 

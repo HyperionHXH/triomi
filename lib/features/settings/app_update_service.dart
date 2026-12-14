@@ -19,7 +19,7 @@ import '../../core/storage/preferences.dart';
 import 'windows_update_storage.dart';
 
 const appUpdateProductionSigner =
-    '9b474750e4c2af300eb5a0207bfb9e477030f22bb390a7da7a40d3854edec077';
+    '731ecd30238ecc5b58ab739df0022eb9e1d8ed9a8c30b731fc9409baf8adf309';
 const appUpdateMaxBytes = 512 * 1024 * 1024;
 final _hashPattern = RegExp(r'^[a-f0-9]{64}$');
 
@@ -73,6 +73,7 @@ class AppUpdateInfo {
     this.artifactSha256,
     this.windowsRevision = 0,
     this.iosRevision = 0,
+    this.androidAbis = const [],
   });
   final String packageName, version, sha256, platform;
   final String? signerSha256;
@@ -80,6 +81,7 @@ class AppUpdateInfo {
   final int versionCode;
   final int windowsRevision;
   final int iosRevision;
+  final List<String> androidAbis;
   factory AppUpdateInfo.fromMap(Map<Object?, Object?> map) => AppUpdateInfo(
     packageName: map['packageName'] as String,
     versionCode: map['versionCode'] as int,
@@ -88,6 +90,9 @@ class AppUpdateInfo {
     signerSha256: map['signerSha256'] as String?,
     platform: map['platform'] as String,
     artifactSha256: map['artifactSha256'] as String?,
+    androidAbis: List.unmodifiable(
+      (map['androidAbis'] as List<Object?>? ?? const []).whereType<String>(),
+    ),
     windowsRevision: map['windowsRevision'] is int
         ? map['windowsRevision'] as int
         : 0,
@@ -276,6 +281,13 @@ RegExpMatch? _iosReleaseTag(String tag) {
   return match;
 }
 
+const _androidApkByAbi = {
+  'arm64-v8a': 'triomi-android-arm64-v8a.apk',
+  'armeabi-v7a': 'triomi-android-armeabi-v7a.apk',
+  'x86_64': 'triomi-android-x86_64.apk',
+};
+const _universalApk = 'triomi-android.apk';
+
 class AppUpdateReleaseAsset {
   const AppUpdateReleaseAsset._(this.name, this.url, this.bytes, this.digest);
   final String name;
@@ -351,6 +363,21 @@ class AppUpdateRelease {
         : (iosRevision ?? 0).compareTo(other.iosRevision ?? 0);
   }
 
+  AppUpdateReleaseAsset? assetForPlatform(AppUpdateInfo installed) =>
+      _assetFor(installed.platform, installed.androidAbis);
+
+  AppUpdateReleaseAsset? _assetFor(String platform, List<String> androidAbis) {
+    if (platform == 'ios') return assets['Triomi-iOS-Unsigned.ipa'];
+    if (platform == 'windows') return assets['triomi-windows.zip'];
+    if (platform != 'android') return null;
+    for (final abi in androidAbis) {
+      final name = _androidApkByAbi[abi];
+      final asset = name == null ? null : assets[name];
+      if (asset != null) return asset;
+    }
+    return assets[_universalApk];
+  }
+
   int? compareVersionTo(AppUpdateInfo installed) {
     final current = _AppUpdateVersion.parse(installed.version);
     return current == null ? null : _version.compareVersion(current);
@@ -422,15 +449,16 @@ class AppUpdateRelease {
       for (final entry in item['assets'] as List) {
         if (entry is! Map || entry['name'] is! String) continue;
         final name = entry['name'] as String;
-        if (!const {
-          'triomi-android.apk',
-          'triomi-windows.zip',
-          'triomi-windows.msi',
-          'triomi-windows.update.json',
-          'Triomi-iOS-Unsigned.ipa',
-          'triomi-ios.update.json',
-          'SHA256SUMS.txt',
-        }.contains(name)) {
+        if (!_androidApkByAbi.containsValue(name) &&
+            !const {
+              _universalApk,
+              'triomi-windows.zip',
+              'triomi-windows.msi',
+              'triomi-windows.update.json',
+              'Triomi-iOS-Unsigned.ipa',
+              'triomi-ios.update.json',
+              'SHA256SUMS.txt',
+            }.contains(name)) {
           continue;
         }
         if (entry['state'] != 'uploaded' ||
@@ -494,17 +522,10 @@ AppUpdateRelease? newestAppUpdateRelease(
   AppUpdateInfo installed,
   List<AppUpdateRelease> releases,
 ) {
-  final asset = switch (installed.platform) {
-    'android' => 'triomi-android.apk',
-    'windows' => 'triomi-windows.zip',
-    'ios' => 'Triomi-iOS-Unsigned.ipa',
-    _ => null,
-  };
-  if (asset == null) return null;
   AppUpdateRelease? best;
   for (final release in releases) {
     if (!release.isNewerThan(installed) ||
-        !release.assets.containsKey(asset) ||
+        release.assetForPlatform(installed) == null ||
         !release.assets.containsKey('SHA256SUMS.txt') ||
         (installed.platform == 'ios' &&
             !release.assets.containsKey('triomi-ios.update.json')) ||
@@ -1410,13 +1431,12 @@ class AppUpdateService {
     if (!{'android', 'windows', 'ios'}.contains(platform)) {
       throw UnsupportedError('当前平台没有受支持的应用更新流程');
     }
-    final asset =
-        release.assets[platform == 'ios'
-            ? 'Triomi-iOS-Unsigned.ipa'
-            : android
-            ? 'triomi-android.apk'
-            : 'triomi-windows.zip'];
-    if (asset == null) throw const FormatException('此版本没有当前平台的完整更新包');
+    final abis = android
+        ? await _native.invokeListMethod<String>('supportedAbis') ?? const []
+        : const <String>[];
+    token.check();
+    final asset = release._assetFor(platform, abis);
+    if (asset == null) throw const FormatException('此版本没有适配此设备的更新包');
     onProgress?.call(const AppUpdateProgress('metadata', 0));
     final checksums = await releaseChecksums(release, token);
     String expected(AppUpdateReleaseAsset value) {

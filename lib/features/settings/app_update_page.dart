@@ -55,13 +55,7 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
   bool get _android => _current?.platform == 'android';
   bool get _windows => _current?.platform == 'windows';
   bool get _ios => _current?.platform == 'ios';
-  bool get _supported =>
-      !_unsupportedPlatform && (_android || _windows || _ios);
-  String get _assetName => _ios
-      ? 'Triomi-iOS-Unsigned.ipa'
-      : _windows
-      ? 'triomi-windows.zip'
-      : 'triomi-android.apk';
+  bool get _supported => !_unsupportedPlatform && (_android || _windows || _ios);
 
   Object get _listStage {
     if (_busy) {
@@ -313,8 +307,16 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
       targetLabel: '当前安装版本',
       retry: _loadCurrent,
     );
-    if (widget.initialRelease != null && mounted && !_unsupportedPlatform) {
-      await _checkReleases();
+    final initial = widget.initialRelease;
+    final current = _current;
+    if (mounted &&
+        initial != null &&
+        current != null &&
+        !_unsupportedPlatform) {
+      setState(() {
+        _releases = [initial];
+        _selected = newestAppUpdateRelease(current, [initial]);
+      });
     }
   }
 
@@ -372,15 +374,22 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
         if (mounted) {
           setState(() {
             _releases = releases;
+            final update = newestAppUpdateRelease(current, releases);
             _selected =
+                update ??
                 releases
                     .where(
-                      (release) => release.tag == widget.initialRelease?.tag,
+                      (release) =>
+                          !release.isNewerThan(current) &&
+                          release.compareVersionTo(current) == 0 &&
+                          release.assetForPlatform(current) != null,
                     )
-                    .firstOrNull ??
-                releases.firstOrNull;
+                    .firstOrNull;
             if (releases.isEmpty) {
-              _message = '官方仓库暂时没有可识别的发布版本，请稍后再检查。';
+              _message = '暂无可检查的发布版本。';
+            } else if (update == null &&
+                releases.any((release) => release.isNewerThan(current))) {
+              _message = '新版本暂未提供适配此设备的更新包。';
             }
           });
         }
@@ -477,12 +486,9 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
       }
       return '已安装此版本，无需下载。';
     }
-    if (!release.assets.containsKey(_assetName)) {
-      return '此版本尚未提供 ${_ios
-          ? 'iOS IPA'
-          : _windows
-          ? 'Windows 完整 ZIP'
-          : 'Android APK'}，可选择其他发布版本。';
+    if (release.assetForPlatform(current) == null ||
+        !release.assets.containsKey('SHA256SUMS.txt')) {
+      return '缺少适配此设备的更新包或校验文件。';
     }
     if (_windows && !release.assets.containsKey('triomi-windows.update.json')) {
       return '此版本尚未提供 Windows 完整成员清单，暂时无法安全更新。';
@@ -537,18 +543,9 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
     if (_locked || release == null || _releaseIssue(release) != null) return;
     final consent = await _confirm(
       '下载 ${release.versionLabel}',
-      '从官方 GitHub $appUpdateRepository 匿名下载${_ios
-              ? '独立 iOS IPA 与修订清单'
-              : _windows
-              ? '完整 Windows ZIP 与成员清单'
-              : 'Android APK'}。'
-          '核验大小、SHA-256 与版本，最多 512 MiB。安装需另行确认。\n\n'
-          '${_ios
-              ? '请保持应用前台；离开此页仍继续，切到后台可能被 iOS 暂停。核验后可用其他 App 打开 IPA，或分享 / 存储到文件；不会绕过签名或自动安装。'
-              : _windows
-              ? 'Windows 包未签名：完整性校验不等同发布者签名。'
-              : 'Android 还需通过系统验签，并匹配当前实际安装证书。'}',
-      '下载并核验',
+      '${(release.assetForPlatform(_current!)!.bytes / (1024 * 1024)).toStringAsFixed(1)} MiB'
+          '${_ios ? '\n下载后核验 SHA-256，完成后交给安装工具。' : _windows ? '\nWindows 更新包未签名。' : ''}',
+      '下载',
       actionKey: 'app-update-download-confirm',
     );
     if (consent != true || !mounted || _releaseIssue(release) != null) return;
@@ -749,110 +746,6 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
     );
   }
 
-  Future<void> _showHistory() async {
-    final releases = _releases;
-    if (_locked || releases == null || releases.isEmpty) return;
-    final selected = await _prompt(
-      () => showModalBottomSheet<AppUpdateRelease>(
-        context: context,
-        isScrollControlled: true,
-        useSafeArea: true,
-        showDragHandle: true,
-        builder: (context) => SizedBox(
-          height: MediaQuery.sizeOf(context).height * 0.78,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  AppSpacing.md,
-                  0,
-                  AppSpacing.md,
-                  AppSpacing.sm,
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        '选择发布版本',
-                        style: Theme.of(context).textTheme.titleLarge,
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: '关闭版本列表',
-                      onPressed: () => Navigator.pop(context),
-                      icon: const Icon(Icons.close),
-                    ),
-                  ],
-                ),
-              ),
-              const Padding(
-                padding: EdgeInsets.symmetric(horizontal: AppSpacing.md),
-                child: Text('包含历史测试版。禁止版本降级，实际构建必须更高；下载后仍需完整核验。'),
-              ),
-              const SizedBox(height: AppSpacing.sm),
-              Expanded(
-                child: ListView.separated(
-                  padding: const EdgeInsets.all(AppSpacing.md),
-                  itemCount: releases.length,
-                  separatorBuilder: (_, _) =>
-                      const SizedBox(height: AppSpacing.xs),
-                  itemBuilder: (context, index) {
-                    final release = releases[index];
-                    final chosen = identical(release, _selected);
-                    return AppCard(
-                      key: ValueKey('app-update-release-${release.identity}'),
-                      onTap: () => Navigator.pop(context, release),
-                      child: Row(
-                        children: [
-                          Icon(
-                            chosen
-                                ? Icons.radio_button_checked
-                                : Icons.radio_button_unchecked,
-                            color: chosen
-                                ? Theme.of(context).colorScheme.primary
-                                : null,
-                          ),
-                          const SizedBox(width: AppSpacing.sm),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  release.versionLabel,
-                                  style: Theme.of(context).textTheme.titleSmall,
-                                ),
-                                Text(
-                                  '${release.prerelease ? '测试版 · ' : ''}${_releaseDate(release.publishedAt)}',
-                                ),
-                                Text(
-                                  _releaseIssue(release) ?? '可下载更新',
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (mounted && selected != null) {
-      setState(() {
-        _selected = selected;
-        _message = null;
-        _failed = false;
-        _retry = null;
-      });
-    }
-  }
-
   Future<void> _showNotes(AppUpdateRelease release) async {
     await _prompt(
       () => showDialog<void>(
@@ -923,43 +816,16 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
     final candidate = _candidate;
     final selected = _selected;
     final theme = Theme.of(context);
-    final latest = _releases?.firstOrNull;
-    final hasUpdate =
-        current != null && latest != null && latest.isNewerThan(current);
-    final status = _unsupportedPlatform
-        ? '请使用平台发布渠道'
-        : current == null
-        ? (_failed ? '当前版本暂时无法读取' : '正在了解当前版本')
-        : _releases == null
-        ? (_failed ? '未能确认是否有更新' : '尚未检查更新')
-        : latest == null
-        ? '暂时没有发布版本'
-        : hasUpdate
-        ? '有新版本等你体验'
-        : latest.fromIosFeed
-        ? '官方订阅近期未发现更新'
-        : '当前已是最新构建';
     final issue = selected == null ? null : _releaseIssue(selected);
     final notes = selected?.notes.trim() ?? '';
-    final downloadAsset = issue == null ? selected?.assets[_assetName] : null;
+    final canDownload = current != null && selected != null && issue == null;
     return PopScope(
       canPop: !_busy || _observingDownload,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _explainBusyBack();
       },
       child: Scaffold(
-        appBar: AppBar(
-          title: const Text('应用更新'),
-          actions: [
-            if (!_unsupportedPlatform)
-              IconButton(
-                key: const ValueKey('app-update-refresh-current'),
-                tooltip: '重新读取当前安装版本',
-                onPressed: _locked ? null : _loadCurrent,
-                icon: const Icon(Icons.refresh_rounded),
-              ),
-          ],
-        ),
+        appBar: AppBar(title: const Text('应用更新')),
         body: SafeArea(
           top: false,
           child: Align(
@@ -1101,275 +967,74 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(AppSpacing.sm),
-                              decoration: BoxDecoration(
-                                color: theme.colorScheme.primaryContainer,
-                                borderRadius: AppRadius.cardRadius,
-                              ),
-                              child: Icon(
-                                Icons.auto_stories_rounded,
-                                size: 36,
-                                color: theme.colorScheme.onPrimaryContainer,
-                              ),
-                            ),
-                            const SizedBox(width: AppSpacing.md),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'Triomi',
-                                    style: theme.textTheme.headlineSmall
-                                        ?.copyWith(
-                                          fontWeight: AppTypography.strong,
-                                        ),
-                                  ),
-                                  const SizedBox(height: AppSpacing.xxs),
-                                  Text(
-                                    _unsupportedPlatform
-                                        ? '此平台不支持应用内更新'
-                                        : current == null
-                                        ? '正在读取已安装版本…'
-                                        : '${current.version} · 构建 ${current.versionCode}'
-                                          '${current.iosRevision > 0 ? ' · 修订 ${current.iosRevision}' : ''}',
-                                    key: const ValueKey(
-                                      'app-update-installed-version',
-                                    ),
-                                    style: theme.textTheme.bodyMedium,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: AppSpacing.lg),
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Icon(
-                              _failed
-                                  ? Icons.info_outline_rounded
-                                  : hasUpdate
-                                  ? Icons.new_releases_outlined
-                                  : _releases == null
-                                  ? Icons.tips_and_updates_outlined
-                                  : Icons.verified_outlined,
-                              color: _failed
-                                  ? theme.colorScheme.error
-                                  : theme.colorScheme.primary,
-                            ),
-                            const SizedBox(width: AppSpacing.xs),
-                            Expanded(
-                              child: Text(
-                                status,
-                                style: theme.textTheme.titleMedium,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: AppSpacing.xs),
                         Text(
                           _unsupportedPlatform
-                              ? '请通过当前平台的发布渠道更新。'
-                              : latest?.fromIosFeed == true
-                              ? 'GitHub API 已限流，当前使用官方发布订阅，仅显示近期最新的 iOS 发布。'
-                              : '匿名查询官方 GitHub 发布，含测试版；不发送账号、Cookie 或令牌。',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
+                              ? '此平台不支持应用内更新'
+                              : current == null
+                              ? '当前版本'
+                              : '当前版本 ${current.version}'
+                                '${current.iosRevision > 0 ? ' · 修订 ${current.iosRevision}' : ''}',
+                          key: const ValueKey('app-update-installed-version'),
+                          style: theme.textTheme.titleMedium,
                         ),
-                        if (!_unsupportedPlatform &&
-                            (current == null || _supported)) ...[
-                          const SizedBox(height: AppSpacing.md),
-                          if (_releases == null &&
-                              candidate == null &&
-                              !_handedOff)
-                            FilledButton.icon(
-                              key: const ValueKey('app-update-check'),
-                              style: FilledButton.styleFrom(
-                                minimumSize: const Size(48, 48),
-                              ),
-                              onPressed: _locked ? null : _checkReleases,
-                              icon: const Icon(Icons.sync_rounded),
-                              label: const Text('检查更新'),
-                            )
-                          else
-                            OutlinedButton.icon(
-                              key: const ValueKey('app-update-check'),
-                              style: OutlinedButton.styleFrom(
-                                minimumSize: const Size(48, 48),
-                              ),
-                              onPressed: _locked ? null : _checkReleases,
-                              icon: const Icon(Icons.sync_rounded),
-                              label: const Text('再次检查更新'),
-                            ),
+                        if (!_unsupportedPlatform) ...[
+                          if (_releases?.firstOrNull?.fromIosFeed == true) ...[
+                            const Text('GitHub API 已限流，当前使用官方发布订阅。'),
+                            Text(canDownload ? '有新版本等你体验' : '官方订阅近期未发现更新'),
+                          ] else if (_releases?.isNotEmpty == true &&
+                              selected == null &&
+                              _message == null)
+                            const Text('没有可用更新')
+                          else if (_releases != null &&
+                              selected != null &&
+                              !canDownload &&
+                              _message == null)
+                            const Text('已是最新版本'),
+                          const SizedBox(height: AppSpacing.sm),
+                          OutlinedButton.icon(
+                            key: const ValueKey('app-update-check'),
+                            onPressed: _locked ? null : _checkReleases,
+                            icon: const Icon(Icons.sync_rounded),
+                            label: const Text('检查更新'),
+                          ),
                         ],
                       ],
                     ),
                   ),
-                  if (selected != null && !_unsupportedPlatform) ...[
-                    const SizedBox(height: AppSpacing.lg),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            identical(selected, latest) ? '最新发布' : '所选发布',
-                            style: theme.textTheme.titleSmall,
-                          ),
-                        ),
-                        TextButton.icon(
-                          key: const ValueKey('app-update-history'),
-                          style: TextButton.styleFrom(
-                            minimumSize: const Size(48, 48),
-                          ),
-                          onPressed: _locked ? null : _showHistory,
-                          icon: const Icon(Icons.history_rounded),
-                          label: const Text('其他版本'),
-                        ),
-                      ],
-                    ),
+                  if (selected != null &&
+                      (canDownload || notes.isNotEmpty)) ...[
+                    const SizedBox(height: AppSpacing.md),
                     AppCard(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Wrap(
-                            spacing: AppSpacing.xs,
-                            runSpacing: AppSpacing.xs,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              Text(
-                                selected.version,
-                                style: theme.textTheme.headlineSmall?.copyWith(
-                                  fontWeight: AppTypography.strong,
-                                ),
-                              ),
-                              if (selected.prerelease)
-                                const Chip(
-                                  label: Text('测试版'),
-                                  visualDensity: VisualDensity.compact,
-                                ),
-                            ],
+                          Text(
+                            canDownload ? selected.versionLabel : '更新内容',
+                            style: theme.textTheme.titleMedium,
                           ),
-                          if (selected.publishedAt.isNotEmpty ||
-                              (selected.iosRevision ?? 0) > 0)
-                            Text(
-                              [
-                                if (selected.publishedAt.isNotEmpty)
-                                  _releaseDate(selected.publishedAt),
-                                if ((selected.iosRevision ?? 0) > 0)
-                                  '修订 ${selected.iosRevision}',
-                              ].join(' · '),
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                          if (selected.name != selected.tag &&
-                              selected.name != selected.version) ...[
+                          if (notes.isNotEmpty) ...[
                             const SizedBox(height: AppSpacing.xs),
                             Text(
-                              selected.name,
-                              style: theme.textTheme.titleSmall,
+                              notes,
+                              maxLines: 5,
+                              overflow: TextOverflow.ellipsis,
                             ),
-                          ],
-                          if (issue != null) ...[
-                            const SizedBox(height: AppSpacing.sm),
-                            Text(issue, style: theme.textTheme.bodySmall),
-                          ],
-                          const SizedBox(height: AppSpacing.md),
-                          Text('更新内容', style: theme.textTheme.titleSmall),
-                          const SizedBox(height: AppSpacing.xs),
-                          Text(
-                            notes.isEmpty ? '此版本未提供更新说明。' : notes,
-                            maxLines: 5,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          if (notes.isNotEmpty)
                             Align(
                               alignment: Alignment.centerLeft,
-                              child: TextButton.icon(
-                                style: TextButton.styleFrom(
-                                  minimumSize: const Size(48, 48),
-                                ),
+                              child: TextButton(
                                 onPressed: _locked
                                     ? null
                                     : () => _showNotes(selected),
-                                icon: const Icon(Icons.article_outlined),
-                                label: const Text('完整更新说明'),
+                                child: const Text('完整更新说明'),
                               ),
                             ),
-                          if (downloadAsset case final asset?) ...[
-                            const SizedBox(height: AppSpacing.sm),
-                            Container(
-                              padding: const EdgeInsets.all(AppSpacing.sm),
-                              decoration: BoxDecoration(
-                                borderRadius: AppRadius.controlRadius,
-                                border: Border.all(
-                                  color: theme.colorScheme.outlineVariant,
-                                ),
-                              ),
-                              child: Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Icon(
-                                    _windows
-                                        ? Icons.desktop_windows_outlined
-                                        : _ios
-                                        ? Icons.phone_iphone_outlined
-                                        : Icons.android_rounded,
-                                    color: theme.colorScheme.primary,
-                                  ),
-                                  const SizedBox(width: AppSpacing.sm),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          _windows
-                                              ? 'Windows 完整更新包'
-                                              : _ios
-                                              ? 'iOS 独立更新包'
-                                              : 'Android 安装包',
-                                          style: theme.textTheme.titleSmall,
-                                        ),
-                                        Text(
-                                          '${(asset.bytes / 1024 / 1024).toStringAsFixed(1)} MiB · ${_ios
-                                              ? 'IPA + 修订清单，安装工具确认'
-                                              : _windows
-                                              ? 'ZIP + 成员清单，未签名'
-                                              : 'APK，核对实际安装签名'}',
-                                          style: theme.textTheme.bodySmall,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(height: AppSpacing.md),
-                            if (candidate == null)
-                              FilledButton(
-                                key: const ValueKey('app-update-download'),
-                                style: FilledButton.styleFrom(
-                                  minimumSize: const Size(48, 48),
-                                ),
-                                onPressed: _locked ? null : _downloadRelease,
-                                child: const Text('下载更新'),
-                              )
-                            else
-                              OutlinedButton(
-                                key: const ValueKey('app-update-download'),
-                                style: OutlinedButton.styleFrom(
-                                  minimumSize: const Size(48, 48),
-                                ),
-                                onPressed: _locked ? null : _downloadRelease,
-                                child: const Text('重新下载此版本'),
-                              ),
                           ],
+                          if (canDownload && candidate == null)
+                            FilledButton(
+                              key: const ValueKey('app-update-download'),
+                              onPressed: _locked ? null : _downloadRelease,
+                              child: const Text('下载更新'),
+                            ),
                         ],
                       ),
                     ),
@@ -1380,7 +1045,6 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
                       key: const ValueKey('app-update-local-packages'),
                       leading: const Icon(Icons.folder_open_outlined),
                       title: const Text('本地更新包'),
-                      subtitle: const Text('高级选项 · 仍需完整核验'),
                       childrenPadding: const EdgeInsets.all(AppSpacing.md),
                       children: [
                         if (_android)
@@ -1432,10 +1096,4 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
       ),
     );
   }
-}
-
-String _releaseDate(String value) {
-  final date = DateTime.tryParse(value)?.toLocal();
-  if (date == null) return '发布日期未提供';
-  return '${date.year} 年 ${date.month} 月 ${date.day} 日';
 }

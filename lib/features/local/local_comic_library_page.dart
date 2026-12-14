@@ -372,7 +372,6 @@ class _LocalComicLibraryPageState extends ConsumerState<LocalComicLibraryPage> {
                       child: EmptyStateView(
                         icon: Icons.menu_book_outlined,
                         title: '尚未导入本地漫画',
-                        message: '点击右下角「导入漫画」，选择漫画压缩包或图片目录。',
                       ),
                     ),
                   );

@@ -7,6 +7,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/theme/app_tokens.dart';
 import '../profile/backup_location_settings.dart';
 import '../profile/backup_page.dart';
+import '../profile/webdav_page.dart';
 import '../sources/sources_page.dart';
 import 'onboarding_controller.dart';
 import 'settings_controller.dart';
@@ -75,6 +76,9 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
     }
   }
 
+  Future<void> _openWebDav() => Navigator.of(context)
+      .push<void>(MaterialPageRoute(builder: (_) => const WebDavSyncPage()));
+
   @override
   Widget build(BuildContext context) {
     final brightness = switch (_mode) {
@@ -140,55 +144,71 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
                               const Text('卸载或清除应用数据前，请将备份导出到应用目录以外的位置。'),
                               const SizedBox(height: AppSpacing.md),
                               const BackupLocationSettings(),
+                              OutlinedButton.icon(
+                                onPressed: _saving ? null : _restoreBackup,
+                                icon: const Icon(Icons.restore_outlined),
+                                label: const Text('恢复本地备份'),
+                              ),
                               const SizedBox(height: AppSpacing.md),
                               _note(
                                 context,
-                                Icons.download_outlined,
-                                '下载与备份不同',
-                                defaultTargetPlatform == TargetPlatform.iOS
-                                    ? '下载由应用管理；清除数据或卸载前，请导出包含媒体的备份到已授权的外部目录。iOS不运行或恢复APK扩展。系统挂起应用时下载暂停，返回前台后继续；不承诺无限后台下载。'
-                                    : '日常下载由应用管理；清除应用数据或卸载前，请先导出包含媒体和漫画插件的本地备份。外部目录中的文件是否保留，由系统与卸载方式决定。',
+                                Icons.cloud_outlined,
+                                'WebDAV 备份（可选）',
+                                '在 NAS 或支持 WebDAV 的网盘创建应用专用密码，填写服务器地址、用户名和密码，保存并连接后即可上传备份。',
                               ),
                               const SizedBox(height: AppSpacing.sm),
-                              Text(
-                                '稍后可在「我的 → 备份与恢复」选择目录。',
-                                style: Theme.of(context).textTheme.bodySmall,
+                              OutlinedButton.icon(
+                                onPressed: _saving ? null : _openWebDav,
+                                icon: const Icon(Icons.settings_outlined),
+                                label: const Text('配置 WebDAV 备份'),
                               ),
                             ],
                             if (_step == 2) ...[
                               for (final (type, icon, label) in const [
-                                (MediaType.anime, Icons.live_tv_outlined, '番剧来源'),
-                                (MediaType.manga, Icons.collections_bookmark_outlined, '漫画来源'),
-                                (MediaType.novel, Icons.menu_book_outlined, '小说来源'),
+                                (
+                                  MediaType.anime,
+                                  Icons.live_tv_outlined,
+                                  '番剧来源',
+                                ),
+                                (
+                                  MediaType.manga,
+                                  Icons.collections_bookmark_outlined,
+                                  '漫画来源',
+                                ),
+                                (
+                                  MediaType.novel,
+                                  Icons.menu_book_outlined,
+                                  '小说来源',
+                                ),
                               ])
                                 ListTile(
                                   leading: Icon(icon),
                                   title: Text(label),
                                   trailing: const Icon(Icons.chevron_right),
-                                  onTap: _saving ? null : () => Navigator.of(context).push<void>(
-                                    MaterialPageRoute(builder: (_) => SourcesPage(initialType: type)),
-                                  ),
+                                  onTap: _saving
+                                      ? null
+                                      : () => Navigator.of(context).push<void>(
+                                          MaterialPageRoute(
+                                            builder: (_) =>
+                                                SourcesPage(initialType: type),
+                                          ),
+                                        ),
                                 ),
                               const SizedBox(height: AppSpacing.md),
-                              _note(
-                                context,
-                                Icons.cloud_sync_outlined,
-                                '账号与同步按需连接',
-                                'WebDAV 同步漫画与动画收藏及阅读位置；Bangumi 管理番剧收藏。小说书架请连接对应站点账号。',
-                              ),
-                              const SizedBox(height: AppSpacing.md),
-                              _note(
-                                context,
-                                Icons.notifications_outlined,
-                                '下载时再申请所需权限',
-                                '后台下载需要通知权限，开始下载时再授权。',
-                              ),
-                              const SizedBox(height: AppSpacing.md),
-                              OutlinedButton.icon(
-                                onPressed: _saving ? null : _restoreBackup,
-                                icon: const Icon(Icons.restore_outlined),
-                                label: const Text('已有备份？前往恢复'),
-                              ),
+                              if (defaultTargetPlatform == TargetPlatform.iOS)
+                                _note(
+                                  context,
+                                  Icons.download_outlined,
+                                  '下载与备份',
+                                  'iOS 下载可在应用前台运行，系统挂起时会暂停。请将备份导出到应用目录以外的位置。',
+                                )
+                              else if (defaultTargetPlatform == TargetPlatform.android)
+                                _note(
+                                  context,
+                                  Icons.notifications_outlined,
+                                  '下载时再申请所需权限',
+                                  '后台下载需要通知权限，开始下载时再授权。',
+                                ),
                             ],
                             if (_error != null) ...[
                               const SizedBox(height: AppSpacing.md),
@@ -300,8 +320,6 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
               '追番 · 漫画 · 小说',
               style: Theme.of(context).textTheme.titleMedium,
             ),
-            const SizedBox(height: AppSpacing.xs),
-            const Text('这是当前主题的实际预览，正文阅读偏好可在阅读器中单独调整。'),
             const SizedBox(height: AppSpacing.sm),
             Chip(
               avatar: Icon(

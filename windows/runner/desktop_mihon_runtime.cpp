@@ -292,17 +292,10 @@ std::wstring Quote(const std::wstring& value) {
   return result;
 }
 
-bool BundledPaths(const std::wstring& root, std::wstring* java, std::wstring* jar) {
-  if (!BundledJava(java)) return false;
-  // Dart reconstructs and verifies the compile-pinned upstream bytes here.
-  // The immutable install payload contains <=64MiB chunks, not a large member.
-  *jar = root + L"\\runtime\\suwayomi.jar";
-  for (const auto* path : {java, jar}) {
-    const DWORD attributes = GetFileAttributesW(path->c_str());
-    if (attributes == INVALID_FILE_ATTRIBUTES ||
-        (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) return false;
-  }
-  return true;
+bool BundledRuntimeFile(const std::wstring& path) {
+  const DWORD attributes = GetFileAttributesW(path.c_str());
+  return attributes != INVALID_FILE_ATTRIBUTES &&
+      !(attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
 }
 
 }  // namespace
@@ -526,12 +519,12 @@ bool DesktopMihonRuntime::Start(const std::string& text,
   Stop();
   std::wstring root;
   std::wstring java;
-  std::wstring jar;
 #if defined(TRIOMI_MIHON_ACCEPTANCE_BUILD)
   AcceptanceDirectoryPins pins;
   if (!PinAcceptanceRoot(requested, &pins.handles)) return false;
 #endif
-  if (!AbsoluteRoot(text, &root) || !BundledPaths(root, &java, &jar)) return false;
+  if (!AbsoluteRoot(text, &root) || !BundledJava(&java) ||
+      !BundledRuntimeFile(java)) return false;
 
   std::wstring command = Quote(java) + L" -Xmx384m -Djava.awt.headless=true " +
       Quote(L"-Dsuwayomi.tachidesk.config.server.rootDir=" + root);
@@ -544,13 +537,14 @@ bool DesktopMihonRuntime::Start(const std::string& text,
         L" " + Quote(L"-Dhttps.proxyPort=" + port) +
         L" " + Quote(L"-Dhttp.nonProxyHosts=127.*|localhost|[::1]");
   }
-  const std::wstring launcher =
-      java.substr(0, java.size() - std::wstring(L"java\\bin\\java.exe").size()) +
-      L"triomi-apk-inspector.jar";
-  const DWORD launcher_attributes = GetFileAttributesW(launcher.c_str());
-  if (launcher_attributes == INVALID_FILE_ATTRIBUTES ||
-      (launcher_attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) return false;
-  command += L" -cp " + Quote(launcher + L";" + jar) +
+  const auto payload =
+      java.substr(0, java.size() - std::wstring(L"java\\bin\\java.exe").size());
+  const auto launcher = payload + L"triomi-apk-inspector.jar";
+  const auto core = payload + L"suwayomi-core.jar";
+  const auto languages = payload + L"suwayomi-languages.jar";
+  if (!BundledRuntimeFile(launcher) || !BundledRuntimeFile(core) ||
+      !BundledRuntimeFile(languages)) return false;
+  command += L" -cp " + Quote(launcher + L";" + core + L";" + languages) +
       L" triomi.desktop.DesktopLauncher";
   // CreateJobObject's default security attributes do not permit inheritance.
   HANDLE job = KillOnCloseJob();

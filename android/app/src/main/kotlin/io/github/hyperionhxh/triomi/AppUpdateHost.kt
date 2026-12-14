@@ -60,6 +60,7 @@ class AppUpdateHost(private val activity: MainActivity, messenger: BinaryMesseng
                 result.success(true)
             }
             "current" -> work(result) { current() }
+            "supportedAbis" -> result.success(Build.SUPPORTED_ABIS.toList())
             "storageInfo" -> storageWork(result) { retention.storageInfo().asMap() }
             "maintainStorage" -> storageWork(result) { retention.maintain(clear = call.argument<Boolean>("clear") == true).asMap() }
             "pendingCandidate" -> work(result) {
@@ -248,6 +249,7 @@ class AppUpdateHost(private val activity: MainActivity, messenger: BinaryMesseng
             "version" to (info.versionName ?: ""), "signerSha256" to signer,
             "sha256" to fileHash(File(requireNotNull(info.applicationInfo).sourceDir)),
             "productionSigner" to (signer == PRODUCTION_SIGNER), "platform" to "android",
+            "androidAbis" to Build.SUPPORTED_ABIS.toList(),
         )
     }
 
@@ -414,7 +416,7 @@ class AppUpdateHost(private val activity: MainActivity, messenger: BinaryMesseng
         private val updateExecutor = Executors.newSingleThreadExecutor()
         const val REQUEST_INSTALL_APK = 8642
         const val MAX_APK_BYTES = 512L * 1024 * 1024
-        const val PRODUCTION_SIGNER = "9b474750e4c2af300eb5a0207bfb9e477030f22bb390a7da7a40d3854edec077"
+        const val PRODUCTION_SIGNER = "731ecd30238ecc5b58ab739df0022eb9e1d8ed9a8c30b731fc9409baf8adf309"
         private val HASH = Regex("^[a-f0-9]{64}$")
 
         fun verifiedSigner(file: File, platform: Int): String {

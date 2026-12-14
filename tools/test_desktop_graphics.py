@@ -8,7 +8,7 @@ import tempfile
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--java-home', required=True, type=Path)
-    parser.add_argument('--server-jar', required=True, type=Path)
+    parser.add_argument('--server-jar', required=True, help='Server classpath; semicolon-separated on Windows')
     parser.add_argument('--java', type=Path, help='Run checks with the packaged private Java image')
     parser.add_argument('--work-root', required=True, type=Path)
     args = parser.parse_args()

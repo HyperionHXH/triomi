@@ -602,7 +602,7 @@ void main() {
       );
       await pumpShelf(tester, sources: [source]);
       expect(find.textContaining('shelf offline'), findsOneWidget);
-      expect(find.textContaining('书架暂无收藏'), findsNothing);
+      expect(find.textContaining('登录站点同步收藏'), findsNothing);
       expect(source.remoteWrites, 0);
     },
   );

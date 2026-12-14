@@ -31,12 +31,6 @@ class LibraryCategoriesPage extends ConsumerWidget {
         error: (error, _) => Center(child: Text('分类加载失败：$error')),
         data: (data) => Column(
           children: [
-            const Padding(
-              padding: EdgeInsets.all(16),
-              child: Text(
-                '作品可属于多个手动分类。动态分类实时匹配本地缓存，无需来源在线。下列数量对应当前内容形态的全部收藏作品。',
-              ),
-            ),
             Expanded(
               child: data.categories.isEmpty
                   ? const Center(child: Text('尚无分类，点击「新建分类」'))
@@ -265,7 +259,7 @@ class _CategoryEditorState extends ConsumerState<_CategoryEditor> {
                 contentPadding: EdgeInsets.zero,
                 title: const Text('动态分类'),
                 value: _dynamic,
-                subtitle: const Text('根据本地规则实时匹配；不能手动加入或移除。创建后分类种类不变。'),
+                subtitle: const Text('按本地规则实时匹配；不能手动加入或移除。'),
                 onChanged: _saving || widget.category != null
                     ? null
                     : (value) => setState(() => _dynamic = value),

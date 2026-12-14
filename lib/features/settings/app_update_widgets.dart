@@ -327,7 +327,6 @@ Future<bool?> showAppUpdateReadyDialog(
 Future<bool?> showStartupUpdateDialog(
   BuildContext context, {
   required AppUpdateRelease release,
-  required bool windows,
 }) => showDialog<bool>(
   context: context,
   builder: (context) => Dialog(
@@ -359,27 +358,12 @@ Future<bool?> showStartupUpdateDialog(
             ),
             const SizedBox(height: 20),
             Text(
-              '有新版本可用',
+              '发现新版本 ${release.version}',
               style: Theme.of(context).textTheme.headlineSmall
                   ?.copyWith(fontWeight: FontWeight.w700),
             ),
-            const SizedBox(height: 6),
-            Text(
-              '${release.version}  ·  ${release.tag}',
-              style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                color: Theme.of(context).colorScheme.primary,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              '${release.iosOnly
-                  ? 'iOS'
-                  : windows
-                  ? 'Windows'
-                  : 'Android'} 更新已发布，可查看详情并下载。',
-              style: Theme.of(context).textTheme.bodyMedium,
-            ),
+            if ((release.iosRevision ?? 0) > 0)
+              Text('iOS 修订 ${release.iosRevision}'),
             if (release.notes.trim().isNotEmpty) ...[
               const SizedBox(height: 14),
               Container(
@@ -516,42 +500,12 @@ class _CandidateSummary extends StatelessWidget {
         _StatusHeading(
           icon: valid ? Icons.check_circle_outline : Icons.info_outline,
           title: valid ? '更新文件已就绪' : '不能安装此文件',
-          subtitle: _version(candidate.offered),
+          subtitle: '${_version(candidate.offered)} · ${_mib(candidate.bytes)}',
         ),
-        const SizedBox(height: AppSpacing.md),
-        Text(
-          '当前  ${_version(candidate.current)}',
-          style: Theme.of(context).textTheme.bodyMedium,
-        ),
-        const SizedBox(height: AppSpacing.xxs),
-        Text(
-          '更新至  ${_version(candidate.offered)}',
-          style: Theme.of(context).textTheme.titleSmall,
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        Text(_candidateExplanation(candidate)),
-        const SizedBox(height: AppSpacing.md),
-        Wrap(
-          spacing: AppSpacing.md,
-          runSpacing: AppSpacing.xxs,
-          children: [
-            Text(
-              candidate.offered.platform == 'windows'
-                  ? 'Windows ZIP'
-                  : candidate.offered.platform == 'android'
-                  ? 'Android APK'
-                  : candidate.offered.platform == 'ios'
-                  ? 'iOS IPA'
-                  : '更新文件',
-            ),
-            Text(_mib(candidate.bytes)),
-          ],
-        ),
-        const SizedBox(height: AppSpacing.xs),
-        Text(
-          '来源：${candidate.source}',
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
+        if (!valid) ...[
+          const SizedBox(height: AppSpacing.sm),
+          Text(_candidateExplanation(candidate)),
+        ],
       ],
     );
   }

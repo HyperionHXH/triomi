@@ -1873,14 +1873,18 @@ void main() {
       await tapText('下一步');
       expect(find.text('把备份留在安全的位置'), findsOneWidget);
       expect(find.textContaining('尚未授权：首次导出前').evaluate(), isNotEmpty);
+      expect(find.text('恢复本地备份'), findsOneWidget);
+      expect(find.text('配置 WebDAV 备份'), findsOneWidget);
       await screenshot(
         '08_onboarding_backup.png',
         AppRoutes.settings,
-        '新手备份步骤如实说明外部授权、卸载风险及私有下载与备份的区别',
+        '新手备份步骤提供外部目录授权、本地恢复和可选的 WebDAV 配置',
       );
       await tapText('下一步');
       expect(find.text('准备好开始阅读'), findsOneWidget);
-      expect(find.text('账号与同步按需连接'), findsOneWidget);
+      expect(find.text('番剧来源'), findsOneWidget);
+      expect(find.text('漫画来源'), findsOneWidget);
+      expect(find.text('小说来源'), findsOneWidget);
       expect(
         find.byType(EditableText),
         findsNothing,
@@ -1889,7 +1893,7 @@ void main() {
       await screenshot(
         '08_onboarding_no_account.png',
         AppRoutes.settings,
-        '新手最后一步无账号表单、不自动同步；只提供按需来源/恢复入口',
+        '新手最后一步提供来源配置，无账号表单或自动同步',
       );
       await tapText('完成设置');
       await until(

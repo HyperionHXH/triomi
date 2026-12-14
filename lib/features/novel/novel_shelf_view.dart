@@ -796,8 +796,8 @@ class _NovelShelfViewState extends ConsumerState<NovelShelfView> {
                         children: [
                           Text(
                             _downloaded
-                                ? '暂无可离线阅读的小说。下载章节正文与所需字体后显示在这里。'
-                                : '书架暂无收藏。在作品详情加入本机收藏，或通过右上角设置管理站点收藏。',
+                                ? '下载章节正文与所需字体后显示在这里。'
+                                : '书架暂无收藏。在作品详情加入本机收藏，或通过设置管理站点收藏。',
                           ),
                           if (!_downloaded) ...[
                             const SizedBox(height: 12),
@@ -922,10 +922,7 @@ class NovelExportChooser extends ConsumerWidget {
           ),
           const Padding(
             padding: EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-            child: Text(
-              '在详情选择章节缓存，或通过导出菜单导出 EPUB / TXT；'
-              '仅可导出有权限的正文，轻书架官方整书下载仍受站点权限限制。',
-            ),
+            child: Text('仅可导出有权限的正文；轻书架官方整书下载受站点权限限制。'),
           ),
           Expanded(
             child: books.when(
@@ -943,7 +940,7 @@ class NovelExportChooser extends ConsumerWidget {
                   ? const EmptyStateView(
                       icon: Icons.menu_book_outlined,
                       title: '还没有本地小说',
-                      message: '先从小说发现或搜索打开作品、收藏或阅读，再在作品详情缓存章节或导出。',
+                      message: '在作品详情缓存章节或导出后显示在这里。',
                     )
                   : ListView.builder(
                       itemCount: items.length,

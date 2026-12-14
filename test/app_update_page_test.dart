@@ -45,19 +45,24 @@ List<AppUpdateRelease> _releases(
           'draft': false,
           'prerelease': stableVersion == null,
           'published_at': '2026-10-18T10:00:00Z',
-          'body': notes ?? 'Release $code\n\n- Keep the complete release notes.',
+          'body':
+              notes ?? 'Release $code\n\n- Keep the complete release notes.',
           'assets': [
             if (!missing.contains(code))
               for (final name
                   in platform == 'android'
-                      ? ['triomi-android.apk']
+                      ? ['triomi-android.apk', 'SHA256SUMS.txt']
                       : platform == 'ios'
                       ? [
                           'Triomi-iOS-Unsigned.ipa',
                           'triomi-ios.update.json',
                           'SHA256SUMS.txt',
                         ]
-                      : ['triomi-windows.zip', 'triomi-windows.update.json'])
+                      : [
+                          'triomi-windows.zip',
+                          'triomi-windows.update.json',
+                          'SHA256SUMS.txt',
+                        ])
                 {
                   'name': name,
                   'state': 'uploaded',
@@ -424,10 +429,7 @@ void main() {
     tester,
   ) async {
     final release = _releases([169]).first;
-    for (final (size, windows) in [
-      (const Size(360, 640), false),
-      (const Size(1200, 800), true),
-    ]) {
+    for (final size in [const Size(360, 640), const Size(1200, 800)]) {
       await tester.binding.setSurfaceSize(size);
       Future<bool?>? choice;
       await tester.pumpWidget(
@@ -439,7 +441,6 @@ void main() {
                   onPressed: () => choice = showStartupUpdateDialog(
                     context,
                     release: release,
-                    windows: windows,
                   ),
                   child: const Text('open'),
                 ),
@@ -450,11 +451,7 @@ void main() {
       );
       await tester.tap(find.text('open'));
       await tester.pumpAndSettle();
-      expect(find.text('有新版本可用'), findsOneWidget);
-      expect(
-        find.textContaining(windows ? 'Windows' : 'Android'),
-        findsOneWidget,
-      );
+      expect(find.text('发现新版本 ${release.version}'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('app-startup-update-later')),
         findsOneWidget,
@@ -470,35 +467,30 @@ void main() {
     }
     await tester.binding.setSurfaceSize(null);
   });
+  testWidgets('shows the latest installable update without a version picker', (
+    tester,
+  ) async {
+    final stable = _releases([178], stableVersion: '0.13.0').single;
+    final legacy = _releases([163]).single;
+    final service = _UpdateService(available: [stable, legacy]);
+    await _open(tester, service);
+    await _tap(tester, 'app-update-check');
+    expect(find.text('0.13.0'), findsOneWidget);
+    expect(find.textContaining('null'), findsNothing);
+    await _tap(tester, 'app-update-download');
+    expect(
+      find.byKey(const ValueKey('app-update-download-confirm')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('null'), findsNothing);
+    expect(service.downloaded, isEmpty);
+    await _tap(tester, 'app-update-confirm-cancel');
+    expect(find.byKey(const ValueKey('app-update-history')), findsNothing);
+    expect(find.text('0.13.0'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
   testWidgets(
-    'stable release displays no invented build and retains selectable test history',
-    (tester) async {
-      final stable = _releases([178], stableVersion: '0.13.0').single;
-      final legacy = _releases([163]).single;
-      final service = _UpdateService(available: [stable, legacy]);
-      await _open(tester, service);
-      await _tap(tester, 'app-update-check');
-      expect(find.text('0.13.0'), findsOneWidget);
-      expect(find.textContaining('null'), findsNothing);
-      await _tap(tester, 'app-update-download');
-      expect(
-        find.byKey(const ValueKey('app-update-download-confirm')),
-        findsOneWidget,
-      );
-      expect(find.textContaining('null'), findsNothing);
-      expect(service.downloaded, isEmpty);
-      await _tap(tester, 'app-update-confirm-cancel');
-      await _tap(tester, 'app-update-history');
-      await _tap(tester, 'app-update-release-${legacy.identity}');
-      expect(find.text('0.11.0'), findsOneWidget);
-      await _tap(tester, 'app-update-history');
-      await _tap(tester, 'app-update-release-${stable.identity}');
-      expect(find.text('0.13.0'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    },
-  );
-  testWidgets(
-    'entry only reads installed identity and selecting an older release cannot download',
+    'entry reads installed identity and downloads only after an explicit check and consent',
     (tester) async {
       final service = _UpdateService();
       await _open(tester, service);
@@ -515,12 +507,7 @@ void main() {
             .onPressed,
         isNotNull,
       );
-      await _tap(tester, 'app-update-history');
-      await _tap(tester, 'app-update-release-0.11.0-test.159');
-      expect(find.byKey(const ValueKey('app-update-download')), findsNothing);
       expect(service.downloaded, isEmpty);
-      await _tap(tester, 'app-update-history');
-      await _tap(tester, 'app-update-release-0.11.0-test.163');
       await _download(tester);
       expect(service.downloaded, [163]);
       expect(service.handedOff, isEmpty);
@@ -538,52 +525,63 @@ void main() {
     await _open(tester, service);
     await _tap(tester, 'app-update-check');
     expect(find.byKey(const ValueKey('app-update-download')), findsNothing);
-    await _tap(tester, 'app-update-history');
-    await _tap(tester, 'app-update-release-0.11.0-test.162');
-    expect(find.byKey(const ValueKey('app-update-download')), findsNothing);
+    expect(find.text('新版本暂未提供适配此设备的更新包。'), findsOneWidget);
     expect(service.downloaded, isEmpty);
     expect(service.permissionReads, 0);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('current stable release keeps its notes without a download action', (
-    tester,
-  ) async {
-    final notes = List.generate(12, (index) => '更新事项 ${index + 1}').join('\n');
-    final service = _UpdateService(
-      available: _releases([162], stableVersion: '0.11.0', notes: notes),
-    );
-    await _open(tester, service);
-    await _tap(tester, 'app-update-check');
-    expect(find.text('当前已是最新构建'), findsOneWidget);
-    expect(find.text('最新发布'), findsOneWidget);
-    expect(find.byKey(const ValueKey('app-update-download')), findsNothing);
-    expect(tester.widget<Text>(find.text(notes)).maxLines, 5);
-    await tester.tap(await _reveal(tester, find.text('完整更新说明')));
-    await tester.pumpAndSettle();
-    final detail = find.descendant(
-      of: find.byType(AlertDialog),
-      matching: find.byType(SelectableText),
-    );
-    expect(tester.widget<SelectableText>(detail).data, notes);
-    expect(service.downloaded, isEmpty);
-  });
+  testWidgets(
+    'current stable release keeps its notes without a download action',
+    (tester) async {
+      final notes = List.generate(
+        12,
+        (index) => '更新事项 ${index + 1}',
+      ).join('\n');
+      final service = _UpdateService(
+        available: _releases([162], stableVersion: '0.11.0', notes: notes),
+      );
+      await _open(tester, service);
+      await _tap(tester, 'app-update-check');
+      expect(find.text('已是最新版本'), findsOneWidget);
+      expect(find.text('更新内容'), findsOneWidget);
+      expect(find.byKey(const ValueKey('app-update-download')), findsNothing);
+      expect(tester.widget<Text>(find.text(notes)).maxLines, 5);
+      await tester.tap(await _reveal(tester, find.text('完整更新说明')));
+      await tester.pumpAndSettle();
+      final detail = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(SelectableText),
+      );
+      expect(tester.widget<SelectableText>(detail).data, notes);
+      expect(service.downloaded, isEmpty);
+    },
+  );
 
-  testWidgets('a newer Windows revision can update at the same version and build', (
-    tester,
-  ) async {
-    final offer = _releases([162], platform: 'windows', stableVersion: '0.11.0')
-        .single
-        .withWindowsManifest(1, 162);
-    final service = _UpdateService(platform: 'windows', available: [offer]);
-    await _open(tester, service);
-    await _tap(tester, 'app-update-check');
-    final download = await _reveal(tester, find.byKey(const ValueKey('app-update-download')));
-    await tester.tap(download);
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('app-update-download-confirm')), findsOneWidget);
-    expect(service.tokens, isEmpty);
-  });
+  testWidgets(
+    'a newer Windows revision can update at the same version and build',
+    (tester) async {
+      final offer = _releases(
+        [162],
+        platform: 'windows',
+        stableVersion: '0.11.0',
+      ).single.withWindowsManifest(1, 162);
+      final service = _UpdateService(platform: 'windows', available: [offer]);
+      await _open(tester, service);
+      await _tap(tester, 'app-update-check');
+      final download = await _reveal(
+        tester,
+        find.byKey(const ValueKey('app-update-download')),
+      );
+      await tester.tap(download);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('app-update-download-confirm')),
+        findsOneWidget,
+      );
+      expect(service.tokens, isEmpty);
+    },
+  );
 
   testWidgets(
     'failed release query only retries after another explicit action',
@@ -1202,7 +1200,7 @@ void main() {
               find.byKey(const ValueKey('app-update-installed-version')),
             )
             .data,
-        contains('163'),
+        '当前版本 0.11.0',
       );
       expect(find.byType(AppUpdateHandoffView), findsOneWidget);
       expect(service.handedOff, hasLength(1));
@@ -1279,7 +1277,7 @@ void main() {
   );
 
   testWidgets(
-    'retained candidate remains the visible operation target after selecting an older release',
+    'retained candidate remains the install target after checking again',
     (tester) async {
       final permission = Completer<bool>();
       final launch = Completer<void>();
@@ -1294,8 +1292,8 @@ void main() {
       await _tap(tester, 'app-update-check');
       await _download(tester);
       await _tap(tester, 'app-update-ready-later');
-      await _tap(tester, 'app-update-history');
-      await _tap(tester, 'app-update-release-${olderRelease.identity}');
+      service.available = [olderRelease];
+      await _tap(tester, 'app-update-check');
       await _tap(tester, 'app-update-ready-install');
       final confirm = await _reveal(
         tester,
@@ -1320,14 +1318,15 @@ void main() {
         tester.widget<AppUpdateTransferView>(transfer).versionLabel,
         contains('${retained.offered.versionCode}'),
       );
-      expect(service.handedOff, [retained]);
+      expect(service.handedOff.single.path, retained.path);
+      expect(service.handedOff.single.offered.sha256, retained.offered.sha256);
       launch.complete();
       await tester.pumpAndSettle();
       await _reveal(tester, find.byType(AppUpdateHandoffView));
       expect(service.downloaded, [offeredRelease.advertisedBuild]);
-      expect(service.handedOff, [retained]);
+      expect(service.handedOff, hasLength(1));
       await tester.pumpWidget(const SizedBox.shrink());
-      expect(service.discarded, [retained]);
+      expect(service.discarded.single.path, retained.path);
     },
   );
 }

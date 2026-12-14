@@ -17,6 +17,7 @@ import '../../core/widgets/page_scaffold.dart';
 import '../library/data/library_auto_sync.dart';
 import '../library/data/library_providers.dart';
 import '../library/data/library_webdav_sync.dart';
+import '../settings/settings_controller.dart';
 import 'backup_restore_dialog.dart';
 import 'data/sync_providers.dart';
 import 'data/webdav_backup_operation.dart';
@@ -363,6 +364,8 @@ class _WebDavSyncPageState extends ConsumerState<WebDavSyncPage> {
             expectedHash: preview.byteHash,
           );
       ref.invalidate(libraryByTypeProvider);
+      ref.invalidate(inLibraryProvider);
+      ref.invalidate(appearanceProvider);
       ref.invalidate(libraryCategoriesForTypeProvider);
       ref.invalidate(historyProvider);
       ref.invalidate(sourcesProvider);
@@ -476,10 +479,7 @@ class _WebDavSyncPageState extends ConsumerState<WebDavSyncPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  '收藏与历史同步',
-                  style: Theme.of(context).textTheme.titleSmall,
-                ),
+                Text('收藏与历史同步', style: Theme.of(context).textTheme.titleSmall),
                 const Text('在设备间同步漫画和番剧的收藏与进度。'),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
@@ -535,7 +535,8 @@ class _WebDavSyncPageState extends ConsumerState<WebDavSyncPage> {
                   value: _includeDownloadedMedia,
                   onChanged: _busy
                       ? null
-                      : (value) => setState(() => _includeDownloadedMedia = value),
+                      : (value) =>
+                            setState(() => _includeDownloadedMedia = value),
                   title: const Text('包含下载媒体'),
                 ),
                 if (backup.phase != WebDavBackupPhase.idle) ...[

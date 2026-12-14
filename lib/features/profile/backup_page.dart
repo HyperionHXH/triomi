@@ -95,8 +95,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
                 Text('导出备份', style: Theme.of(context).textTheme.titleSmall),
                 const SizedBox(height: AppSpacing.xs),
                 Text(
-                  '包含收藏、进度、历史、正文、本地小说文件、下载、封面和插件；需额外临时空间。'
-                  '不含账号凭据和插件信任。',
+                  '完整备份包含下载和已导入的本地作品。外部漫画目录请另行复制，账号需重新登录。',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 SwitchListTile(
@@ -450,6 +449,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
       // 导入写的是数据库，书架/历史是内存里的 AsyncNotifier：不刷新就要
       // 重启才看得到。
       ref.invalidate(libraryByTypeProvider);
+      ref.invalidate(inLibraryProvider);
       ref.invalidate(appearanceProvider);
       ref.invalidate(libraryCategoriesForTypeProvider);
       ref.invalidate(historyProvider);
@@ -461,7 +461,9 @@ class _BackupPageState extends ConsumerState<BackupPage> {
             '导入完成：作品 ${summary.items}、书架 ${summary.libraryEntries}、'
             '历史 ${summary.historyEntries}、目录 ${summary.cachedChapters}、'
             '封面 ${summary.covers}、完整媒体 ${summary.downloadedMedia}、部分下载 ${summary.partialDownloads}（暂停）、'
-            '本地小说 ${summary.localNovels} 本、规则 ${summary.sourceRules}（停用）、不兼容规则 ${summary.unsupportedSourceRules}（未恢复代码，请从目录安装）、APK ${summary.apkPackages}（待确认）、设置 ${summary.settings}';
+            '本地小说 ${summary.localNovels} 本、规则 ${summary.sourceRules}（停用）、'
+            '不兼容规则 ${summary.unsupportedSourceRules}（未恢复代码，请从目录安装）、'
+            'APK ${summary.apkPackages}（待确认）、设置 ${summary.settings}';
       });
       final remove = await confirmDeleteRestoredBackup(
         context,
