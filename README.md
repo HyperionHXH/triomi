@@ -12,11 +12,14 @@ Triomi 是一款开源聚合客户端。三个工作区各自提供搜索、收�
 
 | 平台 | 安装包 | 安装方式 |
 | --- | --- | --- |
-| Android 7.0+ | [APK](https://github.com/HyperionHXH/triomi/releases/latest/download/triomi-android.apk) | 下载后打开 APK，按系统提示安装。 |
+| Android 7.0+ | [ARM64](https://github.com/HyperionHXH/triomi/releases/latest/download/triomi-android-arm64-v8a.apk) · [通用 APK](https://github.com/HyperionHXH/triomi/releases/latest/download/triomi-android.apk) | 一加 11 等大多数现代手机选 ARM64。不确定选通用版。 |
+| Android 7.0+ | [ARM 32 位](https://github.com/HyperionHXH/triomi/releases/latest/download/triomi-android-armeabi-v7a.apk) · [x86_64](https://github.com/HyperionHXH/triomi/releases/latest/download/triomi-android-x86_64.apk) | 32 位 Android 选 ARM 32 位。Intel 设备或 x86_64 模拟器选 x86_64。 |
 | Windows x64 | [MSI 安装版](https://github.com/HyperionHXH/triomi/releases/latest/download/triomi-windows.msi) | 运行安装程序，从开始菜单打开 Triomi。 |
 | Windows x64 | [ZIP 便携版](https://github.com/HyperionHXH/triomi/releases/latest/download/triomi-windows.zip) | 解压整个压缩包，在解压目录运行 `triomi.exe`。 |
 
 Windows 两种包任选其一，均包含漫画扩展所需的兼容运行时。Windows 安装包可能提示未知发布者，可用 [SHA-256 校验文件](https://github.com/HyperionHXH/triomi/releases/latest/download/SHA256SUMS.txt) 核对下载。历史版本与更新记录见 [Releases](https://github.com/HyperionHXH/triomi/releases)。
+
+使用 ADB 时可运行 `adb shell getprop ro.product.cpu.abilist` 确认设备架构。应用内更新会自动选择适配设备的包，旧版本发布仅有通用包时会使用通用包。
 
 > Android 构建号 165 及更早的旧版使用不同签名。迁移前先在「我的 → 备份与恢复」导出备份，复制到应用目录之外并确认可恢复，再卸载旧版。同签名的正式版可覆盖升级。
 

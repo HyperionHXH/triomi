@@ -272,6 +272,54 @@ void main() {
     );
     expect(newestAppUpdateRelease(windows, [windowsPackage]), windowsPackage);
   });
+  test('architecture updates use device ABI order and fall back to the universal APK', () {
+    const arm64 = 'triomi-android-arm64-v8a.apk';
+    const arm = 'triomi-android-armeabi-v7a.apk';
+    const intel = 'triomi-android-x86_64.apk';
+    const universal = 'triomi-android.apk';
+    final full = _parse(
+      _taggedRelease(
+        'v0.20.0',
+        assets: [
+          for (final name in [universal, arm, intel, arm64, 'SHA256SUMS.txt'])
+            _asset(name),
+        ],
+      ),
+    );
+    final intelOnly = _parse(
+      _taggedRelease(
+        'v0.21.0',
+        assets: [_asset(intel), _asset('SHA256SUMS.txt')],
+      ),
+    );
+    final legacy = _parse(
+      _taggedRelease(
+        'v0.19.0',
+        assets: [_asset(universal), _asset('SHA256SUMS.txt')],
+      ),
+    );
+    AppUpdateInfo device(List<String> abis) => AppUpdateInfo.fromMap({
+      'packageName': 'io.github.hyperionhxh.triomi',
+      'versionCode': 236,
+      'version': '0.18.0',
+      'sha256': _hash,
+      'platform': 'android',
+      'androidAbis': abis,
+    });
+    final phone = device(['arm64-v8a', 'armeabi-v7a']);
+    expect(full.assetForPlatform(phone)?.name, arm64);
+    expect(full.assetForPlatform(device(['armeabi-v7a']))?.name, arm);
+    expect(full.assetForPlatform(device(['x86_64', 'arm64-v8a']))?.name, intel);
+    expect(full.assetForPlatform(device(['riscv64']))?.name, universal);
+    expect(full.assetForPlatform(device([]))?.name, universal);
+    expect(legacy.assetForPlatform(phone)?.name, universal);
+    expect(intelOnly.assetForPlatform(phone), isNull);
+    expect(newestAppUpdateRelease(phone, [legacy, intelOnly, full]), full);
+    expect(
+      newestAppUpdateRelease(device(['x86_64']), [full, intelOnly]),
+      intelOnly,
+    );
+  });
   test('stable startup selection skips incomplete assets and prefers stable over matching test history', () {
     const android = AppUpdateInfo(
       packageName: 'io.github.hyperionhxh.triomi',

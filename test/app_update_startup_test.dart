@@ -365,7 +365,7 @@ void main() {
       await tester.tap(check);
       await tester.pumpAndSettle();
       expect(manual.transport.requests, [Uri.parse(appUpdateReleasesApi)]);
-      expect(find.textContaining('172'), findsWidgets);
+      expect(find.byKey(const ValueKey('app-update-download')), findsOneWidget);
       expect(preferences.automaticAppUpdateCheckEnabled, isFalse);
       await tester.pumpWidget(const SizedBox.shrink());
     },

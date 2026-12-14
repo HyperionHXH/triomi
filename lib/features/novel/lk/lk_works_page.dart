@@ -100,7 +100,6 @@ class _LkWorksPageState extends ConsumerState<LkWorksPage> {
                   ? EmptyStateView(
                       icon: Icons.library_books_outlined,
                       title: '还没有发布作品',
-                      message: '在轻之国度发布的内容会显示在这里',
                     )
                   : _ListView(
                       controller: _scrollController,

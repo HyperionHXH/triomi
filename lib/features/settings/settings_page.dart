@@ -157,7 +157,7 @@ class SettingsPage extends ConsumerWidget {
               ),
               ListTile(
                 leading: const Icon(Icons.system_update_outlined),
-                title: const Text('版本管理与应用更新'),
+                title: const Text('应用更新'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.push(
                   context,

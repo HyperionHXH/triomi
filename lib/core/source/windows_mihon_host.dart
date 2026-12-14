@@ -204,48 +204,77 @@ class WindowsMihonHost {
     }
     final metadata = jsonDecode(await provenanceFile.readAsString()) as Map;
     final server = metadata['suwayomi'] as Map;
-    if (server['sha256'] != _serverHash) throw StateError('桌面扩展运行时版本不匹配');
+    if (metadata['format'] != 2 || server['sha256'] != _serverHash) {
+      throw StateError('桌面扩展运行时版本不匹配，请完整安装新版 Windows 包');
+    }
     final launcher = File(p.join(_payload.path, 'triomi-apk-inspector.jar'));
     if (metadata['launcherSourceSha256'] is! String ||
         !await launcher.exists() ||
         await _hash(launcher) != metadata['inspectorJarSha256']) {
       throw StateError('桌面扩展启动器缺失或损坏，请完整安装新版 Windows 包');
     }
-    final output = File(p.join(_root.path, 'runtime', 'suwayomi.jar'));
-    if (await output.exists() && await _hash(output) == _serverHash) return;
-    await output.parent.create(recursive: true);
-    final temporary = File('${output.path}.part');
-    final writer = await temporary.open(mode: FileMode.write);
-    try {
-      for (final raw in server['parts'] as List) {
-        final part = Map<String, Object?>.from(raw as Map);
-        final name = '${part['file']}';
-        if (p.basename(name) != name ||
-            !RegExp(r'^suwayomi\.jar\.part\d+$').hasMatch(name)) {
-          throw const FormatException('桌面运行时分片路径无效');
-        }
-        final input = File(p.join(_payload.path, name));
-        if (await input.length() != part['size'] ||
-            await _hash(input) != part['sha256']) {
-          throw StateError('桌面扩展运行时文件损坏，请重新下载完整Windows包');
-        }
-        await for (final bytes in input.openRead()) {
-          await writer.writeFrom(bytes);
-        }
+    final apksig = File(p.join(_payload.path, 'apksig.jar'));
+    if (!await apksig.exists() ||
+        await _hash(apksig) !=
+            'c070ed1394629d74641aa0906f60b2ffa1ee77e6366a1f93437f59717b1aeb89') {
+      throw StateError('扩展签名校验组件损坏，请重新安装 Windows 包');
+    }
+    final jars = server['jars'] as List;
+    if (jars.length != _serverJars.length) {
+      throw const FormatException('桌面扩展运行时清单无效');
+    }
+    for (var i = 0; i < _serverJars.length; i++) {
+      final entry = jars[i] as Map;
+      final name = _serverJars[i];
+      final file = File(p.join(_payload.path, name));
+      if (entry['file'] != name ||
+          await FileSystemEntity.type(file.path, followLinks: false) !=
+              FileSystemEntityType.file ||
+          await file.length() != entry['size'] ||
+          await _hash(file) != entry['sha256']) {
+        throw StateError('桌面扩展运行时损坏，请重新安装 Windows 包');
       }
-    } finally {
-      await writer.close();
     }
-    if (await _hash(temporary) != _serverHash) {
-      await temporary.delete();
-      throw StateError('桌面扩展运行时校验失败');
-    }
-    if (await output.exists()) await output.delete();
-    await temporary.rename(output.path);
   }();
 
+  static const _serverJars = ['suwayomi-core.jar', 'suwayomi-languages.jar'];
   String get _java => p.join(_payload.path, 'java', 'bin', 'java.exe');
-  String get _server => p.join(_root.path, 'runtime', 'suwayomi.jar');
+
+  Future<void> _removeLegacyRuntime() async {
+    // Old portable upgrades overlay existing files. Clean only exact known
+    // runtime bytes after starting the replacement under the host lock.
+    final obsolete = [
+      (p.join(_root.path, 'runtime', 'suwayomi.jar'), 182952426, _serverHash),
+      (
+        p.join(_payload.path, 'suwayomi.jar.part0'),
+        67108864,
+        '8025bc711ab68ff67b45e4448bbccc0003e167143f617bb7e1787bc1ea762a7c',
+      ),
+      (
+        p.join(_payload.path, 'suwayomi.jar.part1'),
+        67108864,
+        '179a2dc978c90d7567fd41d7dad961dbbb1d5c7c67bf1234d3cf070c55f36cc6',
+      ),
+      (
+        p.join(_payload.path, 'suwayomi.jar.part2'),
+        48734698,
+        '3ba9a9d8a2a28e77dd0dd810da2b88329c54ddd19550c1f7ad2b047587030a88',
+      ),
+    ];
+    for (final (path, size, digest) in obsolete) {
+      try {
+        final file = File(path);
+        if (await FileSystemEntity.type(path, followLinks: false) ==
+                FileSystemEntityType.file &&
+            await file.length() == size &&
+            await _hash(file) == digest) {
+          await file.delete();
+        }
+      } on FileSystemException {
+        // A lock or a read-only installation can defer cleanup to another start.
+      }
+    }
+  }
 
   Future<Map<String, Object?>> _inspect(
     String path,
@@ -264,7 +293,7 @@ class WindowsMihonHost {
       '-cp',
       [
         p.join(_payload.path, 'triomi-apk-inspector.jar'),
-        _server,
+        for (final name in _serverJars) p.join(_payload.path, name),
         p.join(_payload.path, 'apksig.jar'),
       ].join(';'),
       'triomi.desktop.ApkInspector',
@@ -524,6 +553,7 @@ class WindowsMihonHost {
         cache: Directory(p.join(_root.path, 'image-cache')),
       );
       await _reconcile(client);
+      await _removeLegacyRuntime();
       return client;
     } catch (_) {
       await _channel.invokeMethod<Object?>('desktopMihonStop');

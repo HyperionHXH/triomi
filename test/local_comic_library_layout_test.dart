@@ -52,20 +52,8 @@ void main() {
           expect(tester.widget<Text>(emptyText).textAlign, TextAlign.center);
           final actionRect = tester.getRect(find.byType(FloatingActionButton));
           expect(rect.bottom, lessThanOrEqualTo(actionRect.top));
-          await tester.drag(
-            find.byType(CustomScrollView),
-            Offset(0, -scenario.size.height),
-          );
-          await tester.pumpAndSettle();
-          final message = find.textContaining('点击右下角');
-          final messageRect = tester.getRect(message);
-          expect(messageRect.left, greaterThanOrEqualTo(24));
-          expect(
-            messageRect.right,
-            lessThanOrEqualTo(scenario.size.width - 24),
-          );
-          expect(messageRect.top, greaterThanOrEqualTo(0));
-          expect(messageRect.bottom, lessThanOrEqualTo(actionRect.top));
+          expect(find.text('导入漫画').hitTestable(), findsOneWidget);
+          expect(find.textContaining('点击右下角'), findsNothing);
           expect(tester.takeException(), isNull);
         } finally {
           await tester.pumpWidget(const SizedBox());

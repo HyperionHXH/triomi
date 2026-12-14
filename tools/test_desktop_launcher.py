@@ -10,7 +10,7 @@ import urllib.error
 import urllib.request
 
 
-def verify_startup(java: Path, server: Path, launcher: Path, work: Path):
+def verify_startup(java: Path, server: str, launcher: Path, work: Path):
     with tempfile.TemporaryDirectory(prefix='desktop-startup-', dir=work) as temporary:
         root = Path(temporary)
         with socket.socket() as reservation:
@@ -69,7 +69,7 @@ def verify_startup(java: Path, server: Path, launcher: Path, work: Path):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--java', type=Path, required=True)
-    parser.add_argument('--server-jar', type=Path, required=True)
+    parser.add_argument('--server-jar', required=True, help='Server classpath; semicolon-separated on Windows')
     parser.add_argument('--launcher-jar', type=Path, required=True)
     parser.add_argument('--work-root', type=Path, required=True)
     parser.add_argument('--attempts', type=int, default=2)
@@ -77,6 +77,6 @@ if __name__ == '__main__':
     assert args.attempts > 0
     args.work_root.mkdir(parents=True, exist_ok=True)
     for attempt in range(args.attempts):
-        verify_startup(args.java.resolve(), args.server_jar.resolve(),
+        verify_startup(args.java.resolve(), args.server_jar,
                        args.launcher_jar.resolve(), args.work_root.resolve())
         print(f'Fresh desktop runtime startup {attempt + 1}/{args.attempts}: PASS')

@@ -235,7 +235,6 @@ class _NovelDiscoveryViewState extends ConsumerState<NovelDiscoveryView> {
       return EmptyStateView(
         icon: Icons.menu_book_outlined,
         title: '暂无已启用的小说发现来源',
-        message: '启用轻之国度或轻书架后浏览各站真实频道。',
         action: Wrap(
           alignment: WrapAlignment.center,
           spacing: 8,

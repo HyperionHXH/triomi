@@ -31,7 +31,7 @@ LICENSE_SHA256 = '3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d
 MODULES = ('java.se,jdk.unsupported,jdk.crypto.ec,jdk.zipfs,jdk.charsets,'
            'jdk.localedata,jdk.net,jdk.management,jdk.security.auth,'
            'jdk.httpserver,jdk.naming.dns,jdk.naming.rmi')
-SERVER_PART_BYTES = 64 * 1024 * 1024
+JAR_LIMIT = 128 * 1024 * 1024
 
 
 def sha256(path: Path) -> str:
@@ -82,28 +82,37 @@ def extract_notices(jar: Path, target: Path) -> list[dict[str, str]]:
     return records
 
 
-def split_server(server: Path, stage: Path) -> list[dict[str, str | int]]:
-    # Keep the updater's existing 128MiB per-member ceiling unchanged. Concatenating
-    # these bounded chunks reproduces the exact, unmodified, hash-pinned JAR.
-    parts = []
-    with server.open('rb') as source:
-        remaining = server.stat().st_size
-        while remaining:
-            name = f'suwayomi.jar.part{len(parts)}'
-            size = min(remaining, SERVER_PART_BYTES)
-            digest = hashlib.sha256()
-            with (stage / name).open('wb') as target:
-                unwritten = size
-                while unwritten:
-                    chunk = source.read(min(unwritten, 1024 * 1024))
-                    if not chunk:
-                        raise ValueError('Truncated server cache while splitting')
-                    target.write(chunk)
-                    digest.update(chunk)
-                    unwritten -= len(chunk)
-            parts.append({'file': name, 'size': size, 'sha256': digest.hexdigest()})
-            remaining -= size
-    return parts
+def package_server(server: Path, stage: Path) -> list[Path]:
+    # This host has no Android system UI. Keep the Android resource table,
+    # fonts and extension dependencies, but omit the system wallpaper images.
+    jars = [stage / 'suwayomi-core.jar', stage / 'suwayomi-languages.jar']
+    with zipfile.ZipFile(server) as source, \
+         zipfile.ZipFile(jars[0], 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as core, \
+         zipfile.ZipFile(jars[1], 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as languages:
+        manifest = 'META-INF/MANIFEST.MF'
+        languages.writestr(zipfile.ZipInfo(manifest), b'Manifest-Version: 1.0\r\nMulti-Release: true\r\n\r\n')
+        seen = set()
+        for entry in source.infolist():
+            name = entry.filename
+            if (name == 'WebUI.zip' or
+                    re.fullmatch(r'res/drawable[^/]*/default_wallpaper\.png', name) or
+                    name.startswith(('native/Linux/', 'native/Mac/', 'native/Windows/x86/')) or
+                    (name.startswith('com/sun/jna/') and name.endswith(('.so', '.dylib', '.jnilib'))) or
+                    (name.startswith('jni/') and name.endswith(('.so', '.dylib')))):
+                continue
+            # Upstream's shadow JAR contains duplicate notices. Keep Java's
+            # last-entry lookup semantics, and ship all notices separately.
+            if name in seen:
+                continue
+            seen.add(name)
+            logical_name = re.sub(r'^META-INF/versions/\d+/', '', name)
+            output = languages if logical_name.startswith(('org/graalvm/', 'com/oracle/', 'com/ibm/')) else core
+            # Exposed discovers migrations by locating the package directory
+            # in the archive before enumerating its classes.
+            output.writestr(zipfile.ZipInfo(name), source.read(name), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+    if any(jar.stat().st_size > JAR_LIMIT for jar in jars):
+        raise ValueError('Suwayomi JAR exceeds the Windows updater member limit')
+    return jars
 
 
 def prepare(args: argparse.Namespace) -> None:
@@ -138,6 +147,10 @@ def prepare(args: argparse.Namespace) -> None:
         subprocess.run([str(java_home / 'bin/jlink.exe'), '--module-path', str(java_home / 'jmods'),
                         '--add-modules', MODULES, '--strip-debug', '--no-header-files',
                         '--no-man-pages', '--compress=2', '--output', str(stage / 'java')], check=True)
+        # Native compilation import libraries are unused by java.exe. The
+        # Windows runtime DLLs themselves stay in the image.
+        for name in ('jvm.lib', 'jawt.lib'):
+            (stage / 'java' / 'lib' / name).unlink(missing_ok=True)
         # MSI/update manifests intentionally reject symlinks. Materialize any JDK
         # legal-document links while preserving their content in the image.
         for path in (stage / 'java').rglob('*'):
@@ -145,10 +158,12 @@ def prepare(args: argparse.Namespace) -> None:
                 content = path.read_bytes()
                 path.unlink()
                 path.write_bytes(content)
+        jars = package_server(server, stage)
+        server_classpath = os.pathsep.join(map(str, jars))
         classes = work / 'classes'
         classes.mkdir()
         subprocess.run([str(java_home / 'bin/javac.exe'), '--release', '21', '-encoding', 'UTF-8',
-                        '-cp', os.pathsep.join((str(server), str(apksig))), '-d', str(classes),
+                        '-cp', os.pathsep.join((server_classpath, str(apksig))), '-d', str(classes),
                         *[str(path) for path in sorted((ROOT / 'tools/desktop').rglob('*.java'))]], check=True)
         inspector = stage / 'triomi-apk-inspector.jar'
         subprocess.run([str(java_home / 'bin/jar.exe'), '--create', '--file', str(inspector),
@@ -156,20 +171,19 @@ def prepare(args: argparse.Namespace) -> None:
         subprocess.run([
             sys.executable, str(ROOT / 'tools/test_desktop_graphics.py'),
             '--java-home', str(java_home), '--java', str(stage / 'java/bin/java.exe'),
-            '--server-jar', str(server), '--work-root', str(work / 'graphics-check'),
+            '--server-jar', server_classpath, '--work-root', str(work / 'graphics-check'),
         ], check=True)
         subprocess.run([
             sys.executable, str(ROOT / 'tools/test_nullable_filter_search.py'),
             '--java-home', str(java_home), '--java', str(stage / 'java/bin/java.exe'),
-            '--server-jar', str(server), '--work-root', str(work / 'nullable-filter-check'),
+            '--server-jar', server_classpath, '--work-root', str(work / 'nullable-filter-check'),
         ], check=True)
         subprocess.run([
             sys.executable, str(ROOT / 'tools/test_desktop_launcher.py'),
-            '--java', str(stage / 'java/bin/java.exe'), '--server-jar', str(server),
+            '--java', str(stage / 'java/bin/java.exe'), '--server-jar', server_classpath,
             '--launcher-jar', str(inspector), '--work-root', str(work / 'startup-check'),
             '--attempts', '1',
         ], check=True)
-        parts = split_server(server, stage)
         shutil.copyfile(apksig, stage / 'apksig.jar')
         legal = stage / 'legal'
         legal.mkdir()
@@ -178,7 +192,8 @@ def prepare(args: argparse.Namespace) -> None:
         extract_notices(apksig, legal / 'apksig')
         # jlink retains each included module's third-party notices under java/legal.
         (legal / 'SOURCES.txt').write_text(
-            f'Suwayomi Server {SERVER_VERSION} is unmodified, MPL-2.0.\n'
+            f'Suwayomi Server {SERVER_VERSION} (MPL-2.0), repackaged for the Triomi Windows host.\n'
+            'Packaging changes: tools/prepare_windows_extension_runtime.py.\n'
             f'Corresponding source: https://github.com/Suwayomi/Suwayomi-Server/tree/{SERVER_VERSION}\n'
             'apksig 8.13.0: Apache-2.0, Android Open Source Project.\n'
             'Source: https://android.googlesource.com/platform/tools/apksig/\n'
@@ -191,9 +206,11 @@ def prepare(args: argparse.Namespace) -> None:
             'Canvas.java is adapted from Suwayomi AndroidCompat, MPL-2.0.\n',
             encoding='utf-8')
         provenance = {
-            'format': 1,
+            'format': 2,
             'suwayomi': {'version': SERVER_VERSION, 'url': SERVER_URL, 'sha256': SERVER_SHA256,
-                         'size': server.stat().st_size, 'parts': parts},
+                         'size': server.stat().st_size, 'jars': [
+                             {'file': jar.name, 'size': jar.stat().st_size, 'sha256': sha256(jar)}
+                             for jar in jars]},
             'apksig': {'version': '8.13.0', 'url': APKSIG_URL, 'sha256': APKSIG_SHA256},
             'suwayomiLicense': {'url': LICENSE_URL, 'sha256': LICENSE_SHA256},
             'javaRelease': release,
@@ -206,15 +223,6 @@ def prepare(args: argparse.Namespace) -> None:
                 for path in sorted((ROOT / 'tools/desktop/android/graphics').glob('*.java'))
             },
             'inspectorJarSha256': sha256(inspector),
-            'diskOverhead': {
-                'serverInstallChunksBytes': server.stat().st_size,
-                'serverBuildCacheBytes': server.stat().st_size,
-                'serverDataRootAssemblyBytes': server.stat().st_size,
-                'serverAssemblyTemporaryPeakBytes': 2 * server.stat().st_size,
-                'note': 'Install chunks remain immutable. The app stream-assembles an independently '
-                        'hash-verified JAR in its data root; atomic replacement can temporarily retain '
-                        'both the previous JAR and its replacement. Build cache is not distributed.',
-            },
         }
         (stage / 'provenance.json').write_text(json.dumps(provenance, indent=2) + '\n', encoding='utf-8')
         # Only replace the immutable install payload, never the separately supplied
