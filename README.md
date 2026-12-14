@@ -12,7 +12,7 @@ Triomi 是一款开源聚合客户端。三个工作区各自提供搜索、收�
 
 | 平台 | 安装包 | 安装方式 |
 | --- | --- | --- |
-| Android 7.0+ | [ARM64](https://github.com/HyperionHXH/triomi/releases/latest/download/triomi-android-arm64-v8a.apk) · [通用 APK](https://github.com/HyperionHXH/triomi/releases/latest/download/triomi-android.apk) | 一加 11 等大多数现代手机选 ARM64。不确定选通用版。 |
+| Android 7.0+ | [ARM64](https://github.com/HyperionHXH/triomi/releases/latest/download/triomi-android-arm64-v8a.apk) · [通用 APK](https://github.com/HyperionHXH/triomi/releases/latest/download/triomi-android.apk) | 系统支持 `arm64-v8a` 就选 ARM64，架构不确定就选通用版。 |
 | Android 7.0+ | [ARM 32 位](https://github.com/HyperionHXH/triomi/releases/latest/download/triomi-android-armeabi-v7a.apk) · [x86_64](https://github.com/HyperionHXH/triomi/releases/latest/download/triomi-android-x86_64.apk) | 32 位 Android 选 ARM 32 位。Intel 设备或 x86_64 模拟器选 x86_64。 |
 | Windows x64 | [MSI 安装版](https://github.com/HyperionHXH/triomi/releases/latest/download/triomi-windows.msi) | 运行安装程序，从开始菜单打开 Triomi。 |
 | Windows x64 | [ZIP 便携版](https://github.com/HyperionHXH/triomi/releases/latest/download/triomi-windows.zip) | 解压整个压缩包，在解压目录运行 `triomi.exe`。 |
