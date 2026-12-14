@@ -10,7 +10,9 @@ iOS 开发与发布见 [GitHub Actions 构建与 USB 真机验收](IOS_ADAPTATIO
 
 [独立 iOS Release](https://github.com/HyperionHXH/triomi/releases/tag/v0.19.2-ios.236) 由同一提交的 [发布流程](https://github.com/HyperionHXH/triomi/actions/runs/49141678132) 构建。四项公开附件均已匿名回下载，大小和 SHA-256 与 GitHub 一致。未签名 IPA 为 14,968,709 字节，SHA-256 `4650f82d0286750e3b6af717db6062d07a5cc9fef595c017ac872af8bc7cb4ab`。
 
-发布后，`28c5dcc` 修复了模拟器中漫画切章触发的 Flutter 无障碍树断言，保留读屏和手势检查。本地 36 项漫画切章与缩放测试、静态分析及 [iOS 模拟器综合测试](https://github.com/HyperionHXH/triomi/actions/runs/49144780923) 通过。该修复在 `feat/ios`，不在上述已发布 IPA 中。
+发布后的 `feat/ios` 修复了漫画切章的无障碍树断言（`28c5dcc`）和收键盘时播放器丢失剧集（`7753bb1`）。本地 36 项漫画回归、35 项路由与弹幕回归、静态分析通过。[模拟器运行 49178456156](https://github.com/HyperionHXH/triomi/actions/runs/49178456156) 的综合测试和 87 状态视觉巡检通过；87 张截图及录屏的 SHA-256 均核对，录屏可解码 3,046 帧，目视抽查了弹幕时间校准、小说已下载筛选和漫画暂停下载。上述修复不在已发布的 236 IPA 中。
+
+`dc147e0` 适配了瓜子漫画的章节图片结构和包子漫画+的详情元数据。14 项规则测试通过，Windows 生产 JS 从公开站点解码了瓜子漫画、包子漫画+和咚漫首图。[iOS 实网复验](https://github.com/HyperionHXH/triomi/actions/runs/49182549987) 的综合测试和 87 状态视觉巡检通过，实网审计从 13/17 提升到 15/17，包子漫画+和咚漫通过。瓜子漫画在发现页连接超时，喵趣在发现页 DNS 失败，Copy 与后续来源验收因此跳过。
 
 ## iOS 主线同步：0.19.1 / 构建 235
 
