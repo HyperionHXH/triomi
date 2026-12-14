@@ -8,6 +8,10 @@ iOS 开发与发布见 [GitHub Actions 构建与 USB 真机验收](IOS_ADAPTATIO
 
 瓜子漫画的目录在 Windows 探测及上一轮 iOS 实网审计中连接超时。喵趣原目录域名的公开 DNS 返回 NXDOMAIN，可访问的官方页面只提供客户端下载。两条规则保留既有站点和错误提示。
 
+源码 `39c5213` 的 [GitHub 候选构建](https://github.com/HyperionHXH/triomi/actions/runs/49218539460) 通过。静态分析无问题，172 项定向测试通过。iOS 15.8.3 USB 真机验收 470 项通过，零失败和零诊断；33 张实屏截图中检查了漫画夜间模式、AVPlayer 弹幕和小说下载管理。仅安装及卸载独立验收 App，未操作正式 App 或数据。
+
+[独立 iOS Release](https://github.com/HyperionHXH/triomi/releases/tag/v0.19.3-ios.237) 由同一提交的 [发布流程](https://github.com/HyperionHXH/triomi/actions/runs/49221635251) 编译。四项附件已匿名回下载并核对大小与 SHA-256。未签名 IPA 为 14,952,868 字节，SHA-256 `0eb70defdcd431579c906f3af34591df975f7b2a00632afe8f81de352d5e60f2`。主线 Latest 仍为 `v0.19.3`。本轮没有重跑完整模拟器实网审计，真机夹具不代表各来源当前可达。
+
 ## iOS 主线同步：0.19.2 / 构建 236
 
 同步 `2ba2d83`。下载管理从仍可读的旧小说正文补齐离线记录，无需重新下载。移除小说下载会清除对应的离线正文，保留章节目录和阅读历史。
