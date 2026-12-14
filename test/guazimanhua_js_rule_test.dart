@@ -191,6 +191,27 @@ ${next ? '<a href="?page=${page + 1}">&gt;</a>' : ''}</nav>
   );
 
   sourceRuleTest(
+    'Guazimanhua reads current public chapter markup in order',
+    () async {
+      final source = await prepare(FakeHttpClient((request) async {
+        expect(request.url, chapterUrl);
+        return const SourceResponse(statusCode: 200, body: '''
+<img class="reading-image" data-page="1" src="/outside.webp">
+<section class="comic-page-stream" data-reader-images>
+<img class="reading-image is-active" data-page="1" src="/pages/1.webp">
+<img src="/advertisement.jpg">
+<img class="reading-image" data-page="2" src="/pages/2.webp">
+</section>
+''');
+      }));
+      expect((await source.content(chapter)).images, [
+        '$base/pages/1.webp',
+        '$base/pages/2.webp',
+      ]);
+    },
+  );
+
+  sourceRuleTest(
     'Guazimanhua does not publish empty reader content or hide HTTP gates',
     () async {
       var requestNumber = 0;

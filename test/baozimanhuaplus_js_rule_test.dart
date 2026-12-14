@@ -96,6 +96,30 @@ void main() {
     expect(http.requests, hasLength(1));
   });
 
+  sourceRuleTest(
+    'Webmota reads current Open Graph properties and canonical chapter URL',
+    () async {
+      final source = await prepare(FakeHttpClient((request) async {
+        expect(request.url, '$base/comic/safe-book');
+        return const SourceResponse(statusCode: 200, body: '''
+<meta property="og:novel:book_name" content="当前公开书名">
+<meta property="og:novel:read_url" content="$base/comic/safe-book_suffix">
+<meta property="og:novel:author" content="当前作者">
+<meta property="og:novel:status" content="完結">
+<a class="comics-chapters__item" href="/user/page_direct?section_slot=0&amp;chapter_slot=1">第2话</a>
+''');
+      }));
+      final item = await source.detail(manga);
+      expect(item.title, '当前公开书名');
+      expect(item.author, '当前作者');
+      expect(item.status, 'completed');
+      expect(
+        (await source.chapters(manga)).single.url,
+        '$base/comic/chapter/safe-book_suffix/0_1.html',
+      );
+    },
+  );
+
   sourceRuleTest('Webmota collects every in-chapter page, removes overlap, never follows next chapter', () async {
     String image(int n) =>
         '<amp-img class="comic-contain__item" data-src="https://s2.bzcdn.net/scomic/book/$n.jpg"><img src="https://s2.bzcdn.net/scomic/book/$n.jpg"></amp-img>';
