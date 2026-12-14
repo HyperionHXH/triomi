@@ -79,7 +79,8 @@ jobs:
         shell: bash
         run: bash tools/build_android_packages.sh
       - name: Verify architectures and retained Mihon API
-        run: python tools/verify_android_release.py build/android-release --acceptance
+        # Keep apksigner output stable across runner image upgrades.
+        run: python tools/verify_android_release.py build/android-release --acceptance --build-tools "$ANDROID_HOME/build-tools/36.0.0"
       - uses: actions/upload-artifact@v4
         with:
           name: triomi-android-apk

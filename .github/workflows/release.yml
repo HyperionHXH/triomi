@@ -49,7 +49,8 @@ jobs:
         shell: bash
         run: bash tools/build_android_packages.sh
       - name: Verify architecture and retained Mihon API
-        run: python tools/verify_android_release.py build/android-release
+        # Keep apksigner output stable across runner image upgrades.
+        run: python tools/verify_android_release.py build/android-release --build-tools "$ANDROID_HOME/build-tools/36.0.0"
       - name: Remove temporary signing files
         if: always()
         shell: bash
