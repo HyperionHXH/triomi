@@ -4,6 +4,13 @@
 
 - [x] 同步小说阅读和本地书架修复，保留 iOS 原生选档。
 - [ ] 有设备后，在隔离验收 App 中验证系统选档与取消、小说阅读和批量移除，以及构建 234 引入的漫画目录、历史与下载界面。
+## 0.19.5 本地漫画、换源与阅读查找
+
+- 本地漫画自动识别目录，支持外部 CBZ、ZIP 原位阅读，不复制原件。
+
+- 换源匹配正篇集数，同一视频可续播，集数不明确时手动选集。
+- 小说搜索章节和离线正文，支持返回原阅读位置。
+- 应用内显示当前版本和新版说明、Android 推荐包及大小。
 
 ## 0.19.3 安装包与换机体验
 
@@ -27,7 +34,7 @@
 
 ## 本地小说与阅读排版（随 0.19.0 发布）
 
-已接入 TXT 和可重排 EPUB，复用小说书架、进度和完整便携备份。排版参考 [Readium](https://readium.org/css/docs/CSS12-user_prefs.html) 与 [KOReader](https://koreader.rocks/user_guide/zh_Hans.html)，加入独立段间距，保留 EPUB 行内强调。后续可选：排版预设、目录标记当前章和返回原阅读位置。验收见 [CURRENT_STATUS](CURRENT_STATUS.md)。
+已接入 TXT 和可重排 EPUB，复用小说书架、进度和完整便携备份。排版参考 [Readium](https://readium.org/css/docs/CSS12-user_prefs.html) 与 [KOReader](https://koreader.rocks/user_guide/zh_Hans.html)，加入独立段间距，保留 EPUB 行内强调。后续可选：排版预设、目录标记当前章。验收见 [CURRENT_STATUS](CURRENT_STATUS.md)。
 
 ## 0.18.28：本地漫画、弹幕密度与规则兼容
 

@@ -1,9 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' as ffi;
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive_io.dart' as zip;
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, compute, debugPrint, defaultTargetPlatform;
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:xml/xml.dart';
@@ -20,36 +25,20 @@ import '../../core/storage/storage_paths.dart';
 import '../downloads/data/download_service.dart';
 import 'local_comic_importer.dart';
 
+part 'local_manga_documents.dart';
+
 const localMangaSourceId = 'local-manga';
 const localMangaRootPathKey = 'localManga.rootPath';
+const _hiddenLocalMangaKey = 'localManga.hidden';
 
-/// iOS has no folder grant for direct scanning, so the local manga root is the
-/// app sandbox Documents folder. That folder is visible in the Files app
-/// (`UIFileSharingEnabled`), which is how users drop series folders and CBZ
-/// archives onto the device.
+/// The default iOS folder remains visible in Files and keeps existing libraries.
 const String localMangaIosFilesHint =
-    '在「文件」App →「我的 iPhone」→「Triomi」→「downloads/local」中放入作品文件夹；'
-    '每个子目录一部作品，内含图片目录或 ZIP/CBZ。';
+    '在「文件」App →「我的 iPhone」→「Triomi」→「downloads/local」中放入 CBZ、ZIP 或作品文件夹。';
 
 bool isLocalMangaSourceId(String sourceId) =>
     sourceId == localComicSourceId || sourceId == localMangaSourceId;
 
-/// Resolves the local manga source root directory.
-///
-/// Resolution order:
-/// 1. Dedicated [localMangaRootPathKey] (`localManga.rootPath`), used directly
-///    as the series root without appending `downloads/local`.
-/// 2. Global `downloads.storageRootPath` (`<storage root>/downloads/local`).
-/// 3. Platform default: Android app-specific external storage
-///    (`Android/data/<package>/files/downloads/local`, accessible via USB or
-///    non-root adb; Android 11+ restricts file managers under `Android/data`,
-///    so arbitrary system folders on Android continue to use existing SAF
-///    import; falls back to application documents if unavailable), and
-///    application documents `downloads/local` on desktop and on iOS.
-///
-/// iOS scans only the sandbox Documents folder (`downloads/local`); unlike
-/// desktop it has no picker-backed external root, and a bookmark or tree URI
-/// from the system picker is not a scannable directory.
+/// Keep the existing iOS Documents location and other nonempty old libraries.
 Future<Directory> resolveLocalMangaRoot(
   Preferences preferences, {
   Future<Directory> Function()? documentsDirectory,
@@ -67,7 +56,9 @@ Future<Directory> resolveLocalMangaRoot(
     }
     return Directory(storagePathIdentity(dedicated));
   }
-  final custom = preferences.get<String>(DownloadService.storageRootKey)?.trim();
+  final custom = preferences
+      .get<String>(DownloadService.storageRootKey)
+      ?.trim();
   if (custom != null && custom.isNotEmpty) {
     if (custom.startsWith('content://') || !p.isAbsolute(custom)) {
       throw const SourceException(
@@ -76,21 +67,54 @@ Future<Directory> resolveLocalMangaRoot(
         message: '本地存储目录路径无效',
       );
     }
-    return Directory(p.join(storagePathIdentity(custom), 'downloads', 'local'));
+    return _preferredRoot(storagePathIdentity(custom));
   }
   Directory? baseDir;
   if (isAndroid ?? Platform.isAndroid) {
     try {
-      baseDir = await (externalStorageDirectory ??
-          getExternalStorageDirectory)();
+      baseDir =
+          await (externalStorageDirectory ?? getExternalStorageDirectory)();
     } catch (_) {
       baseDir = null;
     }
   }
   baseDir ??= await (documentsDirectory ?? getApplicationDocumentsDirectory)();
-  return Directory(
-    p.join(storagePathIdentity(baseDir.path), 'downloads', 'local'),
-  );
+  final base = storagePathIdentity(baseDir.path);
+  if (defaultTargetPlatform == TargetPlatform.iOS && isAndroid != true) {
+    return Directory(p.join(base, 'downloads', 'local'));
+  }
+  if (Platform.isAndroid && isAndroid == null) {
+    final visible = await _comicChannel.invokeMethod<String>(
+      'localComicDefaultRoot',
+    );
+    if (visible != null) return _preferredRoot(base, visible);
+  }
+  return _preferredRoot(base, p.join(base, 'Triomi', 'local'));
+}
+
+Future<Directory> _preferredRoot(String base, [String? visible]) async {
+  final previous = Directory(p.join(base, 'downloads', 'local'));
+  if (await previous.exists() &&
+      await previous
+          .list(followLinks: false)
+          .any((entry) => !p.basename(entry.path).startsWith('.'))) {
+    return previous;
+  }
+  return Directory(visible ?? p.join(base, 'local'));
+}
+
+Future<void> prepareLocalMangaFolder(Preferences prefs) async {
+  if (prefs.get<String>(_treeKey) != null ||
+      prefs.get<String>(localMangaRootPathKey) != null) {
+    return;
+  }
+  try {
+    await LocalMangaSource(resolveRoot: () => resolveLocalMangaRoot(prefs))
+        ._openRoot(allowCreate: true);
+  } on SourceException catch (error) {
+    // Discovery will offer a retry or directory picker; never block launch.
+    debugPrint('Local manga folder: ${error.userMessage}');
+  }
 }
 
 /// Logical reference to a single image entry inside a local ZIP/CBZ archive.
@@ -113,7 +137,9 @@ class LocalArchiveImageUri {
     scheme: scheme,
     host: host,
     queryParameters: <String, String>{
-      'archive': storagePathIdentity(archivePath),
+      'archive': archivePath.startsWith(_referencePrefix)
+          ? archivePath
+          : storagePathIdentity(archivePath),
       'name': entryName,
       if (modifiedMs > 0) 'v': '$modifiedMs',
     },
@@ -137,13 +163,15 @@ class LocalArchiveImageUri {
         entry == null ||
         entry.isEmpty ||
         archive.contains('\u0000') ||
-        !p.isAbsolute(archive)) {
+        (!p.isAbsolute(archive) && !archive.startsWith(_referencePrefix))) {
       return null;
     }
     if (!LocalMangaArchive.isSafeEntryName(entry)) return null;
     final modified = int.tryParse(uri.queryParameters['v'] ?? '') ?? 0;
     return LocalArchiveImageUri(
-      archivePath: storagePathIdentity(archive),
+      archivePath: archive.startsWith(_referencePrefix)
+          ? archive
+          : storagePathIdentity(archive),
       entryName: entry,
       modifiedMs: modified < 0 ? 0 : modified,
     );
@@ -232,43 +260,38 @@ abstract final class LocalMangaArchive {
     return base.startsWith('._') || base.startsWith('.');
   }
 
-  static Future<void> _preflightEocd(File file) async {
-    final handle = await file.open();
-    try {
-      final length = await handle.length();
-      if (length <= 0 || length > maxArchiveBytes) {
-        throw const FormatException('压缩包为空或超过 1 GiB 限制');
+  static void _preflightEocd(zip.InputFileStream input) {
+    final length = input.fileLength;
+    if (length <= 0 || length > maxArchiveBytes) {
+      throw const FormatException('压缩包为空或超过 1 GiB 限制');
+    }
+    final start = length > 65557 ? length - 65557 : 0;
+    input.position = start;
+    final bytes = input.readBytes(length - start).toUint8List();
+    input.reset();
+    if (bytes.length < 22) {
+      throw const FormatException('压缩包格式损坏');
+    }
+    var offset = -1;
+    final data = ByteData.sublistView(bytes);
+    for (var i = bytes.length - 22; i >= 0; i--) {
+      if (data.getUint32(i, Endian.little) == 0x06054b50 &&
+          i + 22 + data.getUint16(i + 20, Endian.little) == bytes.length) {
+        offset = i;
+        break;
       }
-      final start = length > 65557 ? length - 65557 : 0;
-      await handle.setPosition(start);
-      final bytes = await handle.read(length - start);
-      if (bytes.length < 22) {
-        throw const FormatException('压缩包格式损坏');
-      }
-      var offset = -1;
-      final data = ByteData.sublistView(bytes);
-      for (var i = bytes.length - 22; i >= 0; i--) {
-        if (data.getUint32(i, Endian.little) == 0x06054b50 &&
-            i + 22 + data.getUint16(i + 20, Endian.little) == bytes.length) {
-          offset = i;
-          break;
-        }
-      }
-      if (offset < 0 ||
-          data.getUint16(offset + 4, Endian.little) != 0 ||
-          data.getUint16(offset + 6, Endian.little) != 0 ||
-          data.getUint16(offset + 10, Endian.little) > maxEntries ||
-          data.getUint16(offset + 10, Endian.little) !=
-              data.getUint16(offset + 8, Endian.little) ||
-          data.getUint32(offset + 12, Endian.little) >
-              maxCentralDirectoryBytes ||
-          data.getUint32(offset + 16, Endian.little) +
-                  data.getUint32(offset + 12, Endian.little) !=
-              start + offset) {
-        throw const FormatException('ZIP 目录无效、损坏或超过大小限制');
-      }
-    } finally {
-      await handle.close();
+    }
+    if (offset < 0 ||
+        data.getUint16(offset + 4, Endian.little) != 0 ||
+        data.getUint16(offset + 6, Endian.little) != 0 ||
+        data.getUint16(offset + 10, Endian.little) > maxEntries ||
+        data.getUint16(offset + 10, Endian.little) !=
+            data.getUint16(offset + 8, Endian.little) ||
+        data.getUint32(offset + 12, Endian.little) > maxCentralDirectoryBytes ||
+        data.getUint32(offset + 16, Endian.little) +
+                data.getUint32(offset + 12, Endian.little) !=
+            start + offset) {
+      throw const FormatException('ZIP 目录无效、损坏或超过大小限制');
     }
   }
 
@@ -299,11 +322,14 @@ abstract final class LocalMangaArchive {
 
   /// Reads ONLY the central directory and returns natural-sorted image entries.
   /// Directory entries and non-image files inside the archive are ignored.
-  static Future<List<LocalArchiveEntry>> listImageEntries(File file) async {
-    final target = File(storageFilePath(file.path));
-    await _preflightEocd(target);
-    final input = zip.InputFileStream(target.path);
+  static Future<List<LocalArchiveEntry>> listImageEntries(File file) =>
+      _list(zip.InputFileStream(storageFilePath(file.path)));
+
+  static Future<List<LocalArchiveEntry>> _list(
+    zip.InputFileStream input,
+  ) async {
     try {
+      _preflightEocd(input);
       final directory = zip.ZipDirectory()..read(input);
       if (directory.fileHeaders.length > maxEntries ||
           directory.fileHeaders.length !=
@@ -357,10 +383,20 @@ abstract final class LocalMangaArchive {
     if (!isSafeEntryName(entryName)) {
       throw const FormatException('压缩包条目路径不安全');
     }
-    final target = File(storageFilePath(file.path));
-    await _preflightEocd(target);
-    final input = zip.InputFileStream(target.path);
+    return _read(
+      zip.InputFileStream(storageFilePath(file.path)),
+      entryName,
+      maxBytes,
+    );
+  }
+
+  static Future<Uint8List> _read(
+    zip.InputFileStream input,
+    String entryName,
+    int maxBytes,
+  ) async {
     try {
+      _preflightEocd(input);
       final directory = zip.ZipDirectory()..read(input);
       if (directory.fileHeaders.length > maxEntries ||
           directory.fileHeaders.length !=
@@ -421,8 +457,7 @@ abstract final class LocalMangaArchive {
 
 /// Komikku-compatible local folder manga source.
 ///
-/// Scans the resolved local manga root (dedicated `localManga.rootPath` or
-/// fallback `<storage root>/downloads/local`):
+/// Scans the configured root, retaining existing downloads/local libraries:
 /// - Each direct subdirectory is one manga series.
 /// - Optional `cover.{jpg,jpeg,png,webp,gif,avif}` (or first page of first
 ///   valid chapter) is used as the series cover.
@@ -439,6 +474,7 @@ class LocalMangaSource
         ContentProvider {
   LocalMangaSource({
     required this.resolveRoot,
+    this.preferences,
     this.createRootIfMissing = true,
     this.maxFolderEntriesLimit = maxFolderEntries,
     this.maxPagesLimit = LocalMangaArchive.maxPages,
@@ -460,6 +496,50 @@ class LocalMangaSource
   ];
 
   final Future<Directory> Function() resolveRoot;
+  final Preferences? preferences;
+  late final _MangaDocuments _documents = _MangaDocuments(this);
+  bool get hasDocumentRoot => _documents.tree != null;
+  Future<void> setDocumentRoot(String? treeUri) => _documents.setTree(treeUri);
+  Map<String, String> get hiddenWorks => Map<String, String>.from(
+    preferences?.get<Map<dynamic, dynamic>>(_hiddenLocalMangaKey) ?? const {},
+  );
+
+  Map<String, String> get linkedFiles {
+    final hidden = hiddenWorks;
+    return _documents.titles..removeWhere((id, _) => hidden.containsKey(id));
+  }
+
+  Future<List<MediaItem>> linkFiles(List<String> paths) async {
+    final items = await _documents.link(paths);
+    final hidden = hiddenWorks;
+    var changed = false;
+    for (final item in items) {
+      if (hidden.remove(item.remoteId) != null) changed = true;
+    }
+    if (changed) await preferences!.set(_hiddenLocalMangaKey, hidden);
+    return items;
+  }
+
+  Future<void> unlinkFile(String remoteId) => _documents.unlink(remoteId);
+
+  String _catalogKey(String remoteId, String? root) =>
+      _documents.handles(remoteId) ? remoteId : _id('$root\u0000$remoteId');
+
+  Future<void> hideFromCatalog(MediaItem item) async {
+    final root = _documents.handles(item.remoteId)
+        ? null
+        : storagePathIdentity((await resolveRoot()).path);
+    final hidden = hiddenWorks..[_catalogKey(item.remoteId, root)] = item.title;
+    await preferences!.set(_hiddenLocalMangaKey, hidden);
+  }
+
+  Future<void> restoreToCatalog(String key) async {
+    final hidden = hiddenWorks;
+    if (hidden.remove(key) != null) {
+      await preferences!.set(_hiddenLocalMangaKey, hidden);
+    }
+  }
+
   final bool createRootIfMissing;
   final int maxFolderEntriesLimit;
   final int maxPagesLimit;
@@ -493,6 +573,7 @@ class LocalMangaSource
   ];
 
   Future<String> localRootPath() async {
+    if (hasDocumentRoot) return _documents.rootLabel;
     final root = await resolveRoot();
     final display = storagePathIdentity(root.path);
     _lastResolvedRootPath = display;
@@ -515,10 +596,7 @@ class LocalMangaSource
         msg.contains('拒绝访问');
   }
 
-  static SourceException _wrapFsError(
-    Object error, {
-    required String action,
-  }) {
+  static SourceException _wrapFsError(Object error, {required String action}) {
     if (error is SourceException) return error;
     if (error is FormatException) {
       return SourceException(
@@ -729,6 +807,9 @@ class LocalMangaSource
 
   @override
   Future<MediaItem> detail(MediaItem item) async {
+    if (_documents.handles(item.remoteId)) {
+      return (await _documents.resolve(item.remoteId)).item;
+    }
     final resolved = await _resolveSeriesDirectory(item.remoteId);
     final scanned = await _scanSeries(
       resolved.directory,
@@ -740,6 +821,9 @@ class LocalMangaSource
 
   @override
   Future<List<Chapter>> chapters(MediaItem item) async {
+    if (_documents.handles(item.remoteId)) {
+      return (await _documents.resolve(item.remoteId)).chapters;
+    }
     final resolved = await _resolveSeriesDirectory(item.remoteId);
     final metadata = await _readMetadata(
       resolved.directory,
@@ -770,10 +854,13 @@ class LocalMangaSource
 
   @override
   Future<ChapterContent> content(Chapter chapter) async {
+    if (_documents.handles(chapter.remoteId)) {
+      return _documents.content(chapter);
+    }
     final parts = chapter.remoteId.split('/');
     if (parts.length != 2 ||
         !_isSafeSegment(parts[0]) ||
-        !_isSafeSegment(parts[1])) {
+        (parts[1] != ':images' && !_isSafeSegment(parts[1]))) {
       throw SourceException(
         sourceId: id,
         type: SourceErrorType.parse,
@@ -782,6 +869,21 @@ class LocalMangaSource
     }
     final series = await _resolveSeriesDirectory(parts[0]);
     final entryName = parts[1];
+    if (entryName == ':images') {
+      final images = await _collectFolderImages(
+        series.directory,
+        series.canonical,
+      );
+      return ChapterContent(
+        images: [
+          for (final image in images)
+            if (!image.relativePath.contains('/') &&
+                p.basenameWithoutExtension(image.relativePath).toLowerCase() !=
+                    'cover')
+              Uri.file(storagePathIdentity(image.file.path)).toString(),
+        ],
+      );
+    }
     final targetPath = storageFilePath(
       p.join(storagePathIdentity(series.directory.path), entryName),
     );
@@ -875,8 +977,11 @@ class LocalMangaSource
     );
   }
 
-  /// Reads one image entry from a verified local CBZ/ZIP under `<downloadRoot>/local/`.
+  /// Only the active root and explicitly selected files may supply pages.
   Future<Uint8List> readArchiveImage(LocalArchiveImageUri uri) async {
+    if (uri.archivePath.startsWith(_referencePrefix)) {
+      return _documents.readPage(uri);
+    }
     final root = await _openRoot();
     if (root == null) {
       throw const FormatException('本地漫画目录不存在');
@@ -946,9 +1051,22 @@ class LocalMangaSource
   }
 
   Future<List<_ScannedSeries>> _scanAllSeries() async {
+    final hidden = hiddenWorks;
+    final results = await _documents.scanLinks();
+    results.removeWhere((entry) => hidden.containsKey(entry.item.remoteId));
+    if (hasDocumentRoot) {
+      _lastResolvedRootPath = _documents.rootLabel;
+      results.addAll(
+        (await _documents.scanTree()).where(
+          (entry) => !hidden.containsKey(entry.item.remoteId),
+        ),
+      );
+      return results;
+    }
     final root = await _openRoot(allowCreate: true);
-    if (root == null) return <_ScannedSeries>[];
-    final results = <_ScannedSeries>[];
+    if (root == null) return results;
+    final rootPath = storagePathIdentity(root.directory.path);
+    final linkedIds = results.map((e) => e.item.remoteId).toSet();
     var scanned = 0;
     try {
       await for (final entity in root.directory.list(followLinks: false)) {
@@ -965,7 +1083,29 @@ class LocalMangaSource
           entity.path,
           followLinks: false,
         );
-        if (type != FileSystemEntityType.directory) continue;
+        if (type == FileSystemEntityType.file &&
+            LocalMangaArchive.isSupportedArchive(name)) {
+          try {
+            final file = await _documents.localFile(
+              entity.path,
+              root: root.canonical,
+            );
+            if (!linkedIds.contains(file.id) && !hidden.containsKey(file.id)) {
+              results.add((await _documents.single(file)).summary);
+            }
+          } on FormatException {
+            continue;
+          } on FileSystemException {
+            continue;
+          } on RangeError {
+            continue;
+          }
+          continue;
+        }
+        if (type != FileSystemEntityType.directory ||
+            hidden.containsKey(_catalogKey(name, rootPath))) {
+          continue;
+        }
         try {
           final dir = Directory(storageFilePath(entity.path));
           final canonical = await _canonicalDirectory(dir);
@@ -1100,6 +1240,7 @@ class LocalMangaSource
     required String seriesCanonical,
   }) async {
     final results = <_ChapterCandidate>[];
+    File? directPage;
     var scanned = 0;
     try {
       await for (final entity in seriesDir.list(followLinks: false)) {
@@ -1154,6 +1295,12 @@ class LocalMangaSource
             continue;
           }
         } else if (type == FileSystemEntityType.file &&
+            LocalMangaArchive.isSupportedImage(rawName) &&
+            p.basenameWithoutExtension(rawName).toLowerCase() != 'cover' &&
+            (directPage == null ||
+                naturalCompare(rawName, p.basename(directPage.path)) < 0)) {
+          directPage = File(storageFilePath(entity.path));
+        } else if (type == FileSystemEntityType.file &&
             LocalMangaArchive.isSupportedArchive(rawName)) {
           final file = File(storageFilePath(entity.path));
           try {
@@ -1179,6 +1326,20 @@ class LocalMangaSource
       rethrow;
     } catch (error) {
       throw _wrapFsError(error, action: '无法读取作品目录');
+    }
+    if (results.isEmpty &&
+        directPage != null &&
+        _isWithinCanonical(seriesCanonical, await _canonicalFile(directPage))) {
+      results.add(
+        _ChapterCandidate(
+          rawName: ':images',
+          title: seriesName,
+          path: seriesDir.path,
+          isArchive: false,
+          modifiedAt: (await directPage.stat()).modified,
+          firstFolderImage: directPage,
+        ),
+      );
     }
     results.sort((a, b) {
       final byTitle = naturalCompare(a.title, b.title);

@@ -92,11 +92,11 @@ void main() {
         isAndroid: false,
       );
       expect(
-        p.equals(defaultRoot.path, p.join(docs.path, 'downloads', 'local')),
+        p.equals(defaultRoot.path, p.join(docs.path, 'Triomi', 'local')),
         isTrue,
       );
 
-      // When localManga.rootPath is unset, falls back to downloads.storageRootPath/downloads/local.
+      // New libraries use local/ under the user-selected storage location.
       await prefs.set(DownloadService.storageRootKey, customGlobal.path);
       final globalFallback = await resolveLocalMangaRoot(
         prefs,
@@ -105,10 +105,7 @@ void main() {
         isAndroid: true,
       );
       expect(
-        p.equals(
-          globalFallback.path,
-          p.join(customGlobal.path, 'downloads', 'local'),
-        ),
+        p.equals(globalFallback.path, p.join(customGlobal.path, 'local')),
         isTrue,
       );
 
@@ -136,17 +133,11 @@ void main() {
         isAndroid: true,
       );
       expect(
-        p.equals(
-          afterReset.path,
-          p.join(customGlobal.path, 'downloads', 'local'),
-        ),
+        p.equals(afterReset.path, p.join(customGlobal.path, 'local')),
         isTrue,
       );
 
-      // Android default uses app external files dir (accessible via USB /
-      // non-root adb; Android 11+ restricts file managers under Android/data,
-      // where arbitrary system folders continue to use existing SAF import)
-      // and falls back to documents only if external storage is unavailable.
+      // Without a media volume use app external storage, then documents.
       await prefs.remove(DownloadService.storageRootKey);
       final external = Directory(p.join(temp.path, 'android-external-files'));
       final androidDefault = await resolveLocalMangaRoot(
@@ -156,10 +147,7 @@ void main() {
         isAndroid: true,
       );
       expect(
-        p.equals(
-          androidDefault.path,
-          p.join(external.path, 'downloads', 'local'),
-        ),
+        p.equals(androidDefault.path, p.join(external.path, 'Triomi', 'local')),
         isTrue,
       );
       final androidFallback = await resolveLocalMangaRoot(
@@ -169,10 +157,7 @@ void main() {
         isAndroid: true,
       );
       expect(
-        p.equals(
-          androidFallback.path,
-          p.join(docs.path, 'downloads', 'local'),
-        ),
+        p.equals(androidFallback.path, p.join(docs.path, 'Triomi', 'local')),
         isTrue,
       );
 
@@ -206,6 +191,62 @@ void main() {
       );
     });
 
+    test('root CBZ works without a series directory and linked archives stay in place', () async {
+      final temp = await Directory.systemTemp.createTemp('local-direct-');
+      addTearDown(() => temp.delete(recursive: true));
+      final root = Directory(p.join(temp.path, 'local'));
+      final prefs = memoryPreferences();
+      LocalMangaSource open() =>
+          LocalMangaSource(resolveRoot: () async => root, preferences: prefs);
+      final source = open();
+      expect(await source.search(''), isEmpty);
+      expect(await root.exists(), isTrue);
+      Future<File> write(Directory dir, int red) async {
+        final archive = zip.Archive();
+        for (final n in [10, 2]) {
+          final bytes = _png(red + n);
+          archive.addFile(zip.ArchiveFile('$n.png', bytes.length, bytes));
+        }
+        return File(p.join(dir.path, '海边.CBZ'))
+            .writeAsBytes(zip.ZipEncoder().encode(archive));
+      }
+
+      final inside = await write(root, 1);
+      final local = (await source.search('海边')).single;
+      expect(local.title, '海边');
+      expect(
+        await source.readArchiveImage(
+          LocalArchiveImageUri.tryParse(local.coverUrl!)!,
+        ),
+        _png(3),
+      );
+      final outside = await write(temp, 50);
+      final linked = (await source.linkFiles([outside.path])).single;
+      expect(linked.remoteId, isNot(local.remoteId));
+      expect(
+        (await source.linkFiles([outside.path])).single.remoteId,
+        linked.remoteId,
+      );
+      final reopened = open();
+      expect(await reopened.discover(reopened.feeds.first), hasLength(2));
+      final chapter = (await reopened.chapters(linked)).single;
+      final pages = await reopened.content(chapter);
+      expect(pages.images, hasLength(2));
+      final page = LocalArchiveImageUri.tryParse(pages.images.first)!;
+      expect(await reopened.readArchiveImage(page), _png(52));
+      await write(temp, 80);
+      expect(await reopened.readArchiveImage(page), _png(82));
+      expect(await root.list().map((e) => e.path).toList(), [inside.path]);
+      await reopened.unlinkFile(linked.remoteId);
+      expect(await outside.exists(), isTrue);
+      expect(await open().search('海边'), hasLength(1));
+      await expectLater(
+        reopened.readArchiveImage(page),
+        throwsA(isA<FormatException>()),
+      );
+      await inside.delete();
+      expect(await reopened.search(''), isEmpty);
+    });
     test('missing and empty directories return cleanly without errors', () async {
       final temp = await Directory.systemTemp.createTemp('local-empty-');
       addTearDown(() => temp.delete(recursive: true));
@@ -219,15 +260,14 @@ void main() {
       expect(await source.search('anything'), isEmpty);
 
       await localDir.create(recursive: true);
-      // Top-level stray files and hidden folders must be ignored.
+      // A broken top-level archive must not break discovery.
       await File(p.join(localDir.path, 'stray.cbz')).writeAsBytes([1, 2, 3]);
       await Directory(p.join(localDir.path, '.hidden')).create();
       expect(await source.discover(source.feeds.first), isEmpty);
 
       // Empty series folder + series with only empty/non-image chapter folders.
-      final emptySeries = await Directory(
-        p.join(localDir.path, 'Empty Series'),
-      ).create();
+      final emptySeries = await Directory(p.join(localDir.path, 'Empty Series'))
+          .create();
       final emptyChapter = await Directory(
         p.join(emptySeries.path, 'Chapter 1'),
       ).create();
@@ -262,9 +302,8 @@ void main() {
     test('natural order for titles, mixed folder/ZIP/CBZ chapters, pages, covers and metadata', () async {
       final temp = await Directory.systemTemp.createTemp('local-komikku-');
       addTearDown(() => temp.delete(recursive: true));
-      final localDir = await Directory(
-        p.join(temp.path, 'downloads', 'local'),
-      ).create(recursive: true);
+      final localDir = await Directory(p.join(temp.path, 'downloads', 'local'))
+          .create(recursive: true);
 
       final coverBytes = _png(200);
       final p1 = _png(10), p2 = _png(20), p10 = _png(100);
@@ -291,10 +330,11 @@ void main() {
         ..addFile(zip.ArchiveFile('nested/10.png', p10.length, p10))
         ..addFile(zip.ArchiveFile('nested/2.png', p2.length, p2))
         ..addFile(zip.ArchiveFile('__MACOSX/._2.png', 4, [0, 1, 2, 3]))
-        ..addFile(zip.ArchiveFile('ComicInfo.xml', 10, utf8.encode('<Comic/>')));
-      await File(
-        p.join(s1.path, 'Chapter 10.cbz'),
-      ).writeAsBytes(zip.ZipEncoder().encode(cbzArchive));
+        ..addFile(
+          zip.ArchiveFile('ComicInfo.xml', 10, utf8.encode('<Comic/>')),
+        );
+      await File(p.join(s1.path, 'Chapter 10.cbz'))
+          .writeAsBytes(zip.ZipEncoder().encode(cbzArchive));
 
       // Chapter 1 as ZIP with Windows backslash separators inside archive.
       final winZip = _storedZip([
@@ -319,9 +359,8 @@ void main() {
       final s2Cbz = zip.Archive()
         ..addFile(zip.ArchiveFile('02.png', p2.length, p2))
         ..addFile(zip.ArchiveFile('10.png', p10.length, p10));
-      await File(
-        p.join(s2.path, 'Ch 1.cbz'),
-      ).writeAsBytes(zip.ZipEncoder().encode(s2Cbz));
+      await File(p.join(s2.path, 'Ch 1.cbz'))
+          .writeAsBytes(zip.ZipEncoder().encode(s2Cbz));
 
       // Series 3: no cover.jpg -> fallback to first image of folder chapter.
       final s3 = await Directory(p.join(localDir.path, 'Book 1')).create();
@@ -331,7 +370,11 @@ void main() {
 
       final source = LocalMangaSource(resolveRoot: () async => localDir);
       final works = await source.discover(source.feeds.first);
-      expect(works.map((w) => w.title).toList(), ['Book 1', 'Book 2', 'Book 10']);
+      expect(works.map((w) => w.title).toList(), [
+        'Book 1',
+        'Book 2',
+        'Book 10',
+      ]);
       expect(await source.discover(source.feeds.first, page: 2), isEmpty);
 
       // Explicit cover.jpg
@@ -359,10 +402,11 @@ void main() {
 
       // Chapter natural ordering: Chapter 1 < Chapter 2 < Chapter 10
       final chapters = await source.chapters(book2);
-      expect(
-        chapters.map((c) => c.title).toList(),
-        ['Chapter 1', 'Chapter 2', 'Chapter 10'],
-      );
+      expect(chapters.map((c) => c.title).toList(), [
+        'Chapter 1',
+        'Chapter 2',
+        'Chapter 10',
+      ]);
       expect(chapters.map((c) => c.number).toList(), [1.0, 2.0, 10.0]);
 
       // Chapter 1 (Windows backslash ZIP): natural order + streaming single-page read
@@ -383,7 +427,10 @@ void main() {
         ['1.png', '2 #special%.png', '10.png'],
       );
       expect(
-        await loadImageBytes(ch2Content.images[1], sourceId: localMangaSourceId),
+        await loadImageBytes(
+          ch2Content.images[1],
+          sourceId: localMangaSourceId,
+        ),
         p2,
       );
 
@@ -412,9 +459,8 @@ void main() {
     test('rejects path traversal, corrupt/oversized/bomb/encrypted/symlink ZIPs and isolates broken chapters', () async {
       final temp = await Directory.systemTemp.createTemp('local-security-');
       addTearDown(() => temp.delete(recursive: true));
-      final localDir = await Directory(
-        p.join(temp.path, 'downloads', 'local'),
-      ).create(recursive: true);
+      final localDir = await Directory(p.join(temp.path, 'downloads', 'local'))
+          .create(recursive: true);
       final outsideZip = File(p.join(temp.path, 'outside.cbz'));
       final validPng = _png(55);
       await outsideZip.writeAsBytes(
@@ -424,31 +470,34 @@ void main() {
         ),
       );
 
-      final series = await Directory(p.join(localDir.path, 'Safe Series')).create();
+      final series = await Directory(p.join(localDir.path, 'Safe Series'))
+          .create();
       // 1. Corrupt archive as first chapter (must not crash discover / fallback cover)
-      await File(p.join(series.path, '01_corrupt.cbz')).writeAsBytes([1, 2, 3, 4]);
+      await File(p.join(series.path, '01_corrupt.cbz'))
+          .writeAsBytes([1, 2, 3, 4]);
       // 2. Valid second chapter so fallback cover still resolves!
       final goodDir = await Directory(p.join(series.path, '02_good')).create();
       await File(p.join(goodDir.path, '01.png')).writeAsBytes(validPng);
       // 3. Traversal ZIP (`../escape.png` and `..\escape.png`)
-      await File(
-        p.join(series.path, '03_traversal_posix.cbz'),
-      ).writeAsBytes(_storedZip([('../escape.png', validPng)]));
-      await File(
-        p.join(series.path, '04_traversal_win.cbz'),
-      ).writeAsBytes(_storedZip([(r'..\escape.png', validPng)]));
+      await File(p.join(series.path, '03_traversal_posix.cbz'))
+          .writeAsBytes(_storedZip([('../escape.png', validPng)]));
+      await File(p.join(series.path, '04_traversal_win.cbz'))
+          .writeAsBytes(_storedZip([(r'..\escape.png', validPng)]));
       // 4. Zip bomb (1 MiB zero payload -> >200x compression ratio)
       await File(p.join(series.path, '05_bomb.cbz')).writeAsBytes(
         zip.ZipEncoder().encode(
-          zip.Archive()
-            ..addFile(zip.ArchiveFile('bomb.png', 1024 * 1024, Uint8List(1024 * 1024))),
+          zip.Archive()..addFile(
+            zip.ArchiveFile('bomb.png', 1024 * 1024, Uint8List(1024 * 1024)),
+          ),
         ),
       );
       // 5. Symlink entry mode inside ZIP
       await File(p.join(series.path, '06_symlink_entry.cbz')).writeAsBytes(
         zip.ZipEncoder().encode(
-          zip.Archive()
-            ..addFile(zip.ArchiveFile('link.png', validPng.length, validPng)..mode = 0xa1ff),
+          zip.Archive()..addFile(
+            zip.ArchiveFile('link.png', validPng.length, validPng)
+              ..mode = 0xa1ff,
+          ),
         ),
       );
       // 6. Oversized sparse archive (> 1 GiB)
@@ -458,7 +507,8 @@ void main() {
       await handle.close();
       // 7. CRC mismatch ZIP
       final badCrcBytes = _storedZip([('01.png', validPng)], corruptCrc: true);
-      await File(p.join(series.path, '08_bad_crc.cbz')).writeAsBytes(badCrcBytes);
+      await File(p.join(series.path, '08_bad_crc.cbz'))
+          .writeAsBytes(badCrcBytes);
 
       final source = LocalMangaSource(resolveRoot: () async => localDir);
       final discovered = await source.discover(source.feeds.first);
@@ -541,51 +591,55 @@ void main() {
       );
     });
 
-    test('ignores symlink loops and symlink escapes when OS allows symlinks', () async {
-      final temp = await Directory.systemTemp.createTemp('local-symlink-');
-      addTearDown(() => temp.delete(recursive: true));
-      final localDir = await Directory(
-        p.join(temp.path, 'downloads', 'local'),
-      ).create(recursive: true);
-      final outside = await Directory(p.join(temp.path, 'outside')).create();
-      await File(p.join(outside.path, 'secret.png')).writeAsBytes(_png(99));
+    test(
+      'ignores symlink loops and symlink escapes when OS allows symlinks',
+      () async {
+        final temp = await Directory.systemTemp.createTemp('local-symlink-');
+        addTearDown(() => temp.delete(recursive: true));
+        final localDir = await Directory(
+          p.join(temp.path, 'downloads', 'local'),
+        ).create(recursive: true);
+        final outside = await Directory(p.join(temp.path, 'outside')).create();
+        await File(p.join(outside.path, 'secret.png')).writeAsBytes(_png(99));
 
-      final series = await Directory(p.join(localDir.path, 'Real Series')).create();
-      final chDir = await Directory(p.join(series.path, 'Chapter 1')).create();
-      await File(p.join(chDir.path, '01.png')).writeAsBytes(_png(42));
+        final series = await Directory(p.join(localDir.path, 'Real Series'))
+            .create();
+        final chDir = await Directory(p.join(series.path, 'Chapter 1'))
+            .create();
+        await File(p.join(chDir.path, '01.png')).writeAsBytes(_png(42));
 
-      try {
-        await Link(p.join(localDir.path, 'Linked Series')).create(outside.path);
-        await Link(p.join(chDir.path, 'loop')).create(series.path);
-        await Link(
-          p.join(chDir.path, '02.png'),
-        ).create(p.join(outside.path, 'secret.png'));
-      } on FileSystemException {
-        // Windows without Developer Mode / elevation cannot create symlinks.
-        return;
-      }
+        try {
+          await Link(p.join(localDir.path, 'Linked Series'))
+              .create(outside.path);
+          await Link(p.join(chDir.path, 'loop')).create(series.path);
+          await Link(p.join(chDir.path, '02.png'))
+              .create(p.join(outside.path, 'secret.png'));
+        } on FileSystemException {
+          // Windows without Developer Mode / elevation cannot create symlinks.
+          return;
+        }
 
-      final source = LocalMangaSource(resolveRoot: () async => localDir);
-      final items = await source.discover(source.feeds.first);
-      expect(items.map((i) => i.remoteId).toList(), ['Real Series']);
-      final chapters = await source.chapters(items.single);
-      expect(chapters, hasLength(1));
-      final content = await source.content(chapters.single);
-      expect(content.images, hasLength(1));
-      expect(
-        p.basename(Uri.parse(content.images.single).toFilePath()),
-        '01.png',
-      );
-    });
+        final source = LocalMangaSource(resolveRoot: () async => localDir);
+        final items = await source.discover(source.feeds.first);
+        expect(items.map((i) => i.remoteId).toList(), ['Real Series']);
+        final chapters = await source.chapters(items.single);
+        expect(chapters, hasLength(1));
+        final content = await source.content(chapters.single);
+        expect(content.images, hasLength(1));
+        expect(
+          p.basename(Uri.parse(content.images.single).toFilePath()),
+          '01.png',
+        );
+      },
+    );
 
     test('root creation/access/type errors throw SourceException instead of returning empty list', () async {
       final temp = await Directory.systemTemp.createTemp('local-root-err-');
       addTearDown(() => temp.delete(recursive: true));
 
       // 1. Ancestor is a regular file -> create(recursive: true) fails.
-      final blockingAncestor = await File(
-        p.join(temp.path, 'blocked-ancestor'),
-      ).writeAsString('not a dir');
+      final blockingAncestor = await File(p.join(temp.path, 'blocked-ancestor'))
+          .writeAsString('not a dir');
       final blockedSource = LocalMangaSource(
         resolveRoot: () async =>
             Directory(p.join(blockingAncestor.path, 'downloads', 'local')),
@@ -600,9 +654,8 @@ void main() {
       );
 
       // 2. Root itself is a regular file -> rejected explicitly.
-      final fileRoot = await File(
-        p.join(temp.path, 'file-as-root'),
-      ).writeAsString('occupied');
+      final fileRoot = await File(p.join(temp.path, 'file-as-root'))
+          .writeAsString('occupied');
       final fileRootSource = LocalMangaSource(
         resolveRoot: () async => Directory(fileRoot.path),
       );
@@ -640,14 +693,12 @@ void main() {
     test('exceeding maxFolderEntries, maxPages, or maxChapterDepth throws instead of silently truncating', () async {
       final temp = await Directory.systemTemp.createTemp('local-limits-');
       addTearDown(() => temp.delete(recursive: true));
-      final localDir = await Directory(
-        p.join(temp.path, 'downloads', 'local'),
-      ).create(recursive: true);
+      final localDir = await Directory(p.join(temp.path, 'downloads', 'local'))
+          .create(recursive: true);
 
       // 1. Root directory exceeding maxFolderEntriesLimit throws on discover().
-      final rootLimitDir = await Directory(
-        p.join(temp.path, 'root-limit'),
-      ).create();
+      final rootLimitDir = await Directory(p.join(temp.path, 'root-limit'))
+          .create();
       for (final name in ['S1', 'S2', 'S3']) {
         await Directory(p.join(rootLimitDir.path, name)).create();
       }
@@ -699,35 +750,30 @@ void main() {
       // 3. Chapter folder hitting maxPagesLimit or maxChapterDepthLimit stays
       //    visible in chapters() and fails explicitly in content() (no half-read).
       final series = await Directory(p.join(localDir.path, 'Bounded')).create();
-      final exactPages = await Directory(
-        p.join(series.path, 'Ch 1 Exact'),
-      ).create();
+      final exactPages = await Directory(p.join(series.path, 'Ch 1 Exact'))
+          .create();
       await File(p.join(exactPages.path, '01.png')).writeAsBytes(_png(10));
       await File(p.join(exactPages.path, '02.png')).writeAsBytes(_png(20));
 
-      final overPages = await Directory(
-        p.join(series.path, 'Ch 2 OverPages'),
-      ).create();
+      final overPages = await Directory(p.join(series.path, 'Ch 2 OverPages'))
+          .create();
       await File(p.join(overPages.path, '01.png')).writeAsBytes(_png(10));
       await File(p.join(overPages.path, '02.png')).writeAsBytes(_png(20));
       await File(p.join(overPages.path, '03.png')).writeAsBytes(_png(30));
 
-      final overDepth = await Directory(
-        p.join(series.path, 'Ch 3 OverDepth'),
-      ).create();
+      final overDepth = await Directory(p.join(series.path, 'Ch 3 OverDepth'))
+          .create();
       await File(p.join(overDepth.path, '00.png')).writeAsBytes(_png(10));
-      final deep = await Directory(
-        p.join(overDepth.path, 'd1', 'd2'),
-      ).create(recursive: true);
+      final deep = await Directory(p.join(overDepth.path, 'd1', 'd2'))
+          .create(recursive: true);
       await File(p.join(deep.path, '01.png')).writeAsBytes(_png(20));
 
       final overEntries = await Directory(
         p.join(series.path, 'Ch 4 OverEntries'),
       ).create();
       for (var i = 1; i <= 5; i++) {
-        await File(
-          p.join(overEntries.path, 'note_$i.txt'),
-        ).writeAsString('junk');
+        await File(p.join(overEntries.path, 'note_$i.txt'))
+            .writeAsString('junk');
       }
       await File(p.join(overEntries.path, '01.png')).writeAsBytes(_png(10));
 
@@ -791,311 +837,330 @@ void main() {
   });
 
   group('LocalMangaSource UI, reader, bookmark and update integration', () {
-    testWidgets('MangaWorkspacePage browse tab opens 本地来源, refreshes newly added folder, and renders cover', (tester) async {
-      final setup = (await tester.runAsync(() async {
-        final temp = await Directory.systemTemp.createTemp('local-ui-browse-');
-        final localDir = await Directory(
-          p.join(temp.path, 'downloads', 'local'),
-        ).create(recursive: true);
-        final db = openTestDatabase();
-        final prefs = memoryPreferences();
-        await prefs.set('manga.workspace.tab', 2);
-        return (temp: temp, localDir: localDir, db: db, prefs: prefs);
-      }))!;
+    testWidgets(
+      'MangaWorkspacePage browse tab opens 本地来源, refreshes newly added folder, and renders cover',
+      (tester) async {
+        final setup = (await tester.runAsync(() async {
+          final temp = await Directory.systemTemp.createTemp(
+            'local-ui-browse-',
+          );
+          final localDir = await Directory(
+            p.join(temp.path, 'downloads', 'local'),
+          ).create(recursive: true);
+          final db = openTestDatabase();
+          final prefs = memoryPreferences();
+          await prefs.set('manga.workspace.tab', 2);
+          return (temp: temp, localDir: localDir, db: db, prefs: prefs);
+        }))!;
 
-      final source = LocalMangaSource(resolveRoot: () async => setup.localDir);
-      final snapshot = SourceRegistrySnapshot(
-        entries: [
-          SourceEntry(
-            descriptor: source.descriptor,
-            source: source,
-            enabled: true,
-          ),
-        ],
-        failures: const [],
-      );
-      final router = AppRouter.create(initialLocation: AppRoutes.manga);
-      final container = ProviderContainer(
-        overrides: [
-          databaseProvider.overrideWithValue(setup.db),
-          preferencesProvider.overrideWithValue(setup.prefs),
-          secureStoreProvider.overrideWithValue(MemorySecureStore()),
-          localMangaRootOverrideProvider.overrideWithValue(setup.localDir),
-          sourcesProvider.overrideWith(() => _StaticSources(snapshot)),
-        ],
-      );
-      addTearDown(() async {
-        await tester.pumpWidget(const SizedBox.shrink());
-        await tester.pumpAndSettle();
-        router.dispose();
-        container.dispose();
-        await tester.runAsync(() async {
-          await setup.db.close();
-          await setup.temp.delete(recursive: true);
+        final source = LocalMangaSource(
+          resolveRoot: () async => setup.localDir,
+        );
+        final snapshot = SourceRegistrySnapshot(
+          entries: [
+            SourceEntry(
+              descriptor: source.descriptor,
+              source: source,
+              enabled: true,
+            ),
+          ],
+          failures: const [],
+        );
+        final router = AppRouter.create(initialLocation: AppRoutes.manga);
+        final container = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(setup.db),
+            preferencesProvider.overrideWithValue(setup.prefs),
+            secureStoreProvider.overrideWithValue(MemorySecureStore()),
+            localMangaRootOverrideProvider.overrideWithValue(setup.localDir),
+            sourcesProvider.overrideWith(() => _StaticSources(snapshot)),
+          ],
+        );
+        addTearDown(() async {
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pumpAndSettle();
+          router.dispose();
+          container.dispose();
+          await tester.runAsync(() async {
+            await setup.db.close();
+            await setup.temp.delete(recursive: true);
+          });
         });
-      });
 
-      Future<void> waitForFinder(Finder finder, {int seconds = 5}) async {
-        final deadline = DateTime.now().add(Duration(seconds: seconds));
-        while (finder.evaluate().isEmpty && DateTime.now().isBefore(deadline)) {
+        Future<void> waitForFinder(Finder finder, {int seconds = 5}) async {
+          final deadline = DateTime.now().add(Duration(seconds: seconds));
+          while (finder.evaluate().isEmpty &&
+              DateTime.now().isBefore(deadline)) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 20)),
+            );
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+          expect(
+            finder,
+            findsWidgets,
+            reason:
+                'Visible texts: ${tester.widgetList<Text>(find.byType(Text)).map((t) => t.data).join(' | ')}',
+          );
+        }
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp.router(routerConfig: router),
+          ),
+        );
+        await waitForFinder(find.text('本地来源'));
+
+        expect(find.byType(MangaWorkspacePage), findsOneWidget);
+        expect(find.text('本地来源'), findsOneWidget);
+        expect(find.text('本地文件夹 · 离线'), findsOneWidget);
+
+        await tester.tap(find.text('本地来源'));
+        await waitForFinder(find.text('未发现本地漫画'));
+        expect(find.byType(MangaSourcePage), findsOneWidget);
+
+        // Add a Komikku-structured series while the page is open, then refresh.
+        await tester.runAsync(() async {
+          final series = await Directory(
+            p.join(setup.localDir.path, 'My Komikku Manga'),
+          ).create();
+          await File(p.join(series.path, 'cover.jpg')).writeAsBytes(_png(180));
+          final ch1 = await Directory(p.join(series.path, 'Chapter 1'))
+              .create();
+          await File(p.join(ch1.path, '01.png')).writeAsBytes(_png(40));
+        });
+
+        await tester.tap(find.text('刷新目录'));
+        await waitForFinder(find.text('My Komikku Manga'));
+
+        expect(find.text('My Komikku Manga'), findsOneWidget);
+        expect(find.text('未发现本地漫画'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'CBZ chapter reads offline via streaming LocalArchiveImage, saves progress and hides downloads on DetailPage',
+      (tester) async {
+        final setup = (await tester.runAsync(() async {
+          final temp = await Directory.systemTemp.createTemp(
+            'local-cbz-reader-',
+          );
+          final localDir = await Directory(
+            p.join(temp.path, 'downloads', 'local'),
+          ).create(recursive: true);
+          final series = await Directory(p.join(localDir.path, 'CBZ Work'))
+              .create();
+          final archive = zip.Archive()
+            ..addFile(zip.ArchiveFile('sub/01.png', _png(10).length, _png(10)))
+            ..addFile(zip.ArchiveFile('sub/02.png', _png(20).length, _png(20)))
+            ..addFile(zip.ArchiveFile('sub/03.png', _png(30).length, _png(30)));
+          await File(p.join(series.path, 'Chapter 1.cbz'))
+              .writeAsBytes(zip.ZipEncoder().encode(archive));
+          final db = openTestDatabase();
+          final prefs = memoryPreferences();
+          final source = LocalMangaSource(resolveRoot: () async => localDir);
+          final item = (await source.discover(source.feeds.first)).single;
+          final chapters = await source.chapters(item);
+          return (
+            temp: temp,
+            localDir: localDir,
+            db: db,
+            prefs: prefs,
+            source: source,
+            item: item,
+            chapters: chapters,
+          );
+        }))!;
+
+        const platform = MethodChannel('triomi/platform');
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(platform, (_) async => null);
+
+        final snapshot = SourceRegistrySnapshot(
+          entries: [
+            SourceEntry(
+              descriptor: setup.source.descriptor,
+              source: setup.source,
+              enabled: true,
+            ),
+          ],
+          failures: const [],
+        );
+        final container = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(setup.db),
+            preferencesProvider.overrideWithValue(setup.prefs),
+            secureStoreProvider.overrideWithValue(MemorySecureStore()),
+            sourceHttpClientProvider.overrideWithValue(
+              FakeHttpClient(
+                (_) async => throw StateError('no network allowed'),
+              ),
+            ),
+            localMangaRootOverrideProvider.overrideWithValue(setup.localDir),
+            sourcesProvider.overrideWith(() => _StaticSources(snapshot)),
+          ],
+        );
+
+        Future<void> settle() async {
+          for (var i = 0; i < 16; i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 15)),
+            );
+            await tester.pump(Duration.zero);
+          }
+        }
+
+        addTearDown(() async {
+          await tester.pumpWidget(const SizedBox.shrink());
+          await settle();
+          container.dispose();
+          await tester.pump(Duration.zero);
+          await tester.runAsync(() async {
+            await setup.db.close();
+            await setup.temp.delete(recursive: true);
+          });
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(platform, null);
+        });
+
+        // 1. DetailPage loads chapters, supports bookmarking/library, hides download button.
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(home: DetailPage(item: setup.item)),
+          ),
+        );
+        final detailDeadline = DateTime.now().add(const Duration(seconds: 5));
+        while (find.text('Chapter 1').evaluate().isEmpty &&
+            DateTime.now().isBefore(detailDeadline)) {
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 20)),
           );
           await tester.pump(const Duration(milliseconds: 50));
         }
         expect(
-          finder,
-          findsWidgets,
+          find.text('Chapter 1'),
+          findsOneWidget,
           reason:
               'Visible texts: ${tester.widgetList<Text>(find.byType(Text)).map((t) => t.data).join(' | ')}',
         );
-      }
-
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: container,
-          child: MaterialApp.router(routerConfig: router),
-        ),
-      );
-      await waitForFinder(find.text('本地来源'));
-
-      expect(find.byType(MangaWorkspacePage), findsOneWidget);
-      expect(find.text('本地来源'), findsOneWidget);
-      expect(find.text('本地文件夹 · 离线'), findsOneWidget);
-
-      await tester.tap(find.text('本地来源'));
-      await waitForFinder(find.text('未发现本地漫画'));
-      expect(find.byType(MangaSourcePage), findsOneWidget);
-
-      // Add a Komikku-structured series while the page is open, then refresh.
-      await tester.runAsync(() async {
-        final series = await Directory(
-          p.join(setup.localDir.path, 'My Komikku Manga'),
-        ).create();
-        await File(p.join(series.path, 'cover.jpg')).writeAsBytes(_png(180));
-        final ch1 = await Directory(p.join(series.path, 'Chapter 1')).create();
-        await File(p.join(ch1.path, '01.png')).writeAsBytes(_png(40));
-      });
-
-      await tester.tap(find.text('刷新目录'));
-      await waitForFinder(find.text('My Komikku Manga'));
-
-      expect(find.text('My Komikku Manga'), findsOneWidget);
-      expect(find.text('未发现本地漫画'), findsNothing);
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets('CBZ chapter reads offline via streaming LocalArchiveImage, saves progress and hides downloads on DetailPage', (tester) async {
-      final setup = (await tester.runAsync(() async {
-        final temp = await Directory.systemTemp.createTemp('local-cbz-reader-');
-        final localDir = await Directory(
-          p.join(temp.path, 'downloads', 'local'),
-        ).create(recursive: true);
-        final series = await Directory(
-          p.join(localDir.path, 'CBZ Work'),
-        ).create();
-        final archive = zip.Archive()
-          ..addFile(zip.ArchiveFile('sub/01.png', _png(10).length, _png(10)))
-          ..addFile(zip.ArchiveFile('sub/02.png', _png(20).length, _png(20)))
-          ..addFile(zip.ArchiveFile('sub/03.png', _png(30).length, _png(30)));
-        await File(
-          p.join(series.path, 'Chapter 1.cbz'),
-        ).writeAsBytes(zip.ZipEncoder().encode(archive));
-        final db = openTestDatabase();
-        final prefs = memoryPreferences();
-        final source = LocalMangaSource(resolveRoot: () async => localDir);
-        final item = (await source.discover(source.feeds.first)).single;
-        final chapters = await source.chapters(item);
-        return (
-          temp: temp,
-          localDir: localDir,
-          db: db,
-          prefs: prefs,
-          source: source,
-          item: item,
-          chapters: chapters,
+        expect(find.byTooltip('下载'), findsNothing);
+        expect(
+          find.byKey(const ValueKey('detail-chapter-download:0')),
+          findsNothing,
         );
-      }))!;
 
-      const platform = MethodChannel('triomi/platform');
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(platform, (_) async => null);
-
-      final snapshot = SourceRegistrySnapshot(
-        entries: [
-          SourceEntry(
-            descriptor: setup.source.descriptor,
-            source: setup.source,
-            enabled: true,
+        // 2. MangaReaderPage opens CBZ chapter offline via LocalArchiveImage and saves progress.
+        Widget reader() => UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            home: MangaReaderPage(
+              args: MangaReaderArgs(
+                item: setup.item,
+                chapters: setup.chapters,
+                initialIndex: 0,
+              ),
+            ),
           ),
-        ],
-        failures: const [],
-      );
-      final container = ProviderContainer(
-        overrides: [
-          databaseProvider.overrideWithValue(setup.db),
-          preferencesProvider.overrideWithValue(setup.prefs),
-          secureStoreProvider.overrideWithValue(MemorySecureStore()),
-          sourceHttpClientProvider.overrideWithValue(
-            FakeHttpClient((_) async => throw StateError('no network allowed')),
-          ),
-          localMangaRootOverrideProvider.overrideWithValue(setup.localDir),
-          sourcesProvider.overrideWith(() => _StaticSources(snapshot)),
-        ],
-      );
-
-      Future<void> settle() async {
-        for (var i = 0; i < 16; i++) {
+        );
+        await tester.pumpWidget(reader());
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (find.byType(Slider).evaluate().isEmpty &&
+            DateTime.now().isBefore(deadline)) {
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 15)),
           );
           await tester.pump(Duration.zero);
         }
-      }
+        expect(find.byType(Slider), findsOneWidget);
+        expect(find.text('1/3'), findsOneWidget);
 
-      addTearDown(() async {
+        tester.widget<Slider>(find.byType(Slider)).onChanged!(2);
+        await tester.pump(Duration.zero);
+        await tester.pump(const Duration(milliseconds: 250));
+        await settle();
+        expect(
+          await tester.runAsync(
+            () => LibraryRepository(setup.db).chapterPositionOf(
+              localMangaSourceId,
+              setup.item.remoteId,
+              setup.chapters.single.remoteId,
+            ),
+          ),
+          1,
+        );
+
+        // Reopen restores saved page 2/3.
         await tester.pumpWidget(const SizedBox.shrink());
         await settle();
-        container.dispose();
-        await tester.pump(Duration.zero);
-        await tester.runAsync(() async {
-          await setup.db.close();
-          await setup.temp.delete(recursive: true);
+        await tester.pumpWidget(reader());
+        final reopenDeadline = DateTime.now().add(const Duration(seconds: 5));
+        while (find.byType(Slider).evaluate().isEmpty &&
+            DateTime.now().isBefore(reopenDeadline)) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 15)),
+          );
+          await tester.pump(Duration.zero);
+        }
+        expect(find.text('2/3'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await settle();
+      },
+    );
+
+    testWidgets(
+      'MediaCover blocks file:// and triomi-local-zip:// from non-local sources',
+      (tester) async {
+        final temp = (await tester.runAsync(
+          () => Directory.systemTemp.createTemp('cover-boundary-'),
+        ))!;
+        final file = (await tester.runAsync(
+          () => File(p.join(temp.path, 'secret.png')).writeAsBytes(_png(123)),
+        ))!;
+        final http = FakeHttpClient(
+          (_) async => throw StateError('no network'),
+        );
+        addTearDown(() async {
+          await tester.runAsync(() => temp.delete(recursive: true));
         });
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(platform, null);
-      });
-
-      // 1. DetailPage loads chapters, supports bookmarking/library, hides download button.
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: container,
-          child: MaterialApp(home: DetailPage(item: setup.item)),
-        ),
-      );
-      final detailDeadline = DateTime.now().add(const Duration(seconds: 5));
-      while (find.text('Chapter 1').evaluate().isEmpty &&
-          DateTime.now().isBefore(detailDeadline)) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 20)),
-        );
-        await tester.pump(const Duration(milliseconds: 50));
-      }
-      expect(
-        find.text('Chapter 1'),
-        findsOneWidget,
-        reason:
-            'Visible texts: ${tester.widgetList<Text>(find.byType(Text)).map((t) => t.data).join(' | ')}',
-      );
-      expect(find.byTooltip('下载'), findsNothing);
-      expect(
-        find.byKey(const ValueKey('detail-chapter-download:0')),
-        findsNothing,
-      );
-
-      // 2. MangaReaderPage opens CBZ chapter offline via LocalArchiveImage and saves progress.
-      Widget reader() => UncontrolledProviderScope(
-        container: container,
-        child: MaterialApp(
-          home: MangaReaderPage(
-            args: MangaReaderArgs(
-              item: setup.item,
-              chapters: setup.chapters,
-              initialIndex: 0,
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [sourceHttpClientProvider.overrideWithValue(http)],
+            child: MaterialApp(
+              home: Column(
+                children: [
+                  SizedBox(
+                    width: 60,
+                    height: 80,
+                    child: MediaCover(
+                      url: Uri.file(file.path).toString(),
+                      sourceId: 'mangadex',
+                    ),
+                  ),
+                  SizedBox(
+                    width: 60,
+                    height: 80,
+                    child: MediaCover(
+                      url: LocalArchiveImageUri(
+                        archivePath: p.join(temp.path, 'a.cbz'),
+                        entryName: '1.png',
+                      ).encode(),
+                      sourceId: 'mangadex',
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
-      );
-      await tester.pumpWidget(reader());
-      final deadline = DateTime.now().add(const Duration(seconds: 5));
-      while (find.byType(Slider).evaluate().isEmpty &&
-          DateTime.now().isBefore(deadline)) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 15)),
         );
-        await tester.pump(Duration.zero);
-      }
-      expect(find.byType(Slider), findsOneWidget);
-      expect(find.text('1/3'), findsOneWidget);
-
-      tester.widget<Slider>(find.byType(Slider)).onChanged!(2);
-      await tester.pump(Duration.zero);
-      await tester.pump(const Duration(milliseconds: 250));
-      await settle();
-      expect(
-        await tester.runAsync(
-          () => LibraryRepository(setup.db).chapterPositionOf(
-            localMangaSourceId,
-            setup.item.remoteId,
-            setup.chapters.single.remoteId,
-          ),
-        ),
-        1,
-      );
-
-      // Reopen restores saved page 2/3.
-      await tester.pumpWidget(const SizedBox.shrink());
-      await settle();
-      await tester.pumpWidget(reader());
-      final reopenDeadline = DateTime.now().add(const Duration(seconds: 5));
-      while (find.byType(Slider).evaluate().isEmpty &&
-          DateTime.now().isBefore(reopenDeadline)) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 15)),
-        );
-        await tester.pump(Duration.zero);
-      }
-      expect(find.text('2/3'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
-      await settle();
-    });
-
-    testWidgets('MediaCover blocks file:// and triomi-local-zip:// from non-local sources', (tester) async {
-      final temp = (await tester.runAsync(
-        () => Directory.systemTemp.createTemp('cover-boundary-'),
-      ))!;
-      final file = (await tester.runAsync(
-        () => File(p.join(temp.path, 'secret.png')).writeAsBytes(_png(123)),
-      ))!;
-      final http = FakeHttpClient((_) async => throw StateError('no network'));
-      addTearDown(() async {
-        await tester.runAsync(() => temp.delete(recursive: true));
-      });
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [sourceHttpClientProvider.overrideWithValue(http)],
-          child: MaterialApp(
-            home: Column(
-              children: [
-                SizedBox(
-                  width: 60,
-                  height: 80,
-                  child: MediaCover(
-                    url: Uri.file(file.path).toString(),
-                    sourceId: 'mangadex',
-                  ),
-                ),
-                SizedBox(
-                  width: 60,
-                  height: 80,
-                  child: MediaCover(
-                    url: LocalArchiveImageUri(
-                      archivePath: p.join(temp.path, 'a.cbz'),
-                      entryName: '1.png',
-                    ).encode(),
-                    sourceId: 'mangadex',
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-      await tester.pump();
-      expect(find.byType(Image), findsNothing);
-      expect(http.requests, isEmpty);
-    });
+        await tester.pump();
+        expect(find.byType(Image), findsNothing);
+        expect(http.requests, isEmpty);
+      },
+    );
 
     test('MangaUpdateService discovers newly dropped local chapters without auto-downloading them', () async {
       final temp = await Directory.systemTemp.createTemp('local-updates-');
@@ -1104,10 +1169,10 @@ void main() {
         await db.close();
         await temp.delete(recursive: true);
       });
-      final localDir = await Directory(
-        p.join(temp.path, 'downloads', 'local'),
-      ).create(recursive: true);
-      final series = await Directory(p.join(localDir.path, 'Updating Series')).create();
+      final localDir = await Directory(p.join(temp.path, 'downloads', 'local'))
+          .create(recursive: true);
+      final series = await Directory(p.join(localDir.path, 'Updating Series'))
+          .create();
       final ch1 = await Directory(p.join(series.path, 'Chapter 1')).create();
       await File(p.join(ch1.path, '01.png')).writeAsBytes(_png(10));
 
@@ -1154,107 +1219,113 @@ void main() {
       expect(await db.select(db.mangaAutoDownloadIntents).get(), isEmpty);
     });
 
-    testWidgets('MangaSourcePage shows retryable short error on local root creation failure and recovers on retry', (tester) async {
-      final setup = (await tester.runAsync(() async {
-        final temp = await Directory.systemTemp.createTemp('local-ui-error-');
-        final blocker = await File(
-          p.join(temp.path, 'blocked'),
-        ).writeAsString('file blocks dir creation');
-        final localDir = Directory(p.join(blocker.path, 'downloads', 'local'));
-        final db = openTestDatabase();
-        final prefs = memoryPreferences();
-        return (
-          temp: temp,
-          blocker: blocker,
-          localDir: localDir,
-          db: db,
-          prefs: prefs,
-        );
-      }))!;
-
-      final source = LocalMangaSource(resolveRoot: () async => setup.localDir);
-      final snapshot = SourceRegistrySnapshot(
-        entries: [
-          SourceEntry(
-            descriptor: source.descriptor,
-            source: source,
-            enabled: true,
-          ),
-        ],
-        failures: const [],
-      );
-      final container = ProviderContainer(
-        overrides: [
-          databaseProvider.overrideWithValue(setup.db),
-          preferencesProvider.overrideWithValue(setup.prefs),
-          secureStoreProvider.overrideWithValue(MemorySecureStore()),
-          sourcesProvider.overrideWith(() => _StaticSources(snapshot)),
-        ],
-      );
-      addTearDown(() async {
-        await tester.pumpWidget(const SizedBox.shrink());
-        await tester.pumpAndSettle();
-        container.dispose();
-        await tester.runAsync(() async {
-          await setup.db.close();
-          await setup.temp.delete(recursive: true);
-        });
-      });
-
-      Future<void> waitForFinder(Finder finder, {int seconds = 5}) async {
-        final deadline = DateTime.now().add(Duration(seconds: seconds));
-        while (finder.evaluate().isEmpty && DateTime.now().isBefore(deadline)) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+    testWidgets(
+      'MangaSourcePage shows retryable short error on local root creation failure and recovers on retry',
+      (tester) async {
+        final setup = (await tester.runAsync(() async {
+          final temp = await Directory.systemTemp.createTemp('local-ui-error-');
+          final blocker = await File(p.join(temp.path, 'blocked'))
+              .writeAsString('file blocks dir creation');
+          final localDir = Directory(
+            p.join(blocker.path, 'downloads', 'local'),
           );
-          await tester.pump(const Duration(milliseconds: 50));
-        }
-        expect(
-          finder,
-          findsWidgets,
-          reason:
-              'Visible texts: ${tester.widgetList<Text>(find.byType(Text)).map((t) => t.data).join(' | ')}',
+          final db = openTestDatabase();
+          final prefs = memoryPreferences();
+          return (
+            temp: temp,
+            blocker: blocker,
+            localDir: localDir,
+            db: db,
+            prefs: prefs,
+          );
+        }))!;
+
+        final source = LocalMangaSource(
+          resolveRoot: () async => setup.localDir,
         );
-      }
+        final snapshot = SourceRegistrySnapshot(
+          entries: [
+            SourceEntry(
+              descriptor: source.descriptor,
+              source: source,
+              enabled: true,
+            ),
+          ],
+          failures: const [],
+        );
+        final container = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(setup.db),
+            preferencesProvider.overrideWithValue(setup.prefs),
+            secureStoreProvider.overrideWithValue(MemorySecureStore()),
+            sourcesProvider.overrideWith(() => _StaticSources(snapshot)),
+          ],
+        );
+        addTearDown(() async {
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pumpAndSettle();
+          container.dispose();
+          await tester.runAsync(() async {
+            await setup.db.close();
+            await setup.temp.delete(recursive: true);
+          });
+        });
 
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: container,
-          child: const MaterialApp(
-            home: MangaSourcePage(sourceId: localMangaSourceId),
+        Future<void> waitForFinder(Finder finder, {int seconds = 5}) async {
+          final deadline = DateTime.now().add(Duration(seconds: seconds));
+          while (finder.evaluate().isEmpty &&
+              DateTime.now().isBefore(deadline)) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 20)),
+            );
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+          expect(
+            finder,
+            findsWidgets,
+            reason:
+                'Visible texts: ${tester.widgetList<Text>(find.byType(Text)).map((t) => t.data).join(' | ')}',
+          );
+        }
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const MaterialApp(
+              home: MangaSourcePage(sourceId: localMangaSourceId),
+            ),
           ),
-        ),
-      );
+        );
 
-      // Must show a short retryable error, NOT "未发现本地漫画".
-      await waitForFinder(find.text('重试当前来源'));
-      expect(find.text('未发现本地漫画'), findsNothing);
-      expect(find.textContaining('本地漫画目录'), findsWidgets);
+        // Must show a short retryable error, NOT "未发现本地漫画".
+        await waitForFinder(find.text('重试当前来源'));
+        expect(find.text('未发现本地漫画'), findsNothing);
+        expect(find.textContaining('本地漫画目录'), findsWidgets);
 
-      // Remove blocking file, populate a manga, and retry.
-      await tester.runAsync(() async {
-        await setup.blocker.delete();
-        final series = await Directory(
-          p.join(setup.localDir.path, 'Recovered Series'),
-        ).create(recursive: true);
-        final ch1 = await Directory(p.join(series.path, 'Ch 1')).create();
-        await File(p.join(ch1.path, '01.png')).writeAsBytes(_png(50));
-      });
+        // Remove blocking file, populate a manga, and retry.
+        await tester.runAsync(() async {
+          await setup.blocker.delete();
+          final series = await Directory(
+            p.join(setup.localDir.path, 'Recovered Series'),
+          ).create(recursive: true);
+          final ch1 = await Directory(p.join(series.path, 'Ch 1')).create();
+          await File(p.join(ch1.path, '01.png')).writeAsBytes(_png(50));
+        });
 
-      await tester.tap(find.text('重试当前来源'));
-      await waitForFinder(find.text('Recovered Series'));
-      expect(find.text('重试当前来源'), findsNothing);
-      expect(tester.takeException(), isNull);
-    });
+        await tester.tap(find.text('重试当前来源'));
+        await waitForFinder(find.text('Recovered Series'));
+        expect(find.text('重试当前来源'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
 
     testWidgets(
       'MangaSourcePage uses dedicated localManga.rootPath directly and preserves global downloads.storageRootPath across pick, cancel, and reset',
       (tester) async {
         final setup = (await tester.runAsync(() async {
           final temp = await Directory.systemTemp.createTemp('local-ui-pick-');
-          final defaultDocs = await Directory(
-            p.join(temp.path, 'default-docs'),
-          ).create();
+          final defaultDocs = await Directory(p.join(temp.path, 'default-docs'))
+              .create();
           final globalDownloadRoot = await Directory(
             p.join(temp.path, 'global-downloads-root'),
           ).create();
@@ -1278,9 +1349,8 @@ void main() {
           final directSeries = await Directory(
             p.join(dedicatedMangaRoot.path, 'Picked Direct Work'),
           ).create();
-          final ch1 = await Directory(
-            p.join(directSeries.path, 'Chapter 1'),
-          ).create();
+          final ch1 = await Directory(p.join(directSeries.path, 'Chapter 1'))
+              .create();
           await File(p.join(ch1.path, '01.png')).writeAsBytes(_png(70));
 
           final db = openTestDatabase();
@@ -1431,9 +1501,8 @@ void main() {
       (tester) async {
         final setup = (await tester.runAsync(() async {
           final temp = await Directory.systemTemp.createTemp('local-ui-werr-');
-          final defaultDocs = await Directory(
-            p.join(temp.path, 'default-docs'),
-          ).create();
+          final defaultDocs = await Directory(p.join(temp.path, 'default-docs'))
+              .create();
           final globalDownloadRoot = await Directory(
             p.join(temp.path, 'global-downloads'),
           ).create();
@@ -1590,33 +1659,24 @@ void main() {
     );
   });
 
-  test(
-    'iOS local manga root stays in the Files-visible Documents folder and never uses external storage',
-    () async {
-      final temp = await Directory.systemTemp.createTemp('local-ios-root-');
-      addTearDown(() => temp.delete(recursive: true));
-      final docs = Directory(p.join(temp.path, 'Documents'));
-      var externalCalls = 0;
+  testWidgets(
+    'iOS defaults to the Files-visible Documents folder without querying Android storage',
+    (_) async {
+      final docs = Directory(p.join(Directory.systemTemp.path, 'Documents'));
       final root = await resolveLocalMangaRoot(
         memoryPreferences(),
         documentsDirectory: () async => docs,
         externalStorageDirectory: () async {
-          externalCalls++;
-          throw StateError('iOS has no scannable external storage');
+          fail('iOS must not query Android external storage');
         },
-        isAndroid: false,
       );
-      expect(externalCalls, 0);
-      expect(
-        p.equals(root.path, p.join(docs.path, 'downloads', 'local')),
-        isTrue,
-      );
-      expect(p.isWithin(docs.path, root.path), isTrue);
+      expect(root.path, p.join(docs.path, 'downloads', 'local'));
     },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
 
   testWidgets(
-    'MangaSourcePage on iOS points at the Files-visible Documents root instead of a folder picker',
+    'MangaSourcePage on iOS offers both the Files-visible default and a folder picker',
     (tester) async {
       final setup = (await tester.runAsync(() async {
         final temp = await Directory.systemTemp.createTemp('local-ios-ui-');
@@ -1663,8 +1723,7 @@ void main() {
 
       Future<void> waitForFinder(Finder finder, {int seconds = 5}) async {
         final deadline = DateTime.now().add(Duration(seconds: seconds));
-        while (finder.evaluate().isEmpty &&
-            DateTime.now().isBefore(deadline)) {
+        while (finder.evaluate().isEmpty && DateTime.now().isBefore(deadline)) {
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 20)),
           );
@@ -1683,8 +1742,8 @@ void main() {
       );
       await waitForFinder(find.text('未发现本地漫画'));
       expect(find.text(localMangaIosFilesHint), findsOneWidget);
-      expect(find.text('选择漫画目录'), findsNothing);
-      expect(find.text('本地导入库'), findsOneWidget);
+      expect(find.text('选择漫画文件夹'), findsOneWidget);
+      expect(find.byTooltip('本地文件管理'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
@@ -1728,7 +1787,9 @@ Uint8List _storedZip(
 
   for (final (name, data) in entries) {
     final nameBytes = utf8.encode(name);
-    final crc = corruptCrc ? (zip.getCrc32(data) ^ 0xffffffff) : zip.getCrc32(data);
+    final crc = corruptCrc
+        ? (zip.getCrc32(data) ^ 0xffffffff)
+        : zip.getCrc32(data);
     final local = BytesBuilder();
     u32(local, 0x04034b50);
     u16(local, 20);

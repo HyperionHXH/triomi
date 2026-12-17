@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:triomi/core/db/app_database.dart';
 import 'package:triomi/core/db/database_provider.dart';
 import 'package:triomi/core/models/chapter.dart';
 import 'package:triomi/core/models/media_item.dart';
@@ -16,6 +17,7 @@ import 'package:triomi/core/source/source_providers.dart';
 import 'package:triomi/core/source/source_registry.dart';
 import 'package:triomi/core/storage/preferences.dart';
 import 'package:triomi/core/storage/secure_store.dart';
+import 'package:triomi/features/downloads/data/download_repository.dart';
 import 'package:triomi/features/novel/reader/novel_reader_page.dart';
 import 'package:triomi/features/novel/reader/novel_reader_settings.dart';
 
@@ -27,6 +29,7 @@ class _Content implements ContentProvider {
   static int requests = 0;
   static bool singleParagraph = false;
   static String? fontFamily;
+  static String? marker;
   @override
   SourceDescriptor get descriptor => const SourceDescriptor(
     id: 'reader-controls',
@@ -45,10 +48,13 @@ class _Content implements ContentProvider {
     return ChapterContent(
       text: singleParagraph
           ? List.generate(4000, (i) => 'word$i').join(' ')
-          : List.generate(
-              60,
-              (i) => 'Paragraph $i ${List.filled(50, 'reading').join(' ')}.',
-            ).join('\n\n'),
+          : [
+              ?marker,
+              ...List.generate(
+                60,
+                (i) => 'Paragraph $i ${List.filled(50, 'reading').join(' ')}.',
+              ),
+            ].join('\n\n'),
       fontFamily: fontFamily,
     );
   }
@@ -102,12 +108,28 @@ void main() {
     bool singleParagraph = false,
     String? fontFamily,
     Future<Object?> Function(MethodCall)? onPlatformCall,
+    String? marker,
+    Future<void> Function(AppDatabase db)? seed,
+    List<Chapter> chapters = const [
+      Chapter(
+        sourceId: 'reader-controls',
+        remoteId: 'one',
+        title: 'First chapter',
+      ),
+      Chapter(
+        sourceId: 'reader-controls',
+        remoteId: 'two',
+        title: 'Second chapter',
+      ),
+    ],
   }) async {
     _Content.failFirstChapter = failFirstChapter;
     _Content.requests = 0;
     _Content.singleParagraph = singleParagraph;
     _Content.fontFamily = fontFamily;
+    _Content.marker = marker;
     final db = openTestDatabase();
+    if (seed != null) await seed(db);
     final docs = Directory.systemTemp.createTempSync('reader_controls_');
     preferences = memoryPreferences();
     final messenger =
@@ -156,18 +178,7 @@ void main() {
                   title: 'Book',
                   type: MediaType.novel,
                 ),
-                chapters: const [
-                  Chapter(
-                    sourceId: 'reader-controls',
-                    remoteId: 'one',
-                    title: 'First chapter',
-                  ),
-                  Chapter(
-                    sourceId: 'reader-controls',
-                    remoteId: 'two',
-                    title: 'Second chapter',
-                  ),
-                ],
+                chapters: chapters,
                 initialIndex: 0,
               ),
             ),
@@ -188,6 +199,13 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  /// 搜索面板有 250ms 防抖，且离线正文读取是真异步：两者都要等。
+  Future<void> search(WidgetTester tester, String query) async {
+    await tester.enterText(find.byType(TextField), query);
+    await tester.pump(const Duration(milliseconds: 300));
+    await settle(tester);
+  }
+
   Future<void> mode(WidgetTester tester, String label) async {
     await tester.tap(find.byTooltip('阅读菜单'));
     await tester.pumpAndSettle();
@@ -198,7 +216,9 @@ void main() {
     await settle(tester);
   }
 
-  testWidgets('phone reading options retain scroll mode and night background', (tester) async {
+  testWidgets('phone reading options retain scroll mode and night background', (
+    tester,
+  ) async {
     tester.view.physicalSize = const Size(1206, 2622);
     tester.view.devicePixelRatio = 3;
     addTearDown(tester.view.resetPhysicalSize);
@@ -231,8 +251,11 @@ void main() {
       );
       final foreground = glyph.text.style!.color!.computeLuminance();
       final background = NovelTheme.dark.background.computeLuminance();
-      expect((foreground + 0.05) / (background + 0.05), greaterThanOrEqualTo(4.5),
-          reason: 'Night reader navigation icons must remain visible');
+      expect(
+        (foreground + 0.05) / (background + 0.05),
+        greaterThanOrEqualTo(4.5),
+        reason: 'Night reader navigation icons must remain visible',
+      );
     }
   });
 
@@ -573,6 +596,207 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'search finds a chapter title, jumps to it, and one action returns to the original page',
+    (tester) async {
+      await open(tester);
+      for (var i = 0; i < 3; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pumpAndSettle();
+      }
+      final origin = indicator(tester);
+      expect(origin, startsWith('4 /'));
+      await controls(tester);
+      await tester.tap(find.byTooltip('搜索'));
+      await tester.pumpAndSettle();
+      await search(tester, 'Second chapter');
+      expect(find.text('章节标题'), findsOneWidget);
+      expect(find.text('First chapter'), findsNothing);
+      await tester.tap(find.text('Second chapter').last);
+      await settle(tester);
+      expect(find.textContaining('Book · Second chapter'), findsOneWidget);
+      expect(indicator(tester), startsWith('1 /'));
+      expect(find.text('返回原处'), findsOneWidget);
+
+      await tester.tap(find.text('返回原处'));
+      await settle(tester);
+      expect(find.textContaining('Book · First chapter'), findsOneWidget);
+      expect(indicator(tester), origin);
+      expect(find.text('返回原处'), findsNothing);
+      expect(
+        _Content.requests,
+        2,
+        reason: 'search must reuse chapter bodies, never refetch them',
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('multiple searches keep the original chapter available offline', (
+    tester,
+  ) async {
+    await open(
+      tester,
+      marker: 'original-marker',
+      chapters: [
+        for (final id in ['one', 'two', 'three', 'four'])
+          Chapter(
+            sourceId: 'reader-controls',
+            remoteId: id,
+            title: 'Title $id',
+          ),
+      ],
+    );
+    _Content.failFirstChapter = true;
+    _Content.marker = null;
+    await controls(tester);
+    for (final id in ['two', 'three', 'four']) {
+      await tester.tap(find.byTooltip('搜索'));
+      await tester.pumpAndSettle();
+      await search(tester, 'Title $id');
+      await tester.tap(find.text('Title $id').last);
+      await settle(tester);
+      expect(find.text('Book · Title $id'), findsOneWidget);
+    }
+    await tester.tap(find.byTooltip('搜索'));
+    await tester.pumpAndSettle();
+    await search(tester, 'original-marker');
+    expect(find.text('其他章节正文'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('返回原处'));
+    await settle(tester);
+    expect(find.text('Book · Title one'), findsOneWidget);
+    expect(find.textContaining('original-marker'), findsWidgets);
+    expect(_Content.requests, 4);
+  });
+  testWidgets(
+    'search jumps inside the current chapter and returns to the committed page',
+    (tester) async {
+      await open(tester, marker: 'unique-needle-sentence');
+      for (var i = 0; i < 4; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pumpAndSettle();
+      }
+      final origin = indicator(tester);
+      await controls(tester);
+      await tester.tap(find.byTooltip('搜索'));
+      await tester.pumpAndSettle();
+      await search(tester, 'unique-needle');
+      expect(find.text('本章正文'), findsOneWidget);
+      await tester.tap(find.textContaining('unique-needle-sentence').last);
+      await settle(tester);
+      expect(indicator(tester), startsWith('1 /'));
+      expect(
+        _Content.requests,
+        1,
+        reason: 'in-chapter search is answered from the loaded blocks',
+      );
+      await tester.tap(find.text('返回原处'));
+      await settle(tester);
+      expect(indicator(tester), origin);
+      expect(find.text('返回原处'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'cross-chapter body search only reads downloaded bodies and never requests the source',
+    (tester) async {
+      await open(
+        tester,
+        seed: (db) async {
+          await DownloadRepository(db).saveChapterContent(
+            const Chapter(
+              sourceId: 'reader-controls',
+              remoteId: 'two',
+              title: 'Second chapter',
+              content: ChapterContent(text: '离线段落里藏着离线暗号。'),
+            ),
+            itemSourceId: 'reader-controls',
+            itemRemoteId: 'book',
+          );
+        },
+      );
+      expect(_Content.requests, 1);
+      await controls(tester);
+      await tester.tap(find.byTooltip('搜索'));
+      await tester.pumpAndSettle();
+      await search(tester, '离线暗号');
+      expect(find.text('其他章节正文'), findsOneWidget);
+      expect(
+        _Content.requests,
+        1,
+        reason: 'search must not fetch chapters that were never downloaded',
+      );
+      await tester.tap(find.textContaining('离线暗号').last);
+      await settle(tester);
+      expect(find.textContaining('Book · Second chapter'), findsOneWidget);
+      expect(find.textContaining('离线暗号'), findsWidgets);
+      expect(
+        _Content.requests,
+        1,
+        reason: 'the downloaded body is read offline, not requested again',
+      );
+      await tester.tap(find.text('返回原处'));
+      await settle(tester);
+      expect(find.textContaining('Book · First chapter'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'scroll mode search return restores the reading neighborhood and resumes saving',
+    (tester) async {
+      await open(tester, marker: 'scroll-needle');
+      await controls(tester);
+      await mode(tester, '上下滚动');
+      tester.widget<Slider>(find.byType(Slider)).onChanged!(20);
+      await settle(tester);
+      final origin = tester.widget<Slider>(find.byType(Slider)).value;
+      expect(origin, greaterThan(1));
+      await tester.tap(find.byTooltip('搜索'));
+      await tester.pumpAndSettle();
+      await search(tester, 'scroll-needle');
+      await tester.tap(find.textContaining('scroll-needle').last);
+      await settle(tester);
+      expect(
+        tester.widget<Slider>(find.byType(Slider)).value,
+        lessThan(origin),
+        reason: 'the needle sits at the chapter start',
+      );
+      await tester.tap(find.text('返回原处'));
+      await settle(tester);
+      expect(
+        tester.widget<Slider>(find.byType(Slider)).value,
+        closeTo(origin, 1.0),
+        reason: 'scroll mode returns to the same block and offset',
+      );
+      expect(find.text('返回原处'), findsNothing);
+      expect(_Content.requests, 1);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('narrow phone chrome keeps search reachable without overflow', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await open(tester);
+    await controls(tester);
+    expect(find.byTooltip('搜索'), findsOneWidget);
+    await tester.tap(find.byTooltip('搜索'));
+    await tester.pumpAndSettle();
+    await search(tester, 'First');
+    expect(find.text('章节标题'), findsOneWidget);
+    await tester.tap(find.text('First chapter').last);
+    await settle(tester);
+    expect(find.textContaining('Book · First chapter'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'interface scaling does not change independently configured reading layout',

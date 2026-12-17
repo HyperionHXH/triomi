@@ -8,7 +8,7 @@ import UIKit
 import UniformTypeIdentifiers
 
 /// Application-owned integrations. File providers are read through coordinated,
-/// security-scoped URLs; Dart receives canonical private snapshots, never grants.
+/// security-scoped URLs; Dart receives private snapshots or opaque comic IDs.
 final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInteractionControllerDelegate {
   private static let backupNameLock = NSLock()
   private static var lastBackupStamp: UInt64 = 0
@@ -26,6 +26,7 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
   // Stage ownership and file leases are accessed only on worker.
   private var updateStages: [String: [String: Any]] = [:]
   private let backupDocuments = IosBackupDocuments()
+  private let comicDocuments = IosComicDocuments()
   private let files = FileManager.default
   private let worker = DispatchQueue(label: "triomi.ios.files", qos: .userInitiated)
   private let web = IosWebSession()
@@ -100,6 +101,17 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
       IosSystemProxyRequest.resolve(url: url, result: result)
     case "pickBackupFile", "pickFontFile", "pickImage", "pickDirectory", "pickLocalComic", "pickDanmakuXml", "pickLocalNovels":
       presentPicker(call.method, directory: args["directory"] as? Bool == true, result: result)
+    case "localComicStat", "localComicChildren", "localComicOpen", "localComicClose", "localComicRelease":
+      worker.async {
+        do {
+          let value = try self.comicDocuments.handle(call.method, args)
+          DispatchQueue.main.async { result(value) }
+        } catch {
+          // Provider errors can contain an external path or account name.
+          let message = (error as NSError).domain == "Triomi" ? error.localizedDescription : "无法读取本地漫画，请重新选择文件或目录"
+          DispatchQueue.main.async { result(FlutterError(code: "local_comic_unavailable", message: message, details: nil)) }
+        }
+      }
     case "deleteLocalNovelPickerCopies":
       let paths = args["paths"] as? [String] ?? []
       worker.async {
@@ -447,7 +459,7 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
         if let lease = artifactLease { IosBackupArtifactRegistry.release(token: lease, owner: self.artifactOwner) }
       }
       do {
-        if kind == "pickBackupFile" || kind == "pickLocalComic" {
+        if kind == "pickBackupFile" {
           guard let token = IosBackupArtifactRegistry.acquire(owner: self.artifactOwner, cleanup: false) else {
             throw Self.error("Backup storage is busy")
           }
@@ -465,11 +477,7 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
           do { value = ["uri": token, "path": try self.stageBackupDocument(token)] }
           catch { self.backupDocuments.forget(token); throw error }
         } else if kind == "pickLocalComic" {
-          let root = try self.stagingDirectory()
-          cleanup = root
-          let paths = try self.snapshotComic(urls, root: root)
-          try self.checkCancellation()
-          value = ["paths": paths, "directory": root.path]
+          value = ["paths": try self.comicDocuments.remember(urls)]
         } else if kind == "pickLocalNovels" {
           value = try self.snapshotNovels(urls)
         } else if kind == "pickImage" {
@@ -558,7 +566,7 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
     return lastBackupStamp
   }
 
-  private func stagingDirectory(_ folder: String = "local-comic-input") throws -> URL {
+  private func stagingDirectory(_ folder: String) throws -> URL {
     let parent = try cacheRoot().appendingPathComponent(folder, isDirectory: true)
     try files.createDirectory(at: parent, withIntermediateDirectories: true)
     let metadata = try parent.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
@@ -655,55 +663,6 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
     let prefix = "selection-"
     guard name.hasPrefix(prefix) else { return false }
     return UUID(uuidString: String(name.dropFirst(prefix.count))) != nil
-  }
-
-  private func snapshotComic(_ urls: [URL], root: URL) throws -> [String] {
-    guard urls.count <= 5000 else { throw Self.error("Select at most 5000 images or one ZIP/CBZ") }
-    var paths = [String](); var seen = Set<String>(); var total: Int64 = 0
-    var scanned = 0
-    let imageExtensions = ["png", "jpg", "jpeg", "webp", "gif", "avif"]
-    func copy(_ source: URL, relative: String, allowArchive: Bool) throws {
-      try checkCancellation()
-      guard relative.count <= 1024, relative.split(separator: "/").allSatisfy({ Self.safeName(String($0)) }),
-            seen.insert(relative.lowercased()).inserted else { throw Self.error("Unsafe or duplicate document name") }
-      let archive = ["zip", "cbz"].contains(source.pathExtension.lowercased())
-      guard imageExtensions.contains(source.pathExtension.lowercased()) || (archive && allowArchive) else {
-        throw Self.error("Only ZIP/CBZ or PNG/JPEG/WebP/GIF/AVIF is supported")
-      }
-      let destination = root.appendingPathComponent(relative)
-      try files.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-      try copyFile(source, to: destination, limit: archive ? 1024 * 1024 * 1024 : 64 * 1024 * 1024,
-                   total: &total, totalLimit: 2 * 1024 * 1024 * 1024, reserve: 16 * 1024 * 1024)
-      paths.append(destination.path)
-      guard paths.count <= 5000 else { throw Self.error("A comic may contain at most 5000 images") }
-    }
-    for input in urls {
-      try Self.readCoordinated(input) { selected in
-        let metadata = try selected.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-        guard metadata.isSymbolicLink != true else { throw Self.error("Symbolic links are not accepted") }
-        if metadata.isDirectory == true {
-          guard urls.count == 1 else { throw Self.error("Select one image folder") }
-          func collect(_ directory: URL, prefix: String, depth: Int) throws {
-            guard depth <= 64 else { throw Self.error("Folder nesting exceeds 64 levels") }
-            for item in try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]) {
-              try checkCancellation(); scanned += 1
-              guard scanned <= 20000, Self.safeName(item.lastPathComponent) else { throw Self.error("Unsafe folder or more than 20000 entries") }
-              let info = try item.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
-              guard info.isSymbolicLink != true else { throw Self.error("Symbolic links are not accepted") }
-              let name = prefix + item.lastPathComponent
-              guard name.count <= 1024 else { throw Self.error("Folder path is too long") }
-              if info.isDirectory == true { try collect(item, prefix: name + "/", depth: depth + 1) }
-              else if info.isRegularFile == true, imageExtensions.contains(item.pathExtension.lowercased()) {
-                try copy(item, relative: name, allowArchive: false)
-              }
-            }
-          }
-          try collect(selected, prefix: "", depth: 0)
-        } else { try copy(selected, relative: selected.lastPathComponent, allowArchive: urls.count == 1) }
-      }
-    }
-    guard !paths.isEmpty else { throw Self.error("The selection contains no supported images") }
-    return paths
   }
 
   func copyFile(_ source: URL, to target: URL, limit: Int64, total: inout Int64,
@@ -827,6 +786,156 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
 
   static func failure(_ code: String, _ error: Error) -> FlutterError {
     FlutterError(code: code, message: error.localizedDescription, details: nil)
+  }
+}
+
+/// Worker-confined bookmark registry. Child references derive from the granted
+/// folder and validated relative names; they do not create additional grants.
+final class IosComicDocuments {
+  private static let prefix = "ios-comic:"
+  private static let keyPrefix = "triomi.comic-bookmark."
+  private let defaults: UserDefaults
+  private var descriptors = Set<Int32>()
+
+  init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+  deinit { for fd in descriptors { Darwin.close(fd) } }
+
+  func remember(_ urls: [URL]) throws -> [String] {
+    guard urls.count <= 64 else { throw IosPlatformBridge.error("一次最多选择 64 个文件") }
+    var bookmarks = [String: Data]()
+    let tokens = try urls.map { url -> String in
+      let scoped = url.startAccessingSecurityScopedResource()
+      defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+      let (_, directory) = try Self.metadata(url)
+      if !directory {
+        guard ["cbz", "zip", "png", "jpg", "jpeg", "webp", "gif", "avif"].contains(url.pathExtension.lowercased()) else {
+          throw IosPlatformBridge.error("请选择 CBZ、ZIP 或图片")
+        }
+      }
+      // The path never crosses into Dart; selecting the same document preserves history.
+      let id = SHA256.hash(data: Data(url.standardizedFileURL.path.utf8))
+        .map { String(format: "%02x", $0) }.joined()
+      bookmarks[id] = try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+      return Self.prefix + id
+    }
+    for (id, bookmark) in bookmarks { defaults.set(bookmark, forKey: Self.keyPrefix + id) }
+    return tokens
+  }
+
+  private static func metadata(_ url: URL) throws -> (stat, Bool) {
+    var info = stat()
+    guard url.isFileURL, lstat(url.path, &info) == 0 else {
+      throw IosPlatformBridge.error("无法读取所选文件或目录")
+    }
+    let kind = info.st_mode & S_IFMT
+    guard kind == S_IFREG || kind == S_IFDIR else {
+      throw IosPlatformBridge.error("请选择普通文件或目录，不支持符号链接")
+    }
+    return (info, kind == S_IFDIR)
+  }
+
+  private func withDocument(_ token: String, _ body: (URL) throws -> Void) throws {
+    let parts = token.dropFirst(Self.prefix.count).split(separator: "/", omittingEmptySubsequences: false)
+    guard token.hasPrefix(Self.prefix), token.utf8.count <= 8192,
+          let id = parts.first, id.utf8.count == 64,
+          id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+          let data = defaults.data(forKey: Self.keyPrefix + String(id)) else {
+      throw IosPlatformBridge.error("本地漫画授权已失效，请重新选择")
+    }
+    var stale = false
+    let root = try URL(resolvingBookmarkData: data, options: .withoutUI, relativeTo: nil, bookmarkDataIsStale: &stale)
+    let scoped = root.startAccessingSecurityScopedResource()
+    defer { if scoped { root.stopAccessingSecurityScopedResource() } }
+    var target = root
+    for encoded in parts.dropFirst() {
+      guard let bytes = Data(base64Encoded: String(encoded).replacingOccurrences(of: "_", with: "/")),
+            let name = String(data: bytes, encoding: .utf8), IosPlatformBridge.safeName(name),
+            try Self.metadata(target).1 else {
+        throw IosPlatformBridge.error("本地漫画路径无效")
+      }
+      target.appendPathComponent(name)
+    }
+    let canonicalRoot = root.resolvingSymlinksInPath().path
+    try IosPlatformBridge.readCoordinated(target) { readable in
+      _ = try Self.metadata(readable)
+      let canonical = readable.resolvingSymlinksInPath().path
+      guard parts.count == 1 || canonical.hasPrefix(canonicalRoot + "/") else {
+        throw IosPlatformBridge.error("文件不在授权的漫画目录中")
+      }
+      try body(readable)
+    }
+    if stale, let refreshed = try? root.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) {
+      defaults.set(refreshed, forKey: Self.keyPrefix + String(id))
+    }
+  }
+
+  private static func row(_ url: URL, _ uri: String) throws -> [String: Any] {
+    let (info, directory) = try metadata(url)
+    return ["uri": uri, "name": url.lastPathComponent, "directory": directory,
+            "modified": Int64(info.st_mtimespec.tv_sec) * 1000 + Int64(info.st_mtimespec.tv_nsec) / 1_000_000]
+  }
+
+  func handle(_ method: String, _ args: [String: Any]) throws -> Any? {
+    if method == "localComicClose" {
+      if let value = args["fd"] as? Int, let fd = Int32(exactly: value), descriptors.remove(fd) != nil {
+        Darwin.close(fd)
+      }
+      return nil
+    }
+    guard let token = args["uri"] as? String else { throw IosPlatformBridge.error("缺少本地漫画授权") }
+    if method == "localComicRelease" {
+      let id = token.dropFirst(Self.prefix.count)
+      if token.hasPrefix(Self.prefix), id.utf8.count == 64, !id.contains("/") {
+        defaults.removeObject(forKey: Self.keyPrefix + String(id))
+      }
+      return nil
+    }
+    var output: Any?
+    var opened: Int32?
+    do {
+      try withDocument(token) { url in
+        switch method {
+        case "localComicStat": output = try Self.row(url, token)
+        case "localComicChildren":
+          var listingError: Error?
+          guard try Self.metadata(url).1,
+                let children = FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil,
+                  options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants], errorHandler: { _, error in
+                    listingError = error
+                    return false
+                  }) else {
+            throw IosPlatformBridge.error("无法读取漫画目录")
+          }
+          var rows = [[String: Any]]()
+          var scanned = 0
+          for case let child as URL in children {
+            scanned += 1
+            guard scanned <= 20_000 else { throw IosPlatformBridge.error("漫画目录条目过多") }
+            let name = child.lastPathComponent
+            guard IosPlatformBridge.safeName(name) else { continue }
+            let encoded = Data(name.utf8).base64EncodedString().replacingOccurrences(of: "/", with: "_")
+            if let row = try? Self.row(child, token + "/" + encoded) { rows.append(row) }
+          }
+          if let error = listingError { throw error }
+          output = rows
+        case "localComicOpen":
+          let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+          guard fd >= 0 else { throw IosPlatformBridge.error("无法打开本地漫画") }
+          opened = fd
+          var info = stat()
+          guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_size > 0 else {
+            throw IosPlatformBridge.error("本地漫画不是可读取的普通文件")
+          }
+          output = ["fd": Int(fd), "size": Int(info.st_size), "dev": Int(info.st_dev), "ino": Int(clamping: info.st_ino)]
+        default: break
+        }
+      }
+    } catch {
+      if let fd = opened { Darwin.close(fd) }
+      throw error
+    }
+    if let fd = opened { descriptors.insert(fd) }
+    return output
   }
 }
 

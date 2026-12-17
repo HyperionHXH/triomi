@@ -17,8 +17,11 @@ import 'package:triomi/core/storage/preferences.dart';
 import 'package:triomi/core/storage/secure_store.dart';
 import 'package:triomi/core/theme/app_theme.dart';
 import 'package:triomi/features/library/data/library_repository.dart';
+import 'package:triomi/features/local/local_archive_image.dart';
 import 'package:triomi/features/local/local_manga_source.dart';
+import 'package:triomi/features/manga/manga_source_layout.dart';
 import 'package:triomi/features/manga/manga_source_page.dart';
+import 'package:triomi/features/reader/manga_page_image.dart';
 import 'package:triomi/features/reader/manga_reader_page.dart';
 
 import '../test/fixtures/fake_http_client.dart';
@@ -44,7 +47,7 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-    'Windows local manga folder source scans downloads/local, refreshes, and reads CBZ offline',
+    'local manga discovers archives, removes and restores works, and reads offline',
     (tester) async {
       tester.view.physicalSize = const Size(1280, 820);
       tester.view.devicePixelRatio = 1;
@@ -54,9 +57,7 @@ void main() {
       final documents = await Directory.systemTemp.createTemp(
         'triomi-local-manga-live-',
       );
-      final localDir = await Directory(
-        p.join(documents.path, 'downloads', 'local'),
-      ).create(recursive: true);
+      final localDir = Directory(p.join(documents.path, 'Triomi', 'local'));
 
       final previousPaths = PathProviderPlatform.instance;
       PathProviderPlatform.instance = _TempDocumentsPathProvider(
@@ -70,6 +71,9 @@ void main() {
       final db = openTestDatabase();
       final prefs = memoryPreferences();
       await prefs.set('manga.workspace.tab', 2);
+      if (Platform.isAndroid) {
+        await prefs.set(localMangaRootPathKey, localDir.path);
+      }
       final router = AppRouter.create(initialLocation: AppRoutes.manga);
       final scope = ProviderContainer(
         overrides: [
@@ -106,9 +110,12 @@ void main() {
         await tester.tap(find.text('本地来源'));
         await waitFor(find.byType(MangaSourcePage));
         await waitFor(find.text('未发现本地漫画'));
-        expect(find.text('选择漫画目录'), findsOneWidget);
+        expect(
+          find.text(Platform.isAndroid ? '选择漫画文件夹' : '选择漫画目录'),
+          findsOneWidget,
+        );
 
-        // Populate Komikku-structured series under <documents>/downloads/local/
+        expect(await localDir.exists(), isTrue);
         final series = await Directory(
           p.join(localDir.path, 'Local Live Series'),
         ).create();
@@ -119,14 +126,75 @@ void main() {
         final cbz = zip.Archive()
           ..addFile(zip.ArchiveFile('dir/2.png', _png(90).length, _png(90)))
           ..addFile(zip.ArchiveFile('dir/10.png', _png(150).length, _png(150)));
-        await File(
-          p.join(series.path, 'Chapter 2.cbz'),
-        ).writeAsBytes(zip.ZipEncoder().encode(cbz));
+        await File(p.join(series.path, 'Chapter 2.cbz'))
+            .writeAsBytes(zip.ZipEncoder().encode(cbz));
 
+        final loose = await File(p.join(localDir.path, '独立单行本.CBZ'))
+            .writeAsBytes(zip.ZipEncoder().encode(cbz));
+        final external = await loose.copy(p.join(documents.path, '外部漫画.cbz'));
+        final source = scope.read(localMangaSourceProvider);
+        final original = await localDir.list().map((f) => f.path).toSet();
+        final linked = (await source.linkFiles([external.path])).single;
         await tester.tap(find.text('刷新目录'));
         await waitFor(find.text('Local Live Series'));
+        await waitFor(find.text('独立单行本'));
+        await waitFor(find.text('外部漫画'));
+        final pages = await source.content(
+          (await source.chapters(linked)).single,
+        );
+        expect(
+          await source.readArchiveImage(
+            LocalArchiveImageUri.tryParse(pages.images.first)!,
+          ),
+          _png(90),
+        );
+        await source.unlinkFile(linked.remoteId);
+        expect(await external.exists(), isTrue);
+        expect(await localDir.list().map((f) => f.path).toSet(), original);
 
+        final library = LibraryRepository(db);
+        final work = (await source.search('Local Live Series')).single;
+        final archive = (await source.chapters(work)).last;
+        await library.addToLibrary(work);
+        await tester.longPress(find.text('Local Live Series'));
+        final remove = find.text('移出本地来源');
+        await waitFor(remove);
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.ensureVisible(remove);
+        await tester.tap(remove);
+        await waitFor(find.byType(AlertDialog));
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.tap(find.widgetWithText(FilledButton, '确认'));
+        for (
+          var i = 0;
+          i < 120 && find.text('Local Live Series').evaluate().isNotEmpty;
+          i++
+        ) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        expect(find.text('Local Live Series'), findsNothing);
+        expect(await series.exists(), isTrue);
+        expect(await File(p.join(ch1.path, '1.png')).readAsBytes(), _png(30));
+        expect(await source.search('Local Live Series'), isEmpty);
+        expect(
+          await library.isInLibrary(localMangaSourceId, 'Local Live Series'),
+          isFalse,
+        );
+        await tester.tap(find.byTooltip('来源更多'));
+        await waitFor(find.text('已移除作品'));
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.tap(find.text('已移除作品'));
+        await waitFor(find.text('Local Live Series'));
+        await tester.pump(const Duration(milliseconds: 400));
         await tester.tap(find.text('Local Live Series'));
+        final restored = find.descendant(
+          of: find.byType(MangaSourceCard),
+          matching: find.text('Local Live Series'),
+        );
+        await waitFor(restored);
+        await tester.ensureVisible(restored);
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.tap(restored);
         await waitFor(find.text('Chapter 1'));
         await waitFor(find.text('Chapter 2'));
 
@@ -135,6 +203,31 @@ void main() {
         await waitFor(find.byType(MangaReaderPage));
         await waitFor(find.byType(Slider));
         expect(find.text('1/2'), findsOneWidget);
+        final first = tester.widget<MangaPageImage>(
+          find.byType(MangaPageImage),
+        );
+        final resized = first.provider as ResizeImage;
+        final current = resized.imageProvider as LocalArchiveImage;
+        final nextUri = (await source.content(archive)).images.last;
+        final next = ResizeImage(
+          LocalArchiveImage(
+            LocalArchiveImageUri.tryParse(nextUri)!,
+            source: current.source,
+          ),
+          width: resized.width,
+          height: resized.height,
+          policy: resized.policy,
+        );
+        final key = await next.obtainKey(ImageConfiguration.empty);
+        final cache = PaintingBinding.instance.imageCache;
+        for (var i = 0; i < 120 && !cache.statusForKey(key).keepAlive; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        expect(
+          cache.statusForKey(key).keepAlive,
+          isTrue,
+          reason: 'the second archive page is decoded before turning',
+        );
 
         tester.widget<Slider>(find.byType(Slider)).onChanged!(2);
         await tester.pump(const Duration(milliseconds: 300));
@@ -156,7 +249,7 @@ void main() {
         await db.close();
       }
     },
-    skip: !Platform.isWindows,
+    skip: !Platform.isWindows && !Platform.isAndroid,
   );
 }
 

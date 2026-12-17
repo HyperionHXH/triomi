@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../models/chapter.dart';
 import '../models/media_item.dart';
+import '../models/source_metadata.dart';
 import 'http_client.dart';
 import 'rule_schema.dart';
 
@@ -182,6 +183,9 @@ class KazumiApiRule {
           number: Chapter.parseNumber(title) ?? (episode + 1).toDouble(),
           volumeTitle: roadName.isEmpty ? '播放列表 ${road + 1}' : roadName,
           sortIndex: result.length,
+          sourceMetadata: SourceMetadata({
+            Chapter.generatedEpisodeTitle: title.isEmpty,
+          }),
         ),
       );
     }

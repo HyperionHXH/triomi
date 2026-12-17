@@ -33,6 +33,7 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
   AppUpdateCandidate? _handoffInFlight;
   List<AppUpdateRelease>? _releases;
   AppUpdateRelease? _selected;
+  String _bundledNotes = '';
   String? _message;
   String? _operation;
   String? _operationTarget;
@@ -55,7 +56,8 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
   bool get _android => _current?.platform == 'android';
   bool get _windows => _current?.platform == 'windows';
   bool get _ios => _current?.platform == 'ios';
-  bool get _supported => !_unsupportedPlatform && (_android || _windows || _ios);
+  bool get _supported =>
+      !_unsupportedPlatform && (_android || _windows || _ios);
 
   Object get _listStage {
     if (_busy) {
@@ -100,6 +102,7 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
         };
     _task.addListener(_syncDownload);
     _syncDownload();
+    _loadBundledNotes();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && !_task.active && _task.error == null && !_task.cancelled) {
         _loadCurrent();
@@ -538,13 +541,30 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
     }
   }
 
+  String _downloadPackageLabel(AppUpdateReleaseAsset asset) {
+    final size = '${(asset.bytes / (1024 * 1024)).toStringAsFixed(1)} MiB';
+    if (!_android) return size;
+    final label = switch (asset.name) {
+      'triomi-android-arm64-v8a.apk' => 'ARM64',
+      'triomi-android-armeabi-v7a.apk' => 'ARM 32 位',
+      'triomi-android-x86_64.apk' => 'x86_64',
+      _ => '通用 APK',
+    };
+    return '推荐 $label · $size';
+  }
+
   Future<void> _downloadRelease() async {
     final release = _selected;
     if (_locked || release == null || _releaseIssue(release) != null) return;
+    final asset = release.assetForPlatform(_current!)!;
     final consent = await _confirm(
       '下载 ${release.versionLabel}',
-      '${(release.assetForPlatform(_current!)!.bytes / (1024 * 1024)).toStringAsFixed(1)} MiB'
-          '${_ios ? '\n下载后核验 SHA-256，完成后交给安装工具。' : _windows ? '\nWindows 更新包未签名。' : ''}',
+      '${_downloadPackageLabel(asset)}'
+          '${_ios
+              ? '\n下载后核验 SHA-256，完成后交给安装工具。'
+              : _windows
+              ? '\nWindows 更新包未签名。'
+              : ''}',
       '下载',
       actionKey: 'app-update-download-confirm',
     );
@@ -597,7 +617,10 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
     }
   }
 
-  Future<void> _offerReady({bool downloaded = false, bool shareIos = false}) async {
+  Future<void> _offerReady({
+    bool downloaded = false,
+    bool shareIos = false,
+  }) async {
     final candidate = _candidate;
     if (candidate == null || !candidate.canInstall || _locked) return;
     final consent = await _prompt(
@@ -746,19 +769,25 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
     );
   }
 
-  Future<void> _showNotes(AppUpdateRelease release) async {
+  Future<void> _loadBundledNotes() async {
+    final notes = await rootBundle.loadString('assets/release_notes.md');
+    if (mounted) setState(() => _bundledNotes = notes.replaceAll('\r\n', '\n'));
+  }
+
+  String _installedNotes(String version, AppUpdateRelease? release) =>
+      _bundledNotes.startsWith('# $version\n')
+      ? appUpdateNotesText(_bundledNotes)
+      : appUpdateNotesText(release?.notes ?? '');
+
+  Future<void> _showNotes(String version, String notes) async {
     await _prompt(
       () => showDialog<void>(
         context: context,
         builder: (context) => AlertDialog(
           constraints: const BoxConstraints(maxWidth: 560),
-          title: Text('${release.version} · 更新说明'),
-          content: SizedBox(
-            width: 480,
-            child: SingleChildScrollView(
-              child: SelectableText(release.notes.trim()),
-            ),
-          ),
+          title: Text('$version · 更新说明'),
+          scrollable: true,
+          content: SizedBox(width: 480, child: SelectableText(notes)),
           actions: [
             TextButton(
               style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
@@ -767,6 +796,79 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _notesCard({
+    required IconData icon,
+    required String title,
+    required String version,
+    required String notes,
+    String? package,
+    bool download = false,
+  }) {
+    final theme = Theme.of(context);
+    return AppCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(AppSpacing.sm),
+                  child: Icon(
+                    icon,
+                    color: theme.colorScheme.onPrimaryContainer,
+                  ),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title, style: theme.textTheme.titleMedium),
+                    Text(version, style: theme.textTheme.bodyMedium),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const Divider(height: AppSpacing.lg),
+          Text(
+            notes.isEmpty ? '此版本暂无更新说明' : notes,
+            maxLines: 6,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodyMedium,
+          ),
+          if (notes.isNotEmpty)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: _locked ? null : () => _showNotes(version, notes),
+                child: Text(package != null ? '完整更新说明' : '完整本版说明'),
+              ),
+            ),
+          if (package != null) ...[
+            const SizedBox(height: AppSpacing.sm),
+            Text(package, style: theme.textTheme.bodySmall),
+          ],
+          if (download) ...[
+            const SizedBox(height: AppSpacing.xs),
+            FilledButton.icon(
+              key: const ValueKey('app-update-download'),
+              onPressed: _locked ? null : _downloadRelease,
+              icon: const Icon(Icons.download_rounded),
+              label: const Text('下载更新'),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -817,8 +919,23 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
     final selected = _selected;
     final theme = Theme.of(context);
     final issue = selected == null ? null : _releaseIssue(selected);
-    final notes = selected?.notes.trim() ?? '';
-    final canDownload = current != null && selected != null && issue == null;
+    final downloadAsset = current == null || issue != null
+        ? null
+        : selected?.assetForPlatform(current);
+    final canDownload = downloadAsset != null;
+    final offer = canDownload ? selected : null;
+    final installed = _releases
+        ?.where(
+          (release) =>
+              current != null &&
+              release.compareVersionTo(current) == 0 &&
+              !release.isNewerThan(current) &&
+              release.assetForPlatform(current) != null,
+        )
+        .firstOrNull;
+    final installedNotes = current == null
+        ? ''
+        : _installedNotes(current.version, installed);
     return PopScope(
       canPop: !_busy || _observingDownload,
       onPopInvokedWithResult: (didPop, _) {
@@ -891,7 +1008,9 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
                       candidate: candidate,
                       busy: _locked,
                       onInstall: _supported ? _offerReady : null,
-                      onShareIos: _ios ? () => _offerReady(shareIos: true) : null,
+                      onShareIos: _ios
+                          ? () => _offerReady(shareIos: true)
+                          : null,
                       onRevealWindows: _windows
                           ? () => _run(
                               '正在打开更新包位置',
@@ -973,7 +1092,7 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
                               : current == null
                               ? '当前版本'
                               : '当前版本 ${current.version}'
-                                '${current.iosRevision > 0 ? ' · 修订 ${current.iosRevision}' : ''}',
+                                    '${current.iosRevision > 0 ? ' · 修订 ${current.iosRevision}' : ''}',
                           key: const ValueKey('app-update-installed-version'),
                           style: theme.textTheme.titleMedium,
                         ),
@@ -1001,42 +1120,26 @@ class _AppUpdatePageState extends State<AppUpdatePage> {
                       ],
                     ),
                   ),
-                  if (selected != null &&
-                      (canDownload || notes.isNotEmpty)) ...[
+                  if (offer != null) ...[
                     const SizedBox(height: AppSpacing.md),
-                    AppCard(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Text(
-                            canDownload ? selected.versionLabel : '更新内容',
-                            style: theme.textTheme.titleMedium,
-                          ),
-                          if (notes.isNotEmpty) ...[
-                            const SizedBox(height: AppSpacing.xs),
-                            Text(
-                              notes,
-                              maxLines: 5,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            Align(
-                              alignment: Alignment.centerLeft,
-                              child: TextButton(
-                                onPressed: _locked
-                                    ? null
-                                    : () => _showNotes(selected),
-                                child: const Text('完整更新说明'),
-                              ),
-                            ),
-                          ],
-                          if (canDownload && candidate == null)
-                            FilledButton(
-                              key: const ValueKey('app-update-download'),
-                              onPressed: _locked ? null : _downloadRelease,
-                              child: const Text('下载更新'),
-                            ),
-                        ],
-                      ),
+                    _notesCard(
+                      icon: Icons.system_update_alt_rounded,
+                      title: '可用更新',
+                      version: offer.versionLabel,
+                      notes: appUpdateNotesText(offer.notes),
+                      package: downloadAsset == null
+                          ? null
+                          : _downloadPackageLabel(downloadAsset),
+                      download: candidate == null,
+                    ),
+                  ],
+                  if (current != null && installedNotes.isNotEmpty) ...[
+                    const SizedBox(height: AppSpacing.md),
+                    _notesCard(
+                      icon: Icons.receipt_long_outlined,
+                      title: '本版更新',
+                      version: current.version,
+                      notes: installedNotes,
                     ),
                   ],
                   if (_android || _windows) ...[

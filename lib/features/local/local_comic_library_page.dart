@@ -1,23 +1,25 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
-import '../../core/backup/backup_artifact_recovery.dart';
 import '../../core/db/database_provider.dart';
 import '../../core/models/media_item.dart';
+import '../../core/models/media_type.dart';
+import '../../core/source/source_providers.dart';
 import '../../core/storage/preferences.dart';
 import '../../core/widgets/page_scaffold.dart';
 import '../detail/detail_page.dart';
 import '../downloads/data/download_repository.dart';
 import '../library/data/library_providers.dart';
 import 'local_comic_importer.dart';
+import 'local_comic_open.dart';
+import 'local_manga_source.dart';
 
-/// Explicit local import workspace; ordinary library/detail/reader consumers
-/// receive the same source-qualified cached identities and completed manifests.
+/// Local comic workspace: linked original files are read in place and legacy
+/// copies (from the old import flow) remain visible and removable.
 class LocalComicLibraryPage extends ConsumerStatefulWidget {
   const LocalComicLibraryPage({super.key});
   @override
@@ -25,14 +27,42 @@ class LocalComicLibraryPage extends ConsumerStatefulWidget {
       _LocalComicLibraryPageState();
 }
 
-class _LocalComicLibraryPageState extends ConsumerState<LocalComicLibraryPage> {
-  static const _channel = MethodChannel('triomi/platform');
-  LocalComicCancellation? _cancellation;
-  LocalComicProgress? _progress;
+class _LocalComicLibraryPageState extends ConsumerState<LocalComicLibraryPage>
+    with WidgetsBindingObserver {
+  Map<String, String> _linked = const <String, String>{};
   bool _busy = false;
   String? _notice;
 
-  bool get _systemPicker => Platform.isAndroid || Platform.isIOS;
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _linked = _readLinked();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) _refreshLinked();
+  }
+
+  Map<String, String> _readLinked() {
+    try {
+      return activeLocalMangaSource(ref).linkedFiles;
+    } catch (_) {
+      return const <String, String>{};
+    }
+  }
+
+  void _refreshLinked() {
+    if (!mounted) return;
+    setState(() => _linked = _readLinked());
+  }
 
   Future<LocalComicImporter> _importer() async {
     final documents = await getApplicationDocumentsDirectory();
@@ -50,176 +80,89 @@ class _LocalComicLibraryPageState extends ConsumerState<LocalComicLibraryPage> {
     );
   }
 
-  @override
-  void dispose() {
-    _cancellation?.cancel();
-    if (_systemPicker && _busy) {
-      _channel.invokeMethod<void>('cancelLocalComicPick');
+  Future<void> _pickFiles() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _notice = null;
+    });
+    List<MediaItem> linked;
+    try {
+      linked = await pickAndLinkLocalComicFiles(ref);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _notice = '$error';
+      });
+      return;
     }
-    super.dispose();
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _linked = _readLinked();
+      if (linked.isNotEmpty) {
+        _notice = '已关联 ${linked.length} 个本地文件；原件保留。';
+      }
+    });
+    if (linked.isEmpty) return;
+    if (linked.length == 1) {
+      try {
+        await openLocalMangaReader(context, ref, linked.single);
+      } catch (error) {
+        if (mounted) setState(() => _notice = '$error');
+      }
+    }
+    if (mounted) _refreshLinked();
   }
 
-  Future<void> _choose() async {
-    final pathController = TextEditingController();
-    final titleController = TextEditingController();
-    final options = await showDialog<(String, String)>(
+  Future<void> _openLinked(String remoteId, String title) async {
+    if (_busy) return;
+    final item = MediaItem(
+      sourceId: localMangaSourceId,
+      remoteId: remoteId,
+      type: MediaType.manga,
+      title: title,
+    );
+    try {
+      await openLocalMangaReader(context, ref, item);
+    } catch (error) {
+      if (mounted) setState(() => _notice = '$error');
+    }
+  }
+
+  Future<void> _unlink(String remoteId, String title) async {
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
-        title: const Text('导入本地漫画'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                '支持 ZIP/CBZ、图片目录及 PNG/JPEG/WebP/GIF/AVIF。按文件名自然排序，子目录作为章节；原件保留。',
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: titleController,
-                decoration: const InputDecoration(labelText: '作品名（必填）'),
-              ),
-              if (!_systemPicker) ...[
-                const SizedBox(height: 12),
-                TextField(
-                  controller: pathController,
-                  decoration: const InputDecoration(
-                    labelText: '手动路径（可选）：ZIP/CBZ、图片或图片目录',
-                    hintText: r'D:\Comics\My Comic',
-                  ),
-                  maxLines: 3,
-                ),
-              ],
-              const SizedBox(height: 12),
-              const Text(
-                'ZIP ≤1 GiB；图片共 ≤2 GiB / 5000 页；单图 ≤64 MiB / 4000 万像素。',
-              ),
-            ],
-          ),
-        ),
+        title: const Text('取消关联此文件？'),
+        content: Text('将从本地来源移除「$title」的关联；原始文件和其他作品保留。'),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(dialog),
+            onPressed: () => Navigator.pop(dialog, false),
             child: const Text('取消'),
           ),
-          if (_systemPicker)
-            TextButton(
-              onPressed: () {
-                final title = titleController.text.trim();
-                if (title.isNotEmpty) {
-                  Navigator.pop(dialog, (title, 'directory'));
-                }
-              },
-              child: const Text('选择图片目录'),
-            ),
-          if (Platform.isWindows)
-            TextButton(
-              onPressed: () {
-                final title = titleController.text.trim();
-                if (title.isNotEmpty) Navigator.pop(dialog, (title, 'file'));
-              },
-              child: const Text('选择漫画文件'),
-            ),
           FilledButton(
-            onPressed: () {
-              final title = titleController.text.trim(),
-                  path = pathController.text.trim();
-              if (title.isEmpty || (!_systemPicker && path.isEmpty)) {
-                return;
-              }
-              Navigator.pop(dialog, (title, path));
-            },
-            child: Text(_systemPicker ? '选择系统文件' : '预览导入范围'),
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('确认取消关联'),
           ),
         ],
       ),
     );
-    pathController.dispose();
-    titleController.dispose();
-    if (options == null || !mounted) return;
-    List<String> paths = [options.$2];
-    Directory? pickerDirectory;
-    BackupArtifactLease? pickerLease;
-    final cancellation = LocalComicCancellation();
-    _cancellation = cancellation;
-    setState(() {
-      _busy = true;
-      _notice = null;
-      _progress = const LocalComicProgress('等候系统选择 / 复制所选文件（大小由系统提供者决定）', 0, 0);
-    });
+    if (confirmed != true || !mounted) return;
+    setState(() => _busy = true);
     try {
-      if (_systemPicker) {
-        pickerLease = await BackupArtifactGuard.acquireOperation();
-        final selected = await _channel.invokeMapMethod<String, Object?>(
-          'pickLocalComic',
-          {'directory': options.$2 == 'directory'},
-        );
-        if (selected == null) return;
-        paths = (selected['paths'] as List).cast<String>();
-        pickerDirectory = Directory(selected['directory'] as String);
-      } else if (Platform.isWindows &&
-          (options.$2 == 'directory' || options.$2 == 'file')) {
-        final selected = await _channel.invokeMapMethod<String, Object?>(
-          'pickLocalComic',
-          {'directory': options.$2 == 'directory'},
-        );
-        if (selected == null) return;
-        // Windows returns original paths, never a staging directory to delete.
-        paths = (selected['paths'] as List).cast<String>();
-      }
-      if (!mounted || cancellation.cancelled) return;
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (dialog) => AlertDialog(
-          title: const Text('确认复制导入'),
-          content: Text(
-            '作品：${options.$1}\n范围：${paths.length == 1 ? paths.single : '${paths.length}个所选图片文件'}\n\n复制到应用存储并加入书架，保留原件与已导入作品。',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialog, false),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialog, true),
-              child: const Text('确认导入'),
-            ),
-          ],
-        ),
-      );
-      if (confirmed != true || !mounted || cancellation.cancelled) return;
-      final result = await (await _importer()).importPaths(
-        paths,
-        title: options.$1,
-        cancellation: cancellation,
-        onProgress: (value) {
-          if (mounted) setState(() => _progress = value);
-        },
-      );
+      await activeLocalMangaSource(ref).unlinkFile(remoteId);
       if (mounted) {
-        setState(
-          () => _notice = result.duplicate
-              ? '相同内容已存在，未覆盖作品、进度或图片。'
-              : '已导入「${result.item.title}」，可完全离线打开详情和阅读。',
-        );
+        setState(() {
+          _linked = _readLinked();
+          _notice = '已取消关联；原始文件未删除。';
+        });
       }
     } catch (error) {
       if (mounted) setState(() => _notice = '$error');
     } finally {
-      try {
-        if (pickerDirectory != null && await pickerDirectory.exists()) {
-          await pickerDirectory.delete(recursive: true);
-        }
-      } finally {
-        await pickerLease?.release();
-        _cancellation = null;
-        if (mounted) {
-          setState(() {
-            _busy = false;
-            _progress = null;
-          });
-        }
-      }
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -261,59 +204,27 @@ class _LocalComicLibraryPageState extends ConsumerState<LocalComicLibraryPage> {
 
   @override
   Widget build(BuildContext context) {
-    final library = ref.watch(libraryRepositoryProvider);
     final database = ref.watch(databaseProvider);
+    final library = ref.watch(libraryRepositoryProvider);
     return Scaffold(
       appBar: AppBar(title: const Text('本地漫画文件库')),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: _busy ? null : _choose,
-        icon: const Icon(Icons.add),
-        label: const Text('导入漫画'),
+        onPressed: _busy ? null : _pickFiles,
+        icon: const Icon(Icons.file_open_outlined),
+        label: const Text('打开漫画文件'),
       ),
       body: SafeArea(
         child: CustomScrollView(
           slivers: [
-            const SliverToBoxAdapter(
-              child: Padding(
-                padding: EdgeInsets.all(16),
-                child: Text(
-                  '本地漫画 · 完全离线。图片保存在应用存储；跨设备请明确选择包含下载媒体的备份，只有目录的备份不能恢复图片。',
-                ),
-              ),
-            ),
             if (_busy)
-              SliverToBoxAdapter(
+              const SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  padding: EdgeInsets.symmetric(horizontal: 16),
                   child: Column(
                     children: [
-                      const LinearProgressIndicator(),
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            child: Text(
-                              _progress == null
-                                  ? '正在移除此导入'
-                                  : '${_progress!.phase} · ${(_progress!.bytes / 1048576).toStringAsFixed(1)}MiB · ${_progress!.pages}页已校验',
-                              maxLines: 3,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          if (_cancellation != null)
-                            TextButton(
-                              onPressed: () {
-                                _cancellation!.cancel();
-                                if (_systemPicker) {
-                                  _channel.invokeMethod<void>(
-                                    'cancelLocalComicPick',
-                                  );
-                                }
-                              },
-                              child: const Text('取消'),
-                            ),
-                        ],
-                      ),
+                      LinearProgressIndicator(),
+                      SizedBox(height: 6),
+                      Text('正在处理本地漫画'),
                     ],
                   ),
                 ),
@@ -325,6 +236,41 @@ class _LocalComicLibraryPageState extends ConsumerState<LocalComicLibraryPage> {
                   child: Text(_notice!),
                 ),
               ),
+            if (_linked.isNotEmpty) ...[
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                  child: Text(
+                    '已关联文件 · ${_linked.length}',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                ),
+              ),
+              SliverList.builder(
+                itemCount: _linked.length,
+                itemBuilder: (context, index) {
+                  final entry = _linked.entries.elementAt(index);
+                  return ListTile(
+                    leading: const Icon(Icons.link_outlined),
+                    title: Text(
+                      entry.value,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    onTap: _busy
+                        ? null
+                        : () => _openLinked(entry.key, entry.value),
+                    trailing: IconButton(
+                      tooltip: '取消关联',
+                      icon: const Icon(Icons.link_off_outlined),
+                      onPressed: _busy
+                          ? null
+                          : () => _unlink(entry.key, entry.value),
+                    ),
+                  );
+                },
+              ),
+            ],
             StreamBuilder(
               // Shelf removal does not remove an import or its private files.
               stream:
@@ -358,73 +304,94 @@ class _LocalComicLibraryPageState extends ConsumerState<LocalComicLibraryPage> {
                   );
                 }
                 if (!snapshot.hasData) {
-                  return const SliverFillRemaining(
-                    hasScrollBody: false,
-                    child: Center(child: CircularProgressIndicator()),
+                  return const SliverToBoxAdapter(
+                    child: Padding(
+                      padding: EdgeInsets.all(24),
+                      child: Center(child: CircularProgressIndicator()),
+                    ),
                   );
                 }
                 final items = snapshot.data!;
                 if (items.isEmpty) {
+                  if (_linked.isNotEmpty) {
+                    return const SliverToBoxAdapter(
+                      child: SizedBox(height: 96),
+                    );
+                  }
                   return const SliverFillRemaining(
                     hasScrollBody: false,
                     child: Padding(
                       padding: EdgeInsets.only(bottom: 96),
                       child: EmptyStateView(
                         icon: Icons.menu_book_outlined,
-                        title: '尚未导入本地漫画',
+                        title: '尚未打开本地漫画',
                       ),
                     ),
                   );
                 }
-                return SliverPadding(
-                  padding: const EdgeInsets.only(bottom: 96),
-                  sliver: SliverList.builder(
-                    itemCount: items.length,
-                    itemBuilder: (context, index) {
-                      final item = items[index];
-                      return ListTile(
-                        leading: const Icon(Icons.offline_pin_outlined),
-                        title: Text(
-                          item.title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
+                return SliverMainAxisGroup(
+                  slivers: [
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                        child: Text(
+                          '旧版导入副本 · ${items.length}',
+                          style: Theme.of(context).textTheme.titleSmall,
                         ),
-                        subtitle: FutureBuilder(
-                          future: DownloadRepository(ref.read(databaseProvider))
-                              .listForItem(localComicSourceId, item.remoteId),
-                          builder: (context, rows) {
-                            final entries = rows.data;
-                            final done =
-                                entries
-                                    ?.where((row) => row.status == 'done')
-                                    .length ??
-                                0;
-                            return Text(
-                              entries == null
-                                  ? '本地漫画 · 离线'
-                                  : done == entries.length && done > 0
-                                  ? '本地漫画 · 离线 · $done章'
-                                  : '本地漫画 · 仅目录 / 图片缺失；恢复包含媒体的备份',
+                      ),
+                    ),
+                    SliverPadding(
+                      padding: const EdgeInsets.only(bottom: 96),
+                      sliver: SliverList.builder(
+                        itemCount: items.length,
+                        itemBuilder: (context, index) {
+                          final item = items[index];
+                          return ListTile(
+                            leading: const Icon(Icons.offline_pin_outlined),
+                            title: Text(
+                              item.title,
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
-                            );
-                          },
-                        ),
-                        onTap: _busy
-                            ? null
-                            : () => Navigator.of(context).push(
-                                MaterialPageRoute<void>(
-                                  builder: (_) => DetailPage(item: item),
-                                ),
-                              ),
-                        trailing: IconButton(
-                          tooltip: '移除此本地导入',
-                          icon: const Icon(Icons.delete_outline),
-                          onPressed: _busy ? null : () => _remove(item),
-                        ),
-                      );
-                    },
-                  ),
+                            ),
+                            subtitle: FutureBuilder(
+                              future: DownloadRepository(
+                                ref.read(databaseProvider),
+                              ).listForItem(localComicSourceId, item.remoteId),
+                              builder: (context, rows) {
+                                final entries = rows.data;
+                                final done =
+                                    entries
+                                        ?.where((row) => row.status == 'done')
+                                        .length ??
+                                    0;
+                                return Text(
+                                  entries == null
+                                      ? '本地漫画 · 离线'
+                                      : done == entries.length && done > 0
+                                      ? '本地漫画 · 离线 · $done章'
+                                      : '本地漫画 · 仅目录 / 图片缺失；恢复包含媒体的备份',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                );
+                              },
+                            ),
+                            onTap: _busy
+                                ? null
+                                : () => Navigator.of(context).push(
+                                    MaterialPageRoute<void>(
+                                      builder: (_) => DetailPage(item: item),
+                                    ),
+                                  ),
+                            trailing: IconButton(
+                              tooltip: '移除此本地导入',
+                              icon: const Icon(Icons.delete_outline),
+                              onPressed: _busy ? null : () => _remove(item),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
                 );
               },
             ),

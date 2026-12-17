@@ -53,6 +53,7 @@ jobs:
       - run: python tools/ui_doc_drift_scan.py --json
       - run: python tools/delivery_consistency_scan.py --json
       - run: python tools/check_text_encoding.py
+      - run: python tools/check_release_notes.py
 
   # CI acceptance APK uses explicit debug signing; production releases fail
   # closed unless the existing publisher's private signing material is provided.

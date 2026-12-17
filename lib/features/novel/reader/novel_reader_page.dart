@@ -31,6 +31,7 @@ import '../local/local_novel_library.dart';
 import 'chapter_font.dart';
 import 'novel_blocks.dart';
 import 'novel_reader_settings.dart';
+import 'novel_search.dart';
 import 'user_font_store.dart';
 
 /// 小说阅读器入参：作品 + 目录 + 从第几章开始。
@@ -46,6 +47,32 @@ class NovelReaderArgs {
   final List<Chapter> chapters;
   final int initialIndex;
   final LocalNovelBook? localBook;
+}
+
+/// 上一章的正文快照：搜索跳回原章节时无需重新请求来源，离线也能返回。
+class _ChapterSnapshot {
+  const _ChapterSnapshot({
+    required this.index,
+    required this.blocks,
+    required this.raw,
+    required this.sourceFont,
+  });
+
+  final int index;
+  final List<ReaderBlock> blocks;
+  final ({String html, String text}) raw;
+  final String? sourceFont;
+}
+
+/// 搜索跳转前的阅读位置（章节 + 精确字符锚点）。
+class _ReaderSearchOrigin {
+  const _ReaderSearchOrigin({
+    required this.chapterIndex,
+    required this.position,
+  });
+
+  final int chapterIndex;
+  final double position;
 }
 
 /// 小说阅读器：横向、卡片、纵向翻页与连续滚动，共享正文位置。
@@ -119,6 +146,25 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
   bool _scrollUpdateScheduled = false;
   double? _publishedScrollPosition;
   int? _publishedScrollPercent;
+
+  /// 搜索跳转前的阅读位置；非空时提供「返回原处」。
+  _ReaderSearchOrigin? _searchReturn;
+  String _lastSearchQuery = '';
+
+  /// 最近几章的正文快照：搜索跳转后返回原章节不必重新取正文（也不联网）。
+  final _chapterSnapshots = <int, _ChapterSnapshot>{};
+
+  void _rememberChapter(_ChapterSnapshot snapshot) {
+    // Keep the first search origin available even after several more jumps.
+    _chapterSnapshots.remove(snapshot.index);
+    if (_chapterSnapshots.length >= 3) {
+      final origin = _searchReturn?.chapterIndex;
+      _chapterSnapshots.remove(
+        _chapterSnapshots.keys.firstWhere((i) => i != origin),
+      );
+    }
+    _chapterSnapshots[snapshot.index] = snapshot;
+  }
 
   bool get _isWindows =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
@@ -338,7 +384,11 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
     );
   }
 
-  Future<void> _load({int? target, bool fromEnd = false}) async {
+  Future<void> _load({
+    int? target,
+    bool fromEnd = false,
+    double? position,
+  }) async {
     _pageMotion.value = 0;
     final seq = ++_requestSeq;
     final index = target ?? _chapterIndex;
@@ -346,6 +396,33 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
     final keepBody =
         _localBook != null && target != null && _hasReadableContent;
     _saveDebounce?.cancel();
+    final snapshot = position == null ? null : _chapterSnapshots[index];
+    if (snapshot != null && !chapter.locked) {
+      setState(() {
+        _chapterIndex = index;
+        _blocks = snapshot.blocks;
+        _rawContent = snapshot.raw;
+        _sourceFont = snapshot.sourceFont;
+        _pages = const <ReaderPage>[];
+        _layoutKey = null;
+        _loading = false;
+        _locked = false;
+        _error = null;
+        _restoring = true;
+        _resumePosition = position;
+        _lastScrollContentWidth = null;
+        _scrollChapterKey = UniqueKey();
+        _scrollOvershoot = 0;
+        ++_scrollResizeToken;
+        _pageIndex = 0;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || seq != _requestSeq) return;
+        _finishRestore(seq);
+        _preloadLocalNeighbors(index);
+      });
+      return;
+    }
     void resetChapter() {
       _chapterIndex = index;
       _restoring = true;
@@ -375,7 +452,8 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
     try {
       final saved = fromEnd
           ? null
-          : _localPositions[index] ??
+          : position ??
+                _localPositions[index] ??
                 await _libraryRepository.chapterPositionOf(
                   _item.sourceId,
                   _item.remoteId,
@@ -396,6 +474,14 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
               saved ?? (fromEnd ? body.blocks.length.toDouble() : 0);
           _loading = false;
         });
+        _rememberChapter(
+          _ChapterSnapshot(
+            index: index,
+            blocks: body.blocks,
+            raw: body.raw,
+            sourceFont: _sourceFont,
+          ),
+        );
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted || seq != _requestSeq) return;
           _finishRestore(seq);
@@ -456,6 +542,14 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
           _resumePosition = saved ?? (fromEnd ? blocks.length.toDouble() : 0);
           _loading = false;
         });
+        _rememberChapter(
+          _ChapterSnapshot(
+            index: index,
+            blocks: blocks,
+            raw: raw,
+            sourceFont: _sourceFont,
+          ),
+        );
       }
       // 章节打开即记历史；进度回传（登录来源）尽力而为。
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -754,12 +848,23 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
       _toast(delta > 0 ? '已经是最后一章' : '已经是第一章');
       return;
     }
+    await _openChapter(target, fromEnd: fromEnd);
+  }
+
+  /// 打开指定章节；[position] 为精确字符锚点（搜索跳转用）。
+  Future<void> _openChapter(
+    int target, {
+    double? position,
+    bool fromEnd = false,
+  }) async {
+    if (_switchingChapter) return;
+    if (target < 0 || target >= _chapters.length) return;
     _switchingChapter = true;
     try {
       final saving = _persistProgress(commit: false);
       if (_localBook == null) await saving;
       if (!mounted) return;
-      await _load(target: target, fromEnd: fromEnd);
+      await _load(target: target, fromEnd: fromEnd, position: position);
     } finally {
       _switchingChapter = false;
     }
@@ -909,6 +1014,13 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
         HardwareKeyboard.instance.isControlPressed ||
         HardwareKeyboard.instance.isAltPressed ||
         HardwareKeyboard.instance.isMetaPressed;
+    if (HardwareKeyboard.instance.isControlPressed &&
+        key == LogicalKeyboardKey.keyF &&
+        _hasReadableContent &&
+        !_switchingChapter) {
+      if (event is KeyDownEvent) unawaited(_showSearch());
+      return KeyEventResult.handled;
+    }
     if (!hasModifier &&
         _windowFullscreen.isSupported &&
         key == LogicalKeyboardKey.keyF) {
@@ -969,6 +1081,186 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
     return KeyEventResult.ignored;
   }
 
+  // ---------------------------------------------------------------- 搜索
+
+  /// 搜索只在本地可用正文里进行：本地书直接读文件，在线作品只扫已下载章节，
+  /// 绝不为了搜索去请求来源。
+  ///
+  /// [isCancelled] 让过期查询立刻停止扫描磁盘，而不是先做完再丢弃结果。
+  Future<List<NovelSearchResult>> _searchOfflineBodies(
+    String query, {
+    bool Function()? isCancelled,
+  }) async {
+    bool cancelled() => isCancelled?.call() ?? false;
+    final results = <NovelSearchResult>[];
+    final book = _localBook;
+    if (book != null) {
+      if (_settings.zhMode != ZhConversionMode.off && _zh == null) {
+        _zh = await ZhConverter.instance();
+      }
+      if (cancelled()) return results;
+      return book.search(
+        query,
+        converter: _zh,
+        mode: _settings.zhMode,
+        isCancelled: cancelled,
+      );
+    }
+    final repository = ref.read(downloadRepositoryProvider);
+    final stored = await repository.novelChapterIdsWithContent(
+      _item.sourceId,
+      _item.remoteId,
+    );
+    if (cancelled()) return results;
+    if (stored.isNotEmpty &&
+        _settings.zhMode != ZhConversionMode.off &&
+        _zh == null) {
+      _zh = await ZhConverter.instance();
+    }
+    final converter = _zh;
+    for (var index = 0; index < _chapters.length; index++) {
+      if (cancelled()) return results;
+      final chapter = _chapters[index];
+      if (chapter.locked ||
+          index == _chapterIndex ||
+          !stored.contains(chapter.remoteId)) {
+        continue;
+      }
+      final content = await repository.localChapterContent(
+        chapter.sourceId,
+        chapter.remoteId,
+      );
+      if (content == null || cancelled()) continue;
+      results.addAll(
+        searchNovelChapterContent(
+          chapterIndex: index,
+          chapterTitle: chapter.title,
+          volumeTitle: chapter.volumeTitle,
+          content: (html: content.html ?? '', text: content.text ?? ''),
+          query: query,
+          maxHits: (novelSearchMaxResults - results.length)
+              .clamp(0, novelSearchMaxHits)
+              .toInt(),
+          converter: converter,
+          mode: _settings.zhMode,
+        ),
+      );
+      if (results.length >= novelSearchMaxResults) break;
+    }
+    // 刚读过的章节还在内存里：同样可以离线搜索，不必联网补取。
+    for (final snapshot in _chapterSnapshots.values) {
+      if (results.length >= novelSearchMaxResults) break;
+      if (snapshot.index == _chapterIndex ||
+          results.any((result) => result.chapterIndex == snapshot.index)) {
+        continue;
+      }
+      final chapter = _chapters[snapshot.index];
+      results.addAll(
+        searchNovelBlocks(
+          chapterIndex: snapshot.index,
+          chapterTitle: chapter.title,
+          volumeTitle: chapter.volumeTitle,
+          blocks: snapshot.blocks,
+          query: query,
+          maxHits: (novelSearchMaxResults - results.length)
+              .clamp(0, novelSearchMaxHits)
+              .toInt(),
+        ),
+      );
+    }
+    results.sort(
+      (a, b) => a.chapterIndex != b.chapterIndex
+          ? a.chapterIndex.compareTo(b.chapterIndex)
+          : a.position.compareTo(b.position),
+    );
+    return results;
+  }
+
+  Future<void> _showSearch() async {
+    if (_switchingChapter) return;
+    final jump = await showDialog<_SearchJump>(
+      context: context,
+      builder: (context) => _SearchDialog(
+        chapters: _chapters,
+        currentIndex: _chapterIndex,
+        currentBlocks: _blocks,
+        initialQuery: _lastSearchQuery,
+        searchBodies: _searchOfflineBodies,
+      ),
+    );
+    if (!mounted || jump == null || _switchingChapter) return;
+    _lastSearchQuery = jump.query;
+    await _jumpToSearchResult(jump.result);
+  }
+
+  Future<void> _jumpToSearchResult(NovelSearchResult result) async {
+    if (result.chapterIndex < 0 || result.chapterIndex >= _chapters.length) {
+      return;
+    }
+    // 第一次跳转记下原阅读位置；之后再跳仍返回同一处。
+    final origin =
+        _searchReturn ??
+        _ReaderSearchOrigin(
+          chapterIndex: _chapterIndex,
+          position: _readingPosition,
+        );
+    if (!mounted) return;
+    setState(() => _searchReturn = origin);
+    if (result.chapterIndex == _chapterIndex) {
+      _seekToPosition(result.position);
+      return;
+    }
+    await _openChapter(result.chapterIndex, position: result.position);
+  }
+
+  Future<void> _returnToSearchOrigin() async {
+    final origin = _searchReturn;
+    if (origin == null || _switchingChapter) return;
+    if (!mounted) return;
+    if (origin.chapterIndex == _chapterIndex && _hasReadableContent) {
+      setState(() => _searchReturn = null);
+      _seekToPosition(origin.position);
+      return;
+    }
+    await _openChapter(origin.chapterIndex, position: origin.position);
+    // 原章节打不开（锁定、来源不可用）时保留锚点，用户可以重试。
+    if (!mounted || !_hasReadableContent) return;
+    if (_chapterIndex == origin.chapterIndex) {
+      setState(() => _searchReturn = null);
+    }
+  }
+
+  /// 在当前章内跳到字符锚点：滚动模式精确滚动，翻页模式定位到所在页。
+  void _seekToPosition(double position) {
+    if (_settings.mode == NovelReadingMode.scroll) {
+      final token = ++_scrollResizeToken;
+      if (_itemScroll.isAttached && _blocks.isNotEmpty) {
+        _restoreScrollAnchor(position, token);
+        _scheduleSave();
+      } else {
+        setState(() {
+          _resumePosition = position;
+          _scrollChapterKey = UniqueKey();
+        });
+      }
+      return;
+    }
+    if (_pages.isEmpty) {
+      setState(() {
+        _resumePosition = position;
+        _layoutKey = null;
+      });
+      return;
+    }
+    final page = readerPageForPosition(
+      _pages,
+      _blocks,
+      position,
+    ).clamp(0, _pages.length - 1);
+    setState(() => _pageIndex = page);
+    _scheduleSave();
+  }
+
   // ---------------------------------------------------------------- 设置
 
   Future<void> _showSettings({bool textOnly = false}) async {
@@ -1006,6 +1298,7 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
     // 先重转换再落盘：设置变更立即生效，持久化是尽力而为的收尾。
     if (zhChanged) {
       _localChapters.clear();
+      _chapterSnapshots.clear();
       await _reconvert();
       if (mounted) _preloadLocalNeighbors(_chapterIndex);
     }
@@ -1054,6 +1347,7 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
                 child: Stack(
                   children: <Widget>[
                     _buildBody(),
+                    if (_searchReturn != null) _buildReturnToOrigin(),
                     if (_chromeVisible || !_hasReadableContent) _buildChrome(),
                   ],
                 ),
@@ -1064,6 +1358,41 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
       ),
     );
   }
+
+  /// 搜索跳转后的一键返回：小圆角按钮，正文与控制栏都不遮挡阅读。
+  Widget _buildReturnToOrigin() => Positioned(
+    right: 12,
+    bottom: _chromeVisible ? 76 : 20,
+    child: Material(
+      color: _settings.theme.foreground.withValues(alpha: 0.08),
+      borderRadius: const BorderRadius.all(Radius.circular(20)),
+      child: InkWell(
+        borderRadius: const BorderRadius.all(Radius.circular(20)),
+        onTap: () => unawaited(_returnToSearchOrigin()),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.undo,
+                size: 16,
+                color: _settings.theme.foreground.withValues(alpha: 0.8),
+              ),
+              const SizedBox(width: 4),
+              Text(
+                '返回原处',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: _settings.theme.foreground.withValues(alpha: 0.8),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
 
   Widget _buildBody() {
     if (_loading) {
@@ -1512,6 +1841,11 @@ class _NovelReaderPageState extends ConsumerState<NovelReaderPage>
                       ),
                     ),
                   IconButton(
+                    tooltip: '搜索',
+                    onPressed: _showSearch,
+                    icon: const Icon(Icons.search),
+                  ),
+                  IconButton(
                     tooltip: '章节目录',
                     onPressed: _showCatalog,
                     icon: const Icon(Icons.list),
@@ -1950,6 +2284,296 @@ class _ErrorView extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 搜索面板选中的结果。
+class _SearchJump {
+  const _SearchJump(this.result, this.query);
+
+  final NovelSearchResult result;
+  final String query;
+}
+
+/// 搜索面板：本章正文、章节标题、其他已离线章节正文。
+///
+/// 正文搜索只查内存里的本章块与离线正文（本地书文件 / 已下载章节），
+/// 从不为了搜索请求来源。回到原处只保留阅读器里的一个常驻动作，面板不重复。
+class _SearchDialog extends StatefulWidget {
+  const _SearchDialog({
+    required this.chapters,
+    required this.currentIndex,
+    required this.currentBlocks,
+    required this.initialQuery,
+    required this.searchBodies,
+  });
+
+  final List<Chapter> chapters;
+  final int currentIndex;
+  final List<ReaderBlock> currentBlocks;
+  final String initialQuery;
+  final Future<List<NovelSearchResult>> Function(
+    String query, {
+    bool Function()? isCancelled,
+  })
+  searchBodies;
+
+  @override
+  State<_SearchDialog> createState() => _SearchDialogState();
+}
+
+class _SearchDialogState extends State<_SearchDialog> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initialQuery,
+  );
+  Timer? _debounce;
+  int _seq = 0;
+  String _query = '';
+  List<NovelSearchResult> _current = const <NovelSearchResult>[];
+  List<NovelSearchResult> _titles = const <NovelSearchResult>[];
+  List<NovelSearchResult> _others = const <NovelSearchResult>[];
+  bool _searching = false;
+  String? _bodyError;
+
+  /// 磁盘搜索只认最新一次查询：旧查询立即作废，扫描循环随即停止。
+  bool _isCancelled(int seq) => !mounted || seq != _seq;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialQuery.trim().isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _seq == 0) {
+          _onChanged(widget.initialQuery, immediate: true);
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _onChanged(String value, {bool immediate = false}) {
+    // 旧结果立刻作废：上一次查询的命中不保留，磁盘扫描等防抖后再跑。
+    // 本章标题与正文命中是同步的，可以立刻跟着输入刷新。
+    final seq = ++_seq;
+    _debounce?.cancel();
+    final query = value.trim();
+    final chapter = widget.chapters[widget.currentIndex];
+    setState(() {
+      _query = query;
+      _current = query.isEmpty
+          ? const <NovelSearchResult>[]
+          : searchNovelBlocks(
+              chapterIndex: widget.currentIndex,
+              chapterTitle: chapter.title,
+              volumeTitle: chapter.volumeTitle,
+              blocks: widget.currentBlocks,
+              query: query,
+            );
+      _titles = query.isEmpty
+          ? const <NovelSearchResult>[]
+          : searchNovelChapterTitles(widget.chapters, query);
+      _others = const <NovelSearchResult>[];
+      _searching = query.isNotEmpty;
+      _bodyError = null;
+    });
+    if (query.isEmpty) return;
+    if (immediate) {
+      unawaited(_scan(query, seq));
+    } else {
+      _debounce = Timer(
+        const Duration(milliseconds: 250),
+        () => _scan(query, seq),
+      );
+    }
+  }
+
+  Future<void> _scan(String query, int seq) async {
+    if (_isCancelled(seq)) return;
+    List<NovelSearchResult> bodies;
+    try {
+      bodies = await widget.searchBodies(
+        query,
+        isCancelled: () => _isCancelled(seq),
+      );
+    } catch (error) {
+      if (_isCancelled(seq)) return;
+      setState(() {
+        _searching = false;
+        _bodyError = '离线正文搜索失败：$error';
+      });
+      return;
+    }
+    if (_isCancelled(seq)) return;
+    setState(() {
+      _searching = false;
+      _others = bodies
+          .where((result) => result.chapterIndex != widget.currentIndex)
+          .toList(growable: false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final total = _current.length + _titles.length + _others.length;
+    return Dialog(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560, maxHeight: 640),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text('搜索', style: theme.textTheme.titleSmall),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+              child: TextField(
+                controller: _controller,
+                autofocus: true,
+                textInputAction: TextInputAction.search,
+                decoration: InputDecoration(
+                  hintText: '章节标题或正文',
+                  isDense: true,
+                  prefixIcon: const Icon(Icons.search, size: 20),
+                  suffixIcon: _controller.text.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: '清除',
+                          icon: const Icon(Icons.clear, size: 18),
+                          onPressed: () {
+                            _controller.clear();
+                            _onChanged('');
+                          },
+                        ),
+                ),
+                onChanged: _onChanged,
+                onSubmitted: (value) {
+                  if (_debounce?.isActive ?? false) {
+                    _debounce!.cancel();
+                    unawaited(_scan(_query, _seq));
+                  }
+                },
+              ),
+            ),
+            if (_query.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _searching ? '搜索中…' : '$total 条结果',
+                        style: theme.textTheme.labelSmall,
+                      ),
+                    ),
+                    if (_bodyError != null)
+                      Flexible(
+                        child: Text(
+                          _bodyError!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            Flexible(
+              child: _query.isEmpty
+                  ? const SizedBox.shrink()
+                  : ListView(
+                      shrinkWrap: true,
+                      children: [
+                        if (_current.isNotEmpty) ...[
+                          const _SearchSectionHeader('本章正文'),
+                          for (final result in _current)
+                            _searchResultTile(result),
+                        ],
+                        if (_titles.isNotEmpty) ...[
+                          const _SearchSectionHeader('章节标题'),
+                          for (final result in _titles)
+                            _searchResultTile(result),
+                        ],
+                        if (_others.isNotEmpty) ...[
+                          const _SearchSectionHeader('其他章节正文'),
+                          for (final result in _others)
+                            _searchResultTile(result),
+                        ],
+                        if (!_searching && total == 0 && _bodyError == null)
+                          const Padding(
+                            padding: EdgeInsets.all(20),
+                            child: Center(child: Text('没有匹配')),
+                          ),
+                      ],
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _searchResultTile(NovelSearchResult result) {
+    final theme = Theme.of(context);
+    final body = result.kind == NovelSearchKind.body;
+    return ListTile(
+      dense: true,
+      leading: Icon(body ? Icons.notes : Icons.menu_book_outlined, size: 18),
+      title: Text(
+        result.volumeTitle == null
+            ? result.chapterTitle
+            : '${result.volumeTitle} · ${result.chapterTitle}',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      subtitle: body
+          ? Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(
+                    text: result.snippet.substring(0, result.matchStart),
+                  ),
+                  TextSpan(
+                    text: result.snippet.substring(
+                      result.matchStart,
+                      result.matchEnd,
+                    ),
+                    style: TextStyle(
+                      color: theme.colorScheme.primary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  TextSpan(text: result.snippet.substring(result.matchEnd)),
+                ],
+              ),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            )
+          : null,
+      onTap: () => Navigator.pop(context, _SearchJump(result, _query)),
+    );
+  }
+}
+
+class _SearchSectionHeader extends StatelessWidget {
+  const _SearchSectionHeader(this.label);
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+    child: Text(label, style: Theme.of(context).textTheme.titleSmall),
+  );
 }
 
 /// 限宽可滚动的阅读调整面板，文字与阅读操作分别组织。

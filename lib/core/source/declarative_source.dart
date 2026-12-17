@@ -7,6 +7,7 @@ import '../models/media_item.dart';
 import '../models/media_type.dart';
 import '../models/source_descriptor.dart';
 import '../models/source_exception.dart';
+import '../models/source_metadata.dart';
 import 'http_client.dart';
 import 'json_path.dart';
 import 'rule_schema.dart';
@@ -121,6 +122,12 @@ class DeclarativeSource
           volumeTitle: row['volumeTitle'],
           releaseDate: DateTime.tryParse(row['releaseDate'] ?? ''),
           locked: row['locked'] == 'true',
+          sourceMetadata: descriptor.type == MediaType.anime
+              ? SourceMetadata({
+                  Chapter.generatedEpisodeTitle:
+                      rawTitle == null || rawTitle.isEmpty,
+                })
+              : null,
         ),
       );
       index++;

@@ -1,22 +1,29 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:triomi/core/db/app_database.dart';
 import 'package:triomi/core/db/database_provider.dart';
 import 'package:triomi/core/models/chapter.dart';
 import 'package:triomi/core/models/media_item.dart';
 import 'package:triomi/core/models/media_type.dart';
 import 'package:triomi/core/models/source_descriptor.dart';
+import 'package:triomi/core/models/source_metadata.dart';
+import 'package:triomi/core/router/app_router.dart';
 import 'package:triomi/core/source/kazumi_source.dart';
 import 'package:triomi/core/source/source_api.dart';
 import 'package:triomi/core/source/source_providers.dart';
 import 'package:triomi/core/source/source_registry.dart';
+import 'package:triomi/core/storage/preferences.dart';
+import 'package:triomi/core/storage/secure_store.dart';
 import 'package:triomi/features/detail/anime_source_sheet.dart';
 import 'package:triomi/features/library/data/anime_identity_repository.dart';
 import 'package:triomi/features/player/player_page.dart';
 
+import 'fixtures/fake_preferences.dart';
 import 'fixtures/test_database.dart';
 
 const item = MediaItem(
@@ -34,12 +41,14 @@ class TestSource implements SearchProvider, DetailProvider, ContentProvider {
     this.playable = true,
     this.chapterList,
     this.detailAction,
+    this.playUrl,
   });
   final String id;
   final Future<List<MediaItem>> Function(String) searcher;
   final bool playable;
   final List<Chapter>? chapterList;
   final Future<void> Function()? detailAction;
+  final String? playUrl;
   @override
   SourceDescriptor get descriptor => SourceDescriptor(
     id: id,
@@ -67,7 +76,9 @@ class TestSource implements SearchProvider, DetailProvider, ContentProvider {
   Future<List<Chapter>> chapters(MediaItem item) async =>
       chapterList ?? [Chapter(sourceId: id, remoteId: '1', title: '第1话')];
   @override
-  Future<ChapterContent> content(Chapter chapter) => throw UnimplementedError();
+  Future<ChapterContent> content(Chapter chapter) async => ChapterContent(
+    playSources: [PlaySource(name: chapter.title, url: playUrl!)],
+  );
   MediaItem result(String title) => MediaItem(
     sourceId: id,
     remoteId: title,
@@ -200,6 +211,164 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('offline'), findsOneWidget);
   });
+
+  for (final (sameMedia, ambiguous) in [
+    (true, false),
+    (false, false),
+    (false, true),
+  ]) {
+    testWidgets('换源续播：同一视频=$sameMedia，集数不唯一=$ambiguous', (tester) async {
+      tester.view.physicalSize = const Size(440, 900);
+      tester.view.devicePixelRatio = 1;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const platform = MethodChannel('triomi/platform');
+      final channels = <MethodChannel>[];
+      final opened = <Map<Object?, Object?>>[];
+      final containing = <String>[
+        'https://example.test/program.mp4',
+        'https://example.test/other.mp4',
+      ];
+      final from = TestSource(
+        'old',
+        (_) async => [],
+        playUrl: containing.first,
+      );
+      late final TestSource to;
+      to = TestSource(
+        'new',
+        (_) async => [to.result('新站作品')],
+        playUrl: sameMedia ? containing.first : containing.last,
+        chapterList: [
+          const Chapter(sourceId: 'new', remoteId: '1', title: '第1集'),
+          const Chapter(
+            sourceId: 'new',
+            remoteId: 'sp',
+            title: '第7集 · 总集篇',
+            number: 7,
+          ),
+          Chapter(
+            sourceId: 'new',
+            remoteId: 'generated',
+            title: '第7集',
+            volumeTitle: '未标注线路',
+            number: 7,
+            sourceMetadata: SourceMetadata({
+              Chapter.generatedEpisodeTitle: true,
+            }),
+          ),
+          const Chapter(sourceId: 'new', remoteId: '7', title: '第7集'),
+          if (ambiguous)
+            const Chapter(
+              sourceId: 'new',
+              remoteId: 'alt7',
+              title: 'EP 7',
+              volumeTitle: '备用',
+            ),
+        ],
+      );
+      final router = GoRouter(
+        initialLocation: AppRoutes.player,
+        routes: [
+          GoRoute(
+            path: AppRoutes.player,
+            builder: (_, state) {
+              final args =
+                  (state.extra as PlayerArgs?) ??
+                  PlayerArgs(
+                    item: from.result('原作品'),
+                    chapters: const [
+                      Chapter(sourceId: 'old', remoteId: '7', title: '第7集'),
+                    ],
+                    initialIndex: 0,
+                  );
+              return PlayerPage(key: ObjectKey(state.extra), args: args);
+            },
+          ),
+        ],
+      );
+      messenger.setMockMethodCallHandler(platform, (_) async => null);
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+        call,
+      ) async {
+        if (call.method == 'create') {
+          final channel = MethodChannel(
+            'triomi/native-video/${(call.arguments as Map)['id']}',
+          );
+          channels.add(channel);
+          messenger.setMockMethodCallHandler(channel, (call) async {
+            if (call.method == 'setUrl') {
+              opened.add(Map.of(call.arguments as Map));
+            }
+            return null;
+          });
+        }
+        return null;
+      });
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(seconds: 6));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 1)),
+        );
+        await tester.pump();
+        router.dispose();
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        messenger.setMockMethodCallHandler(platform, null);
+        messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+        for (final channel in channels) {
+          messenger.setMockMethodCallHandler(channel, null);
+        }
+      });
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            databaseProvider.overrideWithValue(testDb),
+            sourcesProvider.overrideWith(
+              () => StubSources(_snapshot([(from, true), (to, true)])),
+            ),
+            preferencesProvider.overrideWithValue(memoryPreferences()),
+            secureStoreProvider.overrideWithValue(MemorySecureStore()),
+          ],
+          child: MaterialApp.router(routerConfig: router),
+        ),
+      );
+      await pumpUntil(tester, () => opened.isNotEmpty);
+      await messenger.handlePlatformMessage(
+        channels.last.name,
+        const StandardMethodCodec().encodeMethodCall(
+          const MethodCall('prepared', {
+            'position': 71000,
+            'duration': 120000,
+            'bufferedPosition': 90000,
+            'playing': false,
+          }),
+        ),
+        (_) {},
+      );
+      await tester.pump();
+      await tester.tap(find.byTooltip('更换来源'));
+      await pumpUntil(
+        tester,
+        () => find.text('新站作品').hitTestable().evaluate().isNotEmpty,
+      );
+      await tester.tap(find.text('新站作品').hitTestable());
+      if (ambiguous) {
+        await pumpUntil(
+          tester,
+          () => find.text('原剧集：第7集').evaluate().isNotEmpty,
+        );
+        expect(opened, hasLength(1), reason: '不应播放第一集或任意一条线路');
+        await tester.tap(find.widgetWithText(OutlinedButton, '第7集'));
+      }
+      await pumpUntil(tester, () => opened.length > 1);
+      expect(opened.last['title'], '新站作品 · 第7集');
+      expect(opened.last['startMilliseconds'], sameMedia ? 71000 : 0);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 1));
+    }, variant: const TargetPlatformVariant({TargetPlatform.android}));
+  }
 
   testWidgets('首个有结果的来源自动预览，其余来源保持收起', (tester) async {
     final empty = TestSource('空站', (_) async => []);

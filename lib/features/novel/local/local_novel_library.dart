@@ -15,8 +15,10 @@ import '../../../core/db/database_provider.dart';
 import '../../../core/models/chapter.dart';
 import '../../../core/models/media_item.dart';
 import '../../../core/models/media_type.dart';
+import '../../../core/text/zh_converter.dart';
 import '../../library/data/library_providers.dart';
 import '../../library/data/library_repository.dart';
+import '../reader/novel_search.dart';
 import 'local_novel_format.dart';
 
 const localNovelSourceId = 'local-novel';
@@ -97,6 +99,25 @@ class LocalNovelBook {
         ),
     ];
   }
+
+  /// 在整本书的离线正文里搜索；只读本地文件，不联网。
+  Future<List<NovelSearchResult>> search(
+    String query, {
+    ZhConverter? converter,
+    ZhConversionMode mode = ZhConversionMode.off,
+    bool Function()? isCancelled,
+  }) => _withBookFiles(
+    file.parent.path,
+    () => LocalNovelParser.search(
+      file,
+      format,
+      metadata,
+      query,
+      converter: converter,
+      mode: mode,
+      isCancelled: isCancelled,
+    ),
+  );
 
   Future<ChapterContent> readChapter(Chapter chapter) {
     final section = metadata.sections[chapter.sortIndex];

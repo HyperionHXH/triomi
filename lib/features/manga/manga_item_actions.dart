@@ -25,8 +25,9 @@ final mangaItemMetadataProvider = StreamProvider.autoDispose
 Future<void> showMangaItemActions(
   BuildContext context,
   WidgetRef ref,
-  MediaItem item,
-) async {
+  MediaItem item, {
+  Future<void> Function()? removeFromLocalCatalog,
+}) async {
   if (item.type != MediaType.manga) return;
   final repository = ref.read(libraryRepositoryProvider);
   try {
@@ -57,10 +58,7 @@ Future<void> showMangaItemActions(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                ListTile(
-                  title: Text(current.title),
-                  subtitle: const Text('本地漫画操作 · 不修改站点账号'),
-                ),
+                ListTile(title: Text(current.title)),
                 entry('detail', Icons.info_outline, '打开详情'),
                 entry('edit', Icons.edit_outlined, '编辑漫画资料'),
                 if (collected) ...[
@@ -70,6 +68,8 @@ Future<void> showMangaItemActions(
                   entry('remove', Icons.bookmark_remove_outlined, '移出书架'),
                 ] else
                   entry('add', Icons.bookmark_add_outlined, '加入书架'),
+                if (removeFromLocalCatalog != null)
+                  entry('remove-local', Icons.hide_source, '移出本地来源'),
                 if (web) entry('browser', Icons.open_in_browser, '在浏览器打开'),
               ],
             ),
@@ -119,6 +119,15 @@ Future<void> showMangaItemActions(
             )),
           );
         }
+      case 'remove-local':
+        if (!await _confirm(
+          context,
+          '移出本地来源',
+          '从本地来源和书架移出「${current.title}」？保留原文件和阅读进度。',
+        )) {
+          return;
+        }
+        if (context.mounted) await removeFromLocalCatalog!();
       case 'read':
       case 'unread':
         final read = action == 'read';
@@ -149,11 +158,16 @@ Future<void> showMangaItemActions(
             throw StateError('此插件来源未启用、未受信任或宿主不可用，无法解析作品网站');
           }
           website = (await source.websiteUri(item: item)).toString();
-        } else if (const {'copymanga', 'jmcomic', 'wnacg'}.contains(item.sourceId)) {
+        } else if (const {
+          'copymanga',
+          'jmcomic',
+          'wnacg',
+        }.contains(item.sourceId)) {
           final snapshot = await ref.read(sourcesProvider.future);
           final source = snapshot.entries
               .where((entry) => entry.descriptor.id == item.sourceId)
-              .firstOrNull?.source;
+              .firstOrNull
+              ?.source;
           website = switch (source) {
             CopyMangaJsSource() => source.websiteUrl(item.url!),
             MangaMirrorSource() => source.websiteUrl(item.url!),

@@ -24,8 +24,10 @@ import 'ios_storage_live_test.dart' as storage;
 import 'ios_update_live_test.dart' as update_native;
 import 'ios_video_live_test.dart' as video;
 import 'local_novel_reader_live_test.dart' as local_novel;
+import 'manga_paged_preload_live_test.dart' as manga_preload;
 import 'media_records_live_test.dart' as media_records;
 import 'novel_layout_live_test.dart' as novel_layout;
+import 'source_reader_live_test.dart' as source_reader;
 
 /// One simulator launch, all existing real-runtime scenarios. Keep individual
 /// entrypoints runnable for focused diagnosis without rebuilding three apps in CI.
@@ -41,6 +43,7 @@ void main() {
   manga_zoom.main();
   manga_updates.main();
   local_manga.main();
+  manga_preload.pagedPreloadTests();
   local_novel.main();
   novel_layout.main();
   ios_plugins.main();
@@ -52,6 +55,7 @@ void main() {
   storage.main();
   video.main();
   offline_video.main();
+  source_reader.main();
   search_parity.main(capture: captureIosDeviceEvidence);
   illustration_retry.main(capture: captureIosDeviceEvidence);
   tag_routes.main(capture: captureIosDeviceEvidence);

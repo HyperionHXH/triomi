@@ -8,6 +8,7 @@ import '../models/media_item.dart';
 import '../models/media_type.dart';
 import '../models/source_descriptor.dart';
 import '../models/source_exception.dart';
+import '../models/source_metadata.dart';
 import '../platform/platform_channel.dart';
 import 'http_client.dart';
 import 'kazumi_api.dart';
@@ -323,7 +324,9 @@ class KazumiSource implements SearchProvider, DetailProvider, ContentProvider {
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
   bool get _windows =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
-  bool get _browserCookies => _android || _windows ||
+  bool get _browserCookies =>
+      _android ||
+      _windows ||
       (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS);
   bool _challenge(String body) {
     final config = rule.raw['antiCrawlerConfig'];
@@ -484,6 +487,9 @@ class KazumiSource implements SearchProvider, DetailProvider, ContentProvider {
             number: Chapter.parseNumber(title) ?? (index + 1).toDouble(),
             volumeTitle: '播放列表 ${road + 1}',
             sortIndex: result.length,
+            sourceMetadata: SourceMetadata({
+              Chapter.generatedEpisodeTitle: title.isEmpty,
+            }),
           ),
         );
       }

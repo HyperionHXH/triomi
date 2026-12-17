@@ -109,4 +109,52 @@ void main() {
     );
     expect(styled.join(), rich);
   });
+
+  test(
+    'book search reads only the local file and reports chapter positions',
+    () async {
+      final root = await Directory.systemTemp.createTemp(
+        'triomi-local-search-test-',
+      );
+      addTearDown(() => root.delete(recursive: true));
+      final db = openTestDatabase();
+      addTearDown(db.close);
+      final books = LocalNovelLibrary(
+        db,
+        LibraryRepository(db),
+        documents: () async => root,
+      );
+      final source = await File('${root.path}/检索.txt')
+          .writeAsString('第一章 起点\n\n普通开头。\n\n第二章 转折\n\n这里藏着离线线索，也有另一处离线线索。\n');
+      final item = (await books.importFile(source, '检索.txt')).item;
+      final book = (await books.open(item))!;
+
+      final hits = await book.search('离线线索');
+      expect(hits.map((hit) => hit.chapterIndex), [1, 1]);
+      expect(hits.every((hit) => hit.chapterTitle == '第二章 转折'), isTrue);
+      expect(
+        hits.every(
+          (hit) =>
+              hit.snippet.substring(hit.matchStart, hit.matchEnd) == '离线线索',
+        ),
+        isTrue,
+      );
+      expect(await book.search('没有这个词'), isEmpty);
+
+      var cancelled = false;
+      final limited = await book.search(
+        '离线线索',
+        isCancelled: () {
+          final stop = cancelled;
+          cancelled = true;
+          return stop;
+        },
+      );
+      expect(
+        limited,
+        isEmpty,
+        reason: 'a cancelled scan stops instead of finishing the book',
+      );
+    },
+  );
 }

@@ -31,6 +31,7 @@ List<AppUpdateRelease> _releases(
   String platform = 'android',
   String? stableVersion,
   String? notes,
+  Map<String, int> androidApkSizes = const {'triomi-android.apk': 1024},
 }) => AppUpdateRelease.parse(
   utf8.encode(
     jsonEncode([
@@ -51,7 +52,7 @@ List<AppUpdateRelease> _releases(
             if (!missing.contains(code))
               for (final name
                   in platform == 'android'
-                      ? ['triomi-android.apk', 'SHA256SUMS.txt']
+                      ? [...androidApkSizes.keys, 'SHA256SUMS.txt']
                       : platform == 'ios'
                       ? [
                           'Triomi-iOS-Unsigned.ipa',
@@ -66,10 +67,14 @@ List<AppUpdateRelease> _releases(
                 {
                   'name': name,
                   'state': 'uploaded',
-                  'size': 1024,
+                  'size': androidApkSizes[name] ?? 1024,
                   'digest': 'sha256:$_hash',
                   'browser_download_url':
-                      'https://github.com/HyperionHXH/triomi/releases/download/${platform == 'ios' ? 'v${stableVersion ?? '0.11.0'}-ios.$code-r1' : stableVersion == null ? 'v0.11.0-test.$code' : 'v$stableVersion'}/$name',
+                      'https://github.com/HyperionHXH/triomi/releases/download/${platform == 'ios'
+                          ? 'v${stableVersion ?? '0.11.0'}-ios.$code-r1'
+                          : stableVersion == null
+                          ? 'v0.11.0-test.$code'
+                          : 'v$stableVersion'}/$name',
                 },
           ],
         },
@@ -428,7 +433,7 @@ void main() {
   testWidgets('startup update choice fits phone and desktop dialogs', (
     tester,
   ) async {
-    final release = _releases([169]).first;
+    final release = _releases([169], notes: '### 修复\n- 恢复漫画阅读进度').first;
     for (final size in [const Size(360, 640), const Size(1200, 800)]) {
       await tester.binding.setSurfaceSize(size);
       Future<bool?>? choice;
@@ -452,6 +457,7 @@ void main() {
       await tester.tap(find.text('open'));
       await tester.pumpAndSettle();
       expect(find.text('发现新版本 ${release.version}'), findsOneWidget);
+      expect(find.text('修复\n• 恢复漫画阅读进度'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('app-startup-update-later')),
         findsOneWidget,
@@ -467,6 +473,51 @@ void main() {
     }
     await tester.binding.setSurfaceSize(null);
   });
+  testWidgets(
+    'recommends the compatible Android download and its actual size',
+    (tester) async {
+      for (final (abis, expected) in const [
+        (['arm64-v8a', 'armeabi-v7a'], '推荐 ARM64 · 43.0 MiB'),
+        (['x86_64'], '推荐 通用 APK · 120.0 MiB'),
+      ]) {
+        final service =
+            _UpdateService(
+                available: _releases(
+                  [163],
+                  androidApkSizes: const {
+                    'triomi-android.apk': 120 * 1024 * 1024,
+                    'triomi-android-arm64-v8a.apk': 43 * 1024 * 1024,
+                  },
+                ),
+              )
+              ..currentResult = Future.value(
+                AppUpdateInfo(
+                  packageName: 'io.github.hyperionhxh.triomi',
+                  version: '0.11.0',
+                  versionCode: 162,
+                  sha256: _hash,
+                  signerSha256: _signer,
+                  platform: 'android',
+                  androidAbis: abis,
+                ),
+              );
+        await _open(tester, service);
+        await _tap(tester, 'app-update-check');
+        expect(find.text(expected), findsOneWidget);
+        await _tap(tester, 'app-update-download');
+        expect(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.text(expected),
+          ),
+          findsOneWidget,
+        );
+        expect(service.downloaded, isEmpty);
+        await _tap(tester, 'app-update-confirm-cancel');
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+    },
+  );
   testWidgets('shows the latest installable update without a version picker', (
     tester,
   ) async {
@@ -531,6 +582,77 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('bundled notes stay visible when a different update is offered', (
+    tester,
+  ) async {
+    const assetPath = 'assets/release_notes.md';
+    final asset = File(assetPath).readAsStringSync();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const channel = BasicMessageChannel<String?>(
+      'flutter/assets',
+      StringCodec(),
+    );
+    messenger.setMockDecodedMessageHandler(channel, (key) async {
+      if (key == assetPath) return asset;
+      final data = await tester.binding.defaultBinaryMessenger.delegate.send(
+        channel.name,
+        channel.codec.encodeMessage(key),
+      );
+      return channel.codec.decodeMessage(data);
+    });
+    rootBundle.evict(assetPath);
+    addTearDown(() {
+      rootBundle.evict(assetPath);
+      messenger.setMockDecodedMessageHandler(channel, null);
+    });
+    final version = asset.split('\n').first.trim().substring(2);
+    final installedChange = asset
+        .split('\n')
+        .firstWhere((line) => line.startsWith('- '))
+        .trim()
+        .substring(2);
+    final next = version.split('.').map(int.parse).toList();
+    next[2]++;
+    final service =
+        _UpdateService(
+            available: _releases(
+              [238],
+              stableVersion: next.join('.'),
+              notes: '- 修复章节切换',
+            ),
+          )
+          ..currentResult = Future.value(
+            AppUpdateInfo(
+              packageName: 'io.github.hyperionhxh.triomi',
+              versionCode: 237,
+              version: version,
+              sha256: _hash,
+              platform: 'android',
+            ),
+          );
+    await _open(tester, service);
+    expect(find.text('本版更新'), findsOneWidget);
+    expect(find.textContaining(installedChange), findsOneWidget);
+    expect(service.checks, 0);
+    expect(find.byKey(const ValueKey('app-update-download')), findsNothing);
+    await _tap(tester, 'app-update-check');
+    expect(find.text('可用更新'), findsOneWidget);
+    expect(find.text('• 修复章节切换'), findsOneWidget);
+    expect(find.textContaining(installedChange), findsOneWidget);
+  });
+
+  testWidgets('missing published notes do not hide an available update', (
+    tester,
+  ) async {
+    final service = _UpdateService(available: _releases([163], notes: ''));
+    await _open(tester, service);
+    await _tap(tester, 'app-update-check');
+    expect(find.text('可用更新'), findsOneWidget);
+    expect(find.text('此版本暂无更新说明'), findsOneWidget);
+    expect(find.byKey(const ValueKey('app-update-download')), findsOneWidget);
+    expect(service.downloaded, isEmpty);
+  });
+
   testWidgets(
     'current stable release keeps its notes without a download action',
     (tester) async {
@@ -544,10 +666,10 @@ void main() {
       await _open(tester, service);
       await _tap(tester, 'app-update-check');
       expect(find.text('已是最新版本'), findsOneWidget);
-      expect(find.text('更新内容'), findsOneWidget);
+      expect(find.text('本版更新'), findsOneWidget);
       expect(find.byKey(const ValueKey('app-update-download')), findsNothing);
-      expect(tester.widget<Text>(find.text(notes)).maxLines, 5);
-      await tester.tap(await _reveal(tester, find.text('完整更新说明')));
+      expect(tester.widget<Text>(find.text(notes)).maxLines, 6);
+      await tester.tap(await _reveal(tester, find.text('完整本版说明')));
       await tester.pumpAndSettle();
       final detail = find.descendant(
         of: find.byType(AlertDialog),
@@ -948,7 +1070,10 @@ void main() {
       expect(find.byType(AppUpdateHandoffView), findsOneWidget);
       await _tap(tester, 'app-update-handoff-discard');
       expect(service.discarded.single.path, service.sharedIos.single.path);
-      expect(service.discarded.single.offered.sha256, service.sharedIos.single.offered.sha256);
+      expect(
+        service.discarded.single.offered.sha256,
+        service.sharedIos.single.offered.sha256,
+      );
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );

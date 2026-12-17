@@ -794,6 +794,22 @@ class DownloadRepository {
     );
   }
 
+  /// 已有离线正文的章节键（正文搜索只扫这些章节，绝不联网取正文）。
+  Future<Set<String>> novelChapterIdsWithContent(
+    String itemSourceId,
+    String itemRemoteId,
+  ) async {
+    final query = _db.selectOnly(_db.chapters)
+      ..addColumns([_db.chapters.remoteId])
+      ..where(
+        _db.chapters.itemSourceId.equals(itemSourceId) &
+            _db.chapters.itemRemoteId.equals(itemRemoteId) &
+            _db.chapters.contentJson.isNotNull(),
+      );
+    final rows = await query.get();
+    return <String>{for (final row in rows) ?row.read(_db.chapters.remoteId)};
+  }
+
   /// 读离线正文；没有缓存返回 null。
   Future<ChapterContent?> localChapterContent(
     String sourceId,

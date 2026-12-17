@@ -8,6 +8,7 @@ import '../../models/media_item.dart';
 import '../../models/media_type.dart';
 import '../../models/source_descriptor.dart';
 import '../../models/source_exception.dart';
+import '../../models/source_metadata.dart';
 import '../host_features.dart';
 import '../http_client.dart';
 import '../rule_schema.dart';
@@ -56,8 +57,13 @@ class JsSource
   final Set<SourceCapability> _capabilities = <SourceCapability>{};
   static const _detailLimit = 64;
   static const _detailLifetime = Duration(minutes: 2);
-  final _detailCache = <(MediaType, String, String, String), (DateTime, int, _JsDetail)>{};
-  final _detailLoads = <((MediaType, String, String, String), SourceRequestCancellation?), Future<_JsDetail>>{};
+  final _detailCache =
+      <(MediaType, String, String, String), (DateTime, int, _JsDetail)>{};
+  final _detailLoads =
+      <
+        ((MediaType, String, String, String), SourceRequestCancellation?),
+        Future<_JsDetail>
+      >{};
   int _detailRequest = 0;
   int _detailRevision = 0;
   String? _loadedBaseUrl;
@@ -91,9 +97,8 @@ class JsSource
   Future<void> initialize() async {
     if (_disposed) throw StateError('来源已停用、移除或替换');
     while (!_ready || _loadedBaseUrl != runtimeBaseUrl) {
-      await (_initializing ??= _initialize(runtimeBaseUrl).whenComplete(
-        () => _initializing = null,
-      ));
+      await (_initializing ??= _initialize(runtimeBaseUrl)
+          .whenComplete(() => _initializing = null));
     }
   }
 
@@ -233,8 +238,10 @@ class JsSource
       (await _loadDetail(item, refresh: refresh)).item;
 
   @override
-  Future<List<Chapter>> chapters(MediaItem item, {bool refresh = false}) async =>
-      (await _loadDetail(item, refresh: refresh)).chapters;
+  Future<List<Chapter>> chapters(
+    MediaItem item, {
+    bool refresh = false,
+  }) async => (await _loadDetail(item, refresh: refresh)).chapters;
 
   @override
   Future<ChapterContent> content(Chapter chapter) async {
@@ -298,7 +305,10 @@ class JsSource
 
   /// Pair detail and catalog within a source version, without sharing a
   /// cancellation token between unrelated callers.
-  Future<_JsDetail> _loadDetail(MediaItem snapshot, {required bool refresh}) async {
+  Future<_JsDetail> _loadDetail(
+    MediaItem snapshot, {
+    required bool refresh,
+  }) async {
     final item = snapshot.sourceSnapshot;
     final url = item.url ?? '';
     final options = requestOptions?.call();
@@ -334,9 +344,7 @@ class JsSource
           : const <Object?, Object?>{};
       final value = map['item'];
       return _JsDetail(
-        item: value is Map<Object?, Object?>
-            ? _mergeItem(item, value)
-            : item,
+        item: value is Map<Object?, Object?> ? _mergeItem(item, value) : item,
         chapters: _toChapters(map['chapters'], url),
       );
     }();
@@ -451,6 +459,11 @@ class JsSource
           releaseDate: DateTime.tryParse(node['releaseDate']?.toString() ?? ''),
           locked:
               node['locked'] == true || node['locked']?.toString() == 'true',
+          sourceMetadata: descriptor.type == MediaType.anime
+              ? SourceMetadata({
+                  Chapter.generatedEpisodeTitle: rawTitle.isEmpty,
+                })
+              : null,
         ),
       );
       index++;

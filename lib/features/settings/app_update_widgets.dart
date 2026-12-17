@@ -6,6 +6,28 @@ import 'app_update_service.dart';
 
 const _actionSize = Size(0, 48);
 
+final _notesHeading = RegExp(r'^#{1,6}\s+');
+final _notesBullet = RegExp(r'^[-*+]\s+');
+final _notesVersion = RegExp(r'^# v?\d+\.\d+\.\d+$');
+final _notesCompareLink = RegExp(r'^\*\*Full Changelog\*\*:\s*');
+final _notesLink = RegExp(r'\[([^\]\n]+)\]\((https?://[^\s)]+)\)');
+
+/// The bundled notes and GitHub releases use headings and bullet lists.
+/// Render them as text; release metadata cannot load pages or execute actions.
+String appUpdateNotesText(String source) => source
+    .split('\n')
+    .map((line) => line.trim())
+    .where((line) => !_notesVersion.hasMatch(line))
+    .map(
+      (line) => line
+          .replaceFirst(_notesHeading, '')
+          .replaceFirst(_notesBullet, '• ')
+          .replaceFirst(_notesCompareLink, '完整提交记录：')
+          .replaceAllMapped(_notesLink, (match) => '${match[1]}（${match[2]}）'),
+    )
+    .join('\n')
+    .trim();
+
 /// Presentation only; the caller supplies operation ownership and cancellation.
 class AppUpdateTransferView extends StatelessWidget {
   const AppUpdateTransferView({
@@ -327,44 +349,45 @@ Future<bool?> showAppUpdateReadyDialog(
 Future<bool?> showStartupUpdateDialog(
   BuildContext context, {
   required AppUpdateRelease release,
-}) => showDialog<bool>(
-  context: context,
-  builder: (context) => Dialog(
-    insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
-    child: SingleChildScrollView(
-      padding: const EdgeInsets.all(24),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 440),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Align(
-              alignment: Alignment.center,
-              child: Container(
-                width: 68,
-                height: 68,
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.primaryContainer,
-                  borderRadius: BorderRadius.circular(22),
-                ),
-                child: Icon(
-                  Icons.system_update_alt_rounded,
-                  size: 34,
-                  color: Theme.of(context).colorScheme.onPrimaryContainer,
+}) {
+  final notes = appUpdateNotesText(release.notes);
+  return showDialog<bool>(
+    context: context,
+    builder: (context) => Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Align(
+                alignment: Alignment.center,
+                child: Container(
+                  width: 68,
+                  height: 68,
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.primaryContainer,
+                    borderRadius: BorderRadius.circular(22),
+                  ),
+                  child: Icon(
+                    Icons.system_update_alt_rounded,
+                    size: 34,
+                    color: Theme.of(context).colorScheme.onPrimaryContainer,
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 20),
-            Text(
-              '发现新版本 ${release.version}',
-              style: Theme.of(context).textTheme.headlineSmall
-                  ?.copyWith(fontWeight: FontWeight.w700),
-            ),
-            if ((release.iosRevision ?? 0) > 0)
-              Text('iOS 修订 ${release.iosRevision}'),
-            if (release.notes.trim().isNotEmpty) ...[
+              const SizedBox(height: 20),
+              Text(
+                '发现新版本 ${release.version}',
+                style: Theme.of(context).textTheme.headlineSmall
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              if ((release.iosRevision ?? 0) > 0)
+                Text('iOS 修订 ${release.iosRevision}'),
               const SizedBox(height: 14),
               Container(
                 width: double.infinity,
@@ -374,46 +397,46 @@ Future<bool?> showStartupUpdateDialog(
                   borderRadius: BorderRadius.circular(16),
                 ),
                 child: Text(
-                  release.notes.trim(),
-                  maxLines: 5,
+                  notes.isEmpty ? '此版本暂无更新说明' : notes,
+                  maxLines: 6,
                   overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodySmall,
+                  style: Theme.of(context).textTheme.bodyMedium,
                 ),
               ),
+              const SizedBox(height: 22),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      key: const ValueKey('app-startup-update-later'),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 48),
+                      ),
+                      onPressed: () => Navigator.of(context).pop(false),
+                      child: const Text('稍后再说'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: FilledButton.icon(
+                      key: const ValueKey('app-startup-update-open'),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(0, 48),
+                      ),
+                      onPressed: () => Navigator.of(context).pop(true),
+                      icon: const Icon(Icons.arrow_forward_rounded),
+                      label: const Text('查看更新'),
+                    ),
+                  ),
+                ],
+              ),
             ],
-            const SizedBox(height: 22),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    key: const ValueKey('app-startup-update-later'),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(0, 48),
-                    ),
-                    onPressed: () => Navigator.of(context).pop(false),
-                    child: const Text('稍后再说'),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: FilledButton.icon(
-                    key: const ValueKey('app-startup-update-open'),
-                    style: FilledButton.styleFrom(
-                      minimumSize: const Size(0, 48),
-                    ),
-                    onPressed: () => Navigator.of(context).pop(true),
-                    icon: const Icon(Icons.arrow_forward_rounded),
-                    label: const Text('查看更新'),
-                  ),
-                ),
-              ],
-            ),
-          ],
+          ),
         ),
       ),
     ),
-  ),
-);
+  );
+}
 
 Future<bool?> showAppUpdatePermissionDialog(BuildContext context) =>
     showDialog<bool>(

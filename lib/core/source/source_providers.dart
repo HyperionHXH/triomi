@@ -99,6 +99,7 @@ final localMangaSourceProvider = Provider<LocalMangaSource>((ref) {
   final preferences = ref.watch(preferencesProvider);
   final override = ref.watch(localMangaRootOverrideProvider);
   return LocalMangaSource(
+    preferences: preferences,
     resolveRoot: () async =>
         override ?? await resolveLocalMangaRoot(preferences),
   );
@@ -217,27 +218,61 @@ final sourceRegistryProvider = Provider<SourceRegistry>((ref) {
     jsRequestOptions: (id) => id == 'mangadex'
         ? mangaDexContentOptions(preferences)
         : const <String, Object?>{},
-    jsSourceFactory: ({required rule, required runtime, required http, requestOptions}) =>
-        supportsCopyMangaSettings(rule.descriptor.id, rule.descriptor.version)
-        ? CopyMangaJsSource(rule: rule, runtime: runtime, http: http,
-            preferences: copySettings, secureStore: secureStore)
-        : rule.descriptor.id == 'picacomic' && rule.baseUrl == 'https://picaapi.picacomic.com'
-        ? PicacomicJsSource(rule: rule, runtime: runtime, http: http,
-            preferences: PicacomicPreferences(preferences), secureStore: secureStore)
-        : rule.descriptor.id == 'jmcomic'
-        ? JmcomicJsSource(rule: rule, runtime: runtime, http: http,
-            preferences: preferences)
-        : supportsWnacgMirrors(rule)
-        ? MangaMirrorSource(rule: rule, runtime: runtime, http: http,
-            preferences: preferences, mirrors: wnacgMirrors)
-        : supportsEhentaiNative(rule)
-        ? EhentaiSource(rule: rule, runtime: runtime, http: http,
-            preferences: preferences, secureStore: secureStore,
-            proxyClientFactory: (proxy) => DioSourceHttpClient(
-              proxy: proxy,
-              bangumiRoutes: const BangumiRoutePolicy(mirrorEnabled: false),
-            ))
-        : JsSource(rule: rule, runtime: runtime, http: http, requestOptions: requestOptions),
+    jsSourceFactory:
+        ({required rule, required runtime, required http, requestOptions}) =>
+            supportsCopyMangaSettings(
+              rule.descriptor.id,
+              rule.descriptor.version,
+            )
+            ? CopyMangaJsSource(
+                rule: rule,
+                runtime: runtime,
+                http: http,
+                preferences: copySettings,
+                secureStore: secureStore,
+              )
+            : rule.descriptor.id == 'picacomic' &&
+                  rule.baseUrl == 'https://picaapi.picacomic.com'
+            ? PicacomicJsSource(
+                rule: rule,
+                runtime: runtime,
+                http: http,
+                preferences: PicacomicPreferences(preferences),
+                secureStore: secureStore,
+              )
+            : rule.descriptor.id == 'jmcomic'
+            ? JmcomicJsSource(
+                rule: rule,
+                runtime: runtime,
+                http: http,
+                preferences: preferences,
+              )
+            : supportsWnacgMirrors(rule)
+            ? MangaMirrorSource(
+                rule: rule,
+                runtime: runtime,
+                http: http,
+                preferences: preferences,
+                mirrors: wnacgMirrors,
+              )
+            : supportsEhentaiNative(rule)
+            ? EhentaiSource(
+                rule: rule,
+                runtime: runtime,
+                http: http,
+                preferences: preferences,
+                secureStore: secureStore,
+                proxyClientFactory: (proxy) => DioSourceHttpClient(
+                  proxy: proxy,
+                  bangumiRoutes: const BangumiRoutePolicy(mirrorEnabled: false),
+                ),
+              )
+            : JsSource(
+                rule: rule,
+                runtime: runtime,
+                http: http,
+                requestOptions: requestOptions,
+              ),
     builtinAdapters: <String, ContentSource>{
       LocalMangaSource.id: ref.watch(localMangaSourceProvider),
       LkSource.id: LkSource(

@@ -1,7 +1,7 @@
 name: triomi
 description: "追番 · 漫画 · 小说 三位一体的聚合客户端。"
 publish_to: 'none'
-version: 0.19.3+237
+version: 0.19.6+240
 
 environment:
   sdk: ^3.13.4
@@ -74,3 +74,4 @@ flutter:
     - assets/catalog/
     - assets/opencc/
     - assets/fonts/catalog.json
+    - assets/release_notes.md

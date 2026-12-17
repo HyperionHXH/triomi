@@ -101,8 +101,22 @@ jobs:
           flutter analyze
           python -m unittest discover -s tools -p 'test_ios_packaging.py' -v
           python -m unittest discover -s tools -p 'test_ios_usb_acceptance.py' -v
-      # USB device acceptance owns behavioral checks. This job deliberately
-      # does not boot a simulator or repeat full tests, tours or live-source probes.
+      - name: Verify iOS bookmark access and revocation
+        if: inputs.publish != true
+        timeout-minutes: 18
+        run: |
+          set -euo pipefail
+          flutter build ios --simulator --debug --no-pub --target=integration_test/fixtures/ios_native_host.dart
+          device="$(xcrun simctl list devices available -j | python -c 'import json,sys; print(next(d["udid"] for r,ds in sorted(json.load(sys.stdin)["devices"].items(), reverse=True) if ".iOS-" in r for d in ds if d["isAvailable"] and d["name"].startswith("iPhone")))')"
+          state="$(xcrun simctl list devices -j | python -c 'import json,sys; print(next(d["state"] for ds in json.load(sys.stdin)["devices"].values() for d in ds if d["udid"] == sys.argv[1]))' "$device")"
+          if [ "$state" != Booted ]; then xcrun simctl boot "$device"; fi
+          xcrun simctl bootstatus "$device" -b
+          xcodebuild test -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug \
+            -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
+            -only-testing:RunnerTests/RunnerTests/testComicBookmarkSurvivesRegistryRecreationAndReleaseKeepsOriginal \
+            CODE_SIGNING_ALLOWED=NO
+      # USB owns the application behavior gate. This does not run the full
+      # simulator tour or repeat third-party live-source probes.
       - name: Compile the production unsigned iOS app
         run: flutter build ios --release --no-codesign --verbose
       - name: Validate and package the IPA

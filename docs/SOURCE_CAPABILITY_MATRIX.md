@@ -243,5 +243,5 @@ P11 C144：完整下载文件现可由明确本地媒体备份选项携带；漫
 
 - Windows新增可见手动验证，provider+精确HTTPS origin隔离WebView2 profile；仅显式Save后复用原生精确URL HTTPOnly Cookie，真实响应Set-Cookie更新/注销。跨origin交互导航/弹窗/权限拒绝，默认TLS；不从页面读取伪造Cookie，不把来源profile复制给视频profile。
 - Windows网页下载接前台可取消解析、任务owner与原生关闭屏障；逐跳Cookie精确查询、HTTPS降级/跨站认证泄漏拒绝，无前台/锁定/停用暂停。代表性消费回归通过，真实桌面Cookie/冷启动/profile共享/站点下载仍未实跑，不能将构建成功称为浏览器验证成功。
-- 本地漫画保留独立文件索引；记录清理不删除有路径媒体引用。离架导入仍可管理，重复导入恢复缺失书架、不覆旧进度；无账号/网络即可阅读。备份预览采用实际有界流式解压，完整媒体补本机缺字节恢复占位，不覆盖已有下载。
+- 本地来源扫描漫画目录中的作品文件夹及独立 ZIP/CBZ，外部文件从原位置读取。文件链接和系统目录授权不随备份迁移。旧版复制导入仍可管理，完整媒体备份可恢复这些旧副本。
 - 最终952项通过/3OS权限跳过，analyze无问题；原证书双Android/正式和Windows包已刷新，原设备数据保留。完整证据与P1–P12余项只以[CURRENT_STATUS](CURRENT_STATUS.md#剩余主线)和[C148最终证据](delivery/evidence/C148-P12-final-acceptance.json)为准；本文件以上C125–C144为历史证据。

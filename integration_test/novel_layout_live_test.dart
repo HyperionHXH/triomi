@@ -126,130 +126,149 @@ void main() {
   } else {
     IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   }
-  testWidgets(
-    'Novel workspace, detail and reader retain usable controls',
-    (tester) async {
-      if (!Platform.isIOS) {
-        tester.view.physicalSize = const Size(1360, 850);
-        tester.view.devicePixelRatio = 1;
-        addTearDown(tester.view.resetPhysicalSize);
-        addTearDown(tester.view.resetDevicePixelRatio);
-        final documents = await Directory.systemTemp.createTemp(
-          'triomi-novel-live-',
-        );
-        final previousPaths = PathProviderPlatform.instance;
-        PathProviderPlatform.instance = _NovelPaths(documents.path);
-        addTearDown(() async {
-          PathProviderPlatform.instance = previousPaths;
-          await documents.delete(recursive: true);
-        });
-      }
-      final db = openTestDatabase();
-      await LibraryRepository(db).addToLibrary(_books.first);
-      final router = AppRouter.create(initialLocation: AppRoutes.novel);
-      final scope = ProviderContainer(
-        overrides: [
-          databaseProvider.overrideWithValue(db),
-          preferencesProvider.overrideWithValue(memoryPreferences()),
-          secureStoreProvider.overrideWithValue(MemorySecureStore()),
-          sourcesProvider.overrideWith(_LayoutSources.new),
-        ],
+  testWidgets('Novel workspace, detail and reader retain usable controls', (
+    tester,
+  ) async {
+    if (!Platform.isIOS) {
+      tester.view.physicalSize = const Size(1360, 850);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final documents = await Directory.systemTemp.createTemp(
+        'triomi-novel-live-',
       );
-      final frame = GlobalKey();
-      const output = String.fromEnvironment('TRIOMI_NOVEL_SCREENSHOTS');
-      Future<void> capture(String name) async {
-        if (Platform.isIOS) {
-          await captureIosDeviceEvidence('sync231-novel-$name');
-          return;
-        }
-        if (output.isEmpty) return;
-        final boundary =
-            frame.currentContext!.findRenderObject()! as RenderRepaintBoundary;
-        final image = await boundary.toImage();
-        try {
-          final bytes = (await image.toByteData(
-            format: ui.ImageByteFormat.png,
-          ))!;
-          await Directory(output).create(recursive: true);
-          await File('$output/$name.png')
-              .writeAsBytes(bytes.buffer.asUint8List());
-        } finally {
-          image.dispose();
-        }
+      final previousPaths = PathProviderPlatform.instance;
+      PathProviderPlatform.instance = _NovelPaths(documents.path);
+      addTearDown(() async {
+        PathProviderPlatform.instance = previousPaths;
+        await documents.delete(recursive: true);
+      });
+    }
+    final db = openTestDatabase();
+    await LibraryRepository(db).addToLibrary(_books.first);
+    final router = AppRouter.create(initialLocation: AppRoutes.novel);
+    final scope = ProviderContainer(
+      overrides: [
+        databaseProvider.overrideWithValue(db),
+        preferencesProvider.overrideWithValue(memoryPreferences()),
+        secureStoreProvider.overrideWithValue(MemorySecureStore()),
+        sourcesProvider.overrideWith(_LayoutSources.new),
+      ],
+    );
+    final frame = GlobalKey();
+    const output = String.fromEnvironment('TRIOMI_NOVEL_SCREENSHOTS');
+    Future<void> capture(String name) async {
+      if (Platform.isIOS) {
+        await captureIosDeviceEvidence('sync231-novel-$name');
+        return;
       }
-
-      Future<void> visible(Finder finder) async {
-        for (
-          var i = 0;
-          i < 80 && finder.hitTestable().evaluate().isEmpty;
-          i++
-        ) {
-          await tester.pump(const Duration(milliseconds: 30));
-        }
-        expect(finder.hitTestable(), findsOneWidget);
-      }
-
+      if (output.isEmpty) return;
+      final boundary =
+          frame.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      final image = await boundary.toImage();
       try {
-        await tester.pumpWidget(
-          RepaintBoundary(
-            key: frame,
-            child: UncontrolledProviderScope(
-              container: scope,
-              child: MaterialApp.router(
-                theme: AppTheme.light(),
-                darkTheme: AppTheme.dark(),
-                debugShowCheckedModeBanner: false,
-                routerConfig: router,
-              ),
+        final bytes = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+        await Directory(output).create(recursive: true);
+        await File('$output/$name.png')
+            .writeAsBytes(bytes.buffer.asUint8List());
+      } finally {
+        image.dispose();
+      }
+    }
+
+    Future<void> visible(Finder finder) async {
+      for (var i = 0; i < 80 && finder.hitTestable().evaluate().isEmpty; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      expect(finder.hitTestable(), findsOneWidget);
+    }
+
+    try {
+      await tester.pumpWidget(
+        RepaintBoundary(
+          key: frame,
+          child: UncontrolledProviderScope(
+            container: scope,
+            child: MaterialApp.router(
+              theme: AppTheme.light(),
+              darkTheme: AppTheme.dark(),
+              debugShowCheckedModeBanner: false,
+              routerConfig: router,
             ),
           ),
-        );
-        final neighboring = find.text(_books.last.title);
-        await visible(neighboring);
-        final cards = find.byType(NovelBookCard);
-        final firstTop = tester.getTopLeft(cards.first).dy;
-        final lastTop = tester.getTopLeft(cards.last).dy;
-        final width = tester.view.physicalSize.width / tester.view.devicePixelRatio;
-        if (Platform.isIOS && width < 920) {
-          expect(lastTop, greaterThan(firstTop));
-        } else {
-          expect(lastTop, closeTo(firstTop, 1));
-        }
-        await capture('discovery');
-        await tester.tap(find.text('书架'));
-        await visible(find.text('已下载'));
-        await visible(find.text(_books.first.title));
-        expect(neighboring, findsNothing);
-        await capture('shelf');
-        await tester.tap(find.text(_books.first.title));
-        await visible(find.text('开始阅读'));
-        await tester.tap(find.text('章节'));
-        await visible(find.text('第一卷'));
-        await tester.tap(find.text('第一卷'));
-        await visible(find.text('海边的晨光'));
-        await capture('catalog');
-        final read = find.widgetWithText(FilledButton, '开始阅读');
-        await tester.ensureVisible(read);
-        await tester.tap(read.hitTestable());
-        final body = find.textContaining('风把窗边');
-        for (var i = 0; i < 80 && body.evaluate().isEmpty; i++) {
-          await tester.pump(const Duration(milliseconds: 30));
-        }
-        expect(body, findsWidgets);
-        await tester.tapAt(tester.getCenter(find.byType(Scaffold).last));
-        await visible(find.byTooltip('文字样式'));
-        await capture('reader');
-        await tester.tap(find.byTooltip('章节目录'));
-        await visible(find.text('第二封信'));
-        await tester.tap(find.text('第二封信'));
-        await visible(find.textContaining('纸页上的旅行 · 第二封信'));
-      } finally {
-        await tester.pumpWidget(const SizedBox.shrink());
-        router.dispose();
-        scope.dispose();
-        await db.close();
+        ),
+      );
+      final neighboring = find.text(_books.last.title);
+      await visible(neighboring);
+      final cards = find.byType(NovelBookCard);
+      final firstTop = tester.getTopLeft(cards.first).dy;
+      final lastTop = tester.getTopLeft(cards.last).dy;
+      final width =
+          tester.view.physicalSize.width / tester.view.devicePixelRatio;
+      if (Platform.isIOS && width < 920) {
+        expect(lastTop, greaterThan(firstTop));
+      } else {
+        expect(lastTop, closeTo(firstTop, 1));
       }
-    },
-    skip: !(Platform.isWindows || Platform.isIOS),
-  );
+      await capture('discovery');
+      await tester.tap(find.text('书架'));
+      await visible(find.text('已下载'));
+      await visible(find.text(_books.first.title));
+      expect(neighboring, findsNothing);
+      await capture('shelf');
+      await tester.tap(find.text(_books.first.title));
+      await visible(find.text('开始阅读'));
+      await tester.tap(find.text('章节'));
+      await visible(find.text('第一卷'));
+      await tester.tap(find.text('第一卷'));
+      await visible(find.text('海边的晨光'));
+      await capture('catalog');
+      final read = find.widgetWithText(FilledButton, '开始阅读');
+      await tester.ensureVisible(read);
+      await tester.tap(read.hitTestable());
+      final body = find.textContaining('风把窗边');
+      for (var i = 0; i < 80 && body.evaluate().isEmpty; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      expect(body, findsWidgets);
+      await tester.tapAt(tester.getCenter(find.byType(Scaffold).last));
+      await visible(find.byTooltip('文字样式'));
+      await capture('reader');
+      await tester.tap(find.byTooltip('章节目录'));
+      await visible(find.text('第二封信'));
+      await tester.tap(find.text('第二封信'));
+      await visible(find.textContaining('纸页上的旅行 · 第二封信'));
+      await tester.tap(find.byTooltip('搜索'));
+      final searchInput = find.descendant(
+        of: find.byType(Dialog),
+        matching: find.byType(TextField),
+      );
+      await visible(searchInput);
+      await tester.enterText(searchInput, '风把窗边');
+      final resultTitle = find
+          .byWidgetPredicate(
+            (widget) =>
+                widget is Text &&
+                widget.data == null &&
+                (widget.textSpan?.toPlainText().contains('风把窗边') ?? false),
+          )
+          .first;
+      final resultRow = find
+          .ancestor(of: resultTitle, matching: find.byType(ListTile))
+          .first;
+      await visible(find.text('本章正文'));
+      await visible(resultTitle);
+      await capture('reader-search');
+      await tester.tap(resultRow);
+      await visible(find.text('返回原处'));
+      await tester.tap(find.text('返回原处'));
+      await tester.pumpAndSettle();
+      expect(find.text('返回原处'), findsNothing);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      router.dispose();
+      scope.dispose();
+      await db.close();
+    }
+  }, skip: !(Platform.isWindows || Platform.isIOS));
 }

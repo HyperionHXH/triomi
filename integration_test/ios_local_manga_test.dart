@@ -1,5 +1,5 @@
-// iOS local manga acceptance: the sandbox Documents folder is the only local
-// manga root, and the Files app exposes it for import
+// iOS local manga acceptance: the default sandbox Documents root is visible
+// in the Files app
 // (On My iPhone → Triomi → downloads/local).
 //
 // Run alone on a simulator or device:
@@ -63,8 +63,7 @@ void main() {
       final documents = await getApplicationDocumentsDirectory();
       final root = Directory(p.join(documents.path, 'downloads', 'local'));
 
-      // The default root is the sandbox Documents folder, never an external
-      // folder grant; iOS cannot scan outside the app container.
+      // Keep the Files-visible location for existing iOS libraries.
       final resolved = await resolveLocalMangaRoot(memoryPreferences());
       expect(p.equals(resolved.path, root.path), isTrue);
       expect(p.isWithin(documents.path, resolved.path), isTrue);
@@ -112,9 +111,8 @@ void main() {
         final cbz = zip.Archive()
           ..addFile(zip.ArchiveFile('dir/2.png', _png(90).length, _png(90)))
           ..addFile(zip.ArchiveFile('dir/10.png', _png(150).length, _png(150)));
-        final archive = await File(
-          p.join(series.path, 'Chapter 2.cbz'),
-        ).writeAsBytes(zip.ZipEncoder().encode(cbz));
+        final archive = await File(p.join(series.path, 'Chapter 2.cbz'))
+            .writeAsBytes(zip.ZipEncoder().encode(cbz));
 
         await tester.pumpWidget(
           UncontrolledProviderScope(
@@ -132,10 +130,8 @@ void main() {
         await tester.tap(find.text('本地来源'));
         await waitFor(find.byType(MangaSourcePage));
         await waitFor(find.text(seriesName));
-        // iOS never offers a folder picker; the Files-visible root and the
-        // explicit import library are the supported entry points.
-        expect(find.text('选择漫画目录'), findsNothing);
-        expect(find.byTooltip('本地导入库'), findsOneWidget);
+        expect(find.byTooltip('打开漫画文件'), findsOneWidget);
+        expect(find.byTooltip('本地文件管理'), findsOneWidget);
         await tester.pumpAndSettle();
 
         await captureIosDeviceEvidence('local-manga-documents-root');

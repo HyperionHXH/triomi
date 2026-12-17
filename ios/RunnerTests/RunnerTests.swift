@@ -42,6 +42,37 @@ final class RunnerTests: XCTestCase {
     return value
   }
 
+  func testComicBookmarkSurvivesRegistryRecreationAndReleaseKeepsOriginal() throws {
+    let suite = "triomi.comic-test." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("第 1 话.cbz")
+    let payload = Data([4, 2, 7])
+    try payload.write(to: file)
+    try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("链接.cbz"), withDestinationURL: file)
+    let token = try XCTUnwrap(IosComicDocuments(defaults: defaults).remember([root]).first)
+    let reopened = IosComicDocuments(defaults: defaults)
+    let children = try XCTUnwrap(try reopened.handle("localComicChildren", ["uri": token]) as? [[String: Any]])
+    XCTAssertEqual(children.compactMap { $0["name"] as? String }, [file.lastPathComponent])
+    let child = try XCTUnwrap(children.first?["uri"] as? String)
+    let opened = try XCTUnwrap(try reopened.handle("localComicOpen", ["uri": child]) as? [String: Int])
+    let fd = Int32(try XCTUnwrap(opened["fd"]))
+    XCTAssertEqual(opened["size"], payload.count)
+    var bytes = [UInt8](repeating: 0, count: payload.count)
+    XCTAssertEqual(bytes.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, 0) }, payload.count)
+    XCTAssertEqual(Data(bytes), payload)
+    _ = try reopened.handle("localComicClose", ["fd": Int(fd)])
+    XCTAssertEqual(fcntl(fd, F_GETFD), -1)
+    let traversal = Data("..".utf8).base64EncodedString()
+    XCTAssertThrowsError(try reopened.handle("localComicStat", ["uri": token + "/" + traversal]))
+    _ = try reopened.handle("localComicRelease", ["uri": token])
+    XCTAssertThrowsError(try reopened.handle("localComicOpen", ["uri": child]))
+    XCTAssertEqual(try Data(contentsOf: file), payload)
+  }
+
   private func updatePlist(revision: Int = 2) throws -> [String: Any] {
     var plist = try XCTUnwrap(Bundle.main.infoDictionary)
     plist["CFBundleExecutable"] = "Runner"

@@ -37,7 +37,11 @@ class PlaySource {
 
 /// Read-only source discussion, rendered as native text rather than fake images.
 class ChapterComment {
-  const ChapterComment({required this.author, required this.text, this.replyTo});
+  const ChapterComment({
+    required this.author,
+    required this.text,
+    this.replyTo,
+  });
 
   final String author;
   final String text;
@@ -64,10 +68,17 @@ class ChapterComment {
 /// Portable image context only. Account credentials stay in the secure HTTP host.
 Map<String, String> publicImageHeaders(Object? value) {
   if (value is! Map) return const {};
-  const allowed = {'referer', 'user-agent', 'origin', 'accept', 'accept-language'};
+  const allowed = {
+    'referer',
+    'user-agent',
+    'origin',
+    'accept',
+    'accept-language',
+  };
   return {
     for (final entry in value.entries)
-      if (entry.key is String && entry.value is String &&
+      if (entry.key is String &&
+          entry.value is String &&
           allowed.contains((entry.key as String).toLowerCase()) &&
           !(entry.value as String).contains(RegExp(r'[\r\n]')))
         entry.key as String: entry.value as String,
@@ -126,7 +137,9 @@ class ChapterContent {
       (text == null || text!.isEmpty) &&
       (html == null || html!.isEmpty) &&
       playSources.isEmpty &&
-      danmakuUrl == null && comments.isEmpty && commentMode == null;
+      danmakuUrl == null &&
+      comments.isEmpty &&
+      commentMode == null;
 
   ChapterContent copyWith({
     List<String>? images,
@@ -148,7 +161,8 @@ class ChapterContent {
   /// 序列化为 JSON（离线缓存与备份共用）。
   Map<String, Object?> toJson() => <String, Object?>{
     'images': images,
-    if (imageHeaders.isNotEmpty) 'imageHeaders': publicImageHeaders(imageHeaders),
+    if (imageHeaders.isNotEmpty)
+      'imageHeaders': publicImageHeaders(imageHeaders),
     'text': text,
     'html': html,
     'play': <Object?>[
@@ -222,7 +236,8 @@ class ChapterContent {
       fontData: raw['fontData'] as String?,
       imageHeaders: publicImageHeaders(raw['imageHeaders']),
       comments: [
-        for (final value in raw['comments'] is List ? raw['comments'] as List : const [])
+        for (final value
+            in raw['comments'] is List ? raw['comments'] as List : const [])
           ?ChapterComment.fromJson(value),
       ],
       commentMode: const {'merge', 'separate'}.contains(raw['commentMode'])
@@ -238,6 +253,9 @@ class ChapterContent {
 /// 小说沿用 Mixn 的「卷 → 章」两级结构：[volumeTitle] 有值时表示该章属于某一卷；
 /// 番剧与漫画为 null。
 class Chapter {
+  /// Source metadata key for display labels synthesized from catalog order.
+  static const generatedEpisodeTitle = 'generatedEpisodeTitle';
+
   const Chapter({
     required this.sourceId,
     required this.remoteId,

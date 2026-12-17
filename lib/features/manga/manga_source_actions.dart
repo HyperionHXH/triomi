@@ -31,10 +31,13 @@ String mangaSourceSettingsLabel(SourceEntry entry) =>
 
 bool mangaSourceHasSettings(SourceEntry entry) => switch (entry.source) {
   final MihonSource source => source.isConfigurable != false,
-  CopyMangaJsSource() || EhentaiSource() || PicacomicJsSource() ||
+  CopyMangaJsSource() ||
+  EhentaiSource() ||
+  PicacomicJsSource() ||
   MangaMirrorSource() => true,
   JsSource() => supportsMangaDexDataSaver(
-    entry.descriptor.id, entry.descriptor.version,
+    entry.descriptor.id,
+    entry.descriptor.version,
   ),
   _ => false,
 };
@@ -100,7 +103,9 @@ Future<void> performMangaSourceAction(
     final uri = source is MihonSource
         ? await source.websiteUri()
         : publicSourceWebsiteUri(switch (source) {
-            CopyMangaJsSource() => source.websiteUrl(entry.descriptor.baseUrl ?? ''),
+            CopyMangaJsSource() => source.websiteUrl(
+              entry.descriptor.baseUrl ?? '',
+            ),
             EhentaiSource() => source.baseUrl,
             MangaMirrorSource() => source.runtimeBaseUrl,
             _ => entry.descriptor.baseUrl ?? '',
@@ -165,7 +170,7 @@ Future<MangaSourceAction?> showMangaSourceActionMenu(
           if (entry.source is LocalMangaSource)
             ListTile(
               leading: const Icon(Icons.folder_open_outlined),
-              title: const Text('本地导入库'),
+              title: const Text('本地文件管理'),
               onTap: () =>
                   Navigator.pop(sheetContext, MangaSourceAction.localImport),
             ),
