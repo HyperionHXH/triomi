@@ -3,8 +3,8 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -216,12 +216,16 @@ void pagedPreloadTests() {
               containsAll(['/0.bmp', '/1.bmp', '/2.bmp', '/3.bmp']),
             );
           }
-          final forward = offline
-              ? LogicalKeyboardKey.arrowLeft
-              : LogicalKeyboardKey.arrowRight;
+          final viewport = tester.getRect(find.byType(PageView));
+          final nextPage = Offset(
+            viewport.left + viewport.width * (offline ? .15 : .85),
+            viewport.center.dy,
+          );
           for (var i = 1; i <= 4; i++) {
-            await tester.sendKeyEvent(forward);
-            await tester.pump();
+            await tester.tapAt(nextPage);
+            await tester.pump(
+              kDoubleTapTimeout + const Duration(milliseconds: 50),
+            );
             await tester.pump(const Duration(milliseconds: 200));
             expect(find.text('${i + 1}/7'), findsOneWidget);
             expect(

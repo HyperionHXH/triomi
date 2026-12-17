@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:drift/native.dart';
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -358,14 +359,26 @@ class _ReaderState {
   }
 
   Future<void> turn(WidgetTester tester, {bool forward = true}) async {
-    final bounds = tester.getRect(find.byType(MangaReaderPage));
+    final pages = find.byType(PageView);
+    await _until(tester, () {
+      if (pages.evaluate().length != 1) return false;
+      final position = tester
+          .widget<PageView>(pages)
+          .controller
+          ?.positions
+          .singleOrNull;
+      return position != null && !position.isScrollingNotifier.value;
+    }, 'Page animation finishes before the next tap');
+    final bounds = tester.getRect(pages);
     await tester.tapAt(
       Offset(
         bounds.left + bounds.width * (forward ? .15 : .85),
         bounds.center.dy,
       ),
     );
-    await tester.pump(const Duration(milliseconds: 300));
+    // A single edge tap must clear the zoom recognizer's double-tap window.
+    await tester.pump(kDoubleTapTimeout + const Duration(milliseconds: 50));
+    await tester.pump(const Duration(milliseconds: 200));
   }
 
   Future<void> back(WidgetTester tester) async {
