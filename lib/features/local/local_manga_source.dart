@@ -28,6 +28,7 @@ part 'local_manga_documents.dart';
 
 const localMangaSourceId = 'local-manga';
 const localMangaRootPathKey = 'localManga.rootPath';
+const _hiddenLocalMangaKey = 'localManga.hidden';
 
 bool isLocalMangaSourceId(String sourceId) =>
     sourceId == localComicSourceId || sourceId == localMangaSourceId;
@@ -491,10 +492,46 @@ class LocalMangaSource
   late final _MangaDocuments _documents = _MangaDocuments(this);
   bool get hasDocumentRoot => _documents.tree != null;
   Future<void> setDocumentRoot(String? treeUri) => _documents.setTree(treeUri);
-  Map<String, String> get linkedFiles => _documents.titles;
-  Future<List<MediaItem>> linkFiles(List<String> paths) =>
-      _documents.link(paths);
+  Map<String, String> get hiddenWorks => Map<String, String>.from(
+    preferences?.get<Map<dynamic, dynamic>>(_hiddenLocalMangaKey) ?? const {},
+  );
+
+  Map<String, String> get linkedFiles {
+    final hidden = hiddenWorks;
+    return _documents.titles..removeWhere((id, _) => hidden.containsKey(id));
+  }
+
+  Future<List<MediaItem>> linkFiles(List<String> paths) async {
+    final items = await _documents.link(paths);
+    final hidden = hiddenWorks;
+    var changed = false;
+    for (final item in items) {
+      if (hidden.remove(item.remoteId) != null) changed = true;
+    }
+    if (changed) await preferences!.set(_hiddenLocalMangaKey, hidden);
+    return items;
+  }
+
   Future<void> unlinkFile(String remoteId) => _documents.unlink(remoteId);
+
+  String _catalogKey(String remoteId, String? root) =>
+      _documents.handles(remoteId) ? remoteId : _id('$root\u0000$remoteId');
+
+  Future<void> hideFromCatalog(MediaItem item) async {
+    final root = _documents.handles(item.remoteId)
+        ? null
+        : storagePathIdentity((await resolveRoot()).path);
+    final hidden = hiddenWorks..[_catalogKey(item.remoteId, root)] = item.title;
+    await preferences!.set(_hiddenLocalMangaKey, hidden);
+  }
+
+  Future<void> restoreToCatalog(String key) async {
+    final hidden = hiddenWorks;
+    if (hidden.remove(key) != null) {
+      await preferences!.set(_hiddenLocalMangaKey, hidden);
+    }
+  }
+
   final bool createRootIfMissing;
   final int maxFolderEntriesLimit;
   final int maxPagesLimit;
@@ -1006,14 +1043,21 @@ class LocalMangaSource
   }
 
   Future<List<_ScannedSeries>> _scanAllSeries() async {
+    final hidden = hiddenWorks;
     final results = await _documents.scanLinks();
+    results.removeWhere((entry) => hidden.containsKey(entry.item.remoteId));
     if (hasDocumentRoot) {
       _lastResolvedRootPath = _documents.rootLabel;
-      results.addAll(await _documents.scanTree());
+      results.addAll(
+        (await _documents.scanTree()).where(
+          (entry) => !hidden.containsKey(entry.item.remoteId),
+        ),
+      );
       return results;
     }
     final root = await _openRoot(allowCreate: true);
     if (root == null) return results;
+    final rootPath = storagePathIdentity(root.directory.path);
     final linkedIds = results.map((e) => e.item.remoteId).toSet();
     var scanned = 0;
     try {
@@ -1038,7 +1082,7 @@ class LocalMangaSource
               entity.path,
               root: root.canonical,
             );
-            if (!linkedIds.contains(file.id)) {
+            if (!linkedIds.contains(file.id) && !hidden.containsKey(file.id)) {
               results.add((await _documents.single(file)).summary);
             }
           } on FormatException {
@@ -1050,7 +1094,10 @@ class LocalMangaSource
           }
           continue;
         }
-        if (type != FileSystemEntityType.directory) continue;
+        if (type != FileSystemEntityType.directory ||
+            hidden.containsKey(_catalogKey(name, rootPath))) {
+          continue;
+        }
         try {
           final dir = Directory(storageFilePath(entity.path));
           final canonical = await _canonicalDirectory(dir);

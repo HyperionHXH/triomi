@@ -23,8 +23,9 @@ final mangaItemMetadataProvider = StreamProvider.autoDispose
 Future<void> showMangaItemActions(
   BuildContext context,
   WidgetRef ref,
-  MediaItem item,
-) async {
+  MediaItem item, {
+  Future<void> Function()? removeFromLocalCatalog,
+}) async {
   if (item.type != MediaType.manga) return;
   final repository = ref.read(libraryRepositoryProvider);
   try {
@@ -55,10 +56,7 @@ Future<void> showMangaItemActions(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                ListTile(
-                  title: Text(current.title),
-                  subtitle: const Text('本地漫画操作 · 不修改站点账号'),
-                ),
+                ListTile(title: Text(current.title)),
                 entry('detail', Icons.info_outline, '打开详情'),
                 entry('edit', Icons.edit_outlined, '编辑漫画资料'),
                 if (collected) ...[
@@ -68,6 +66,8 @@ Future<void> showMangaItemActions(
                   entry('remove', Icons.bookmark_remove_outlined, '移出书架'),
                 ] else
                   entry('add', Icons.bookmark_add_outlined, '加入书架'),
+                if (removeFromLocalCatalog != null)
+                  entry('remove-local', Icons.hide_source, '移出本地来源'),
                 if (web) entry('browser', Icons.open_in_browser, '在浏览器打开'),
               ],
             ),
@@ -117,6 +117,15 @@ Future<void> showMangaItemActions(
             )),
           );
         }
+      case 'remove-local':
+        if (!await _confirm(
+          context,
+          '移出本地来源',
+          '从本地来源和书架移出「${current.title}」？保留原文件和阅读进度。',
+        )) {
+          return;
+        }
+        if (context.mounted) await removeFromLocalCatalog!();
       case 'read':
       case 'unread':
         final read = action == 'read';

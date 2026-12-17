@@ -158,13 +158,18 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
   int _requestSeq = 0;
   SourceRequestCancellation? _warmup;
   final _pageBuffer = MangaPageBuffer();
+  ({Object key, List<ImageProvider> images})? _pagedWarmup;
+  bool _warmingPagedImages = false;
   final _warmedContents = <String, (ContentProvider, ChapterContent)>{};
   ChapterContent? _activeContent;
 
   void _releaseActiveContent() {
-    if (_activeContent case final content?) MihonChapterContent.release(content);
+    if (_activeContent case final content?) {
+      MihonChapterContent.release(content);
+    }
     _activeContent = null;
   }
+
   Future<void>? _chapterCacheFuture;
   int? _transitionOrigin;
   bool _openingNextChapter = false;
@@ -290,6 +295,7 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
     _routeCurrent = current;
     if (!current) {
       _clearWheelInertia();
+      _pagedWarmup = null;
     } else if (restored) {
       WidgetsBinding.instance.addPostFrameCallback(
         (_) => _restoreReaderFocus(),
@@ -303,6 +309,7 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
     _wheelInertiaTimer?.cancel();
     _windowFullscreen.dispose();
     _warmup?.cancel();
+    _pagedWarmup = null;
     _releaseActiveContent();
     for (final (_, content) in _warmedContents.values) {
       MihonChapterContent.release(content);
@@ -332,7 +339,9 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
     _foreground = state == AppLifecycleState.resumed;
     if (!_foreground) {
       _warmup?.cancel();
+      _pagedWarmup = null;
     } else if (!_loading && _images.isNotEmpty) {
+      setState(() {});
       unawaited(_preloadNeighbour());
     }
     if (Platform.isWindows && _keepScreenOn) {
@@ -349,6 +358,7 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
   Future<void> _load() async {
     final seq = ++_requestSeq;
     _warmup?.cancel();
+    _pagedWarmup = null;
     _releaseActiveContent();
     _geometry.clear();
     _geometryRevision++;
@@ -1647,6 +1657,7 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
 
   Widget _buildBody(ReaderSettings settings) {
     final layout = _layout;
+    _schedulePagedWarmup(layout);
     if (_transitionOrigin != null) return _buildChapterTransition(settings);
     if (_loading) {
       return const Center(child: CircularProgressIndicator());
@@ -2032,20 +2043,113 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
     );
   }
 
+  void _schedulePagedWarmup(MangaLayout layout) {
+    if (!_isPaged ||
+        !_foreground ||
+        !_routeCurrent ||
+        _loading ||
+        _error != null ||
+        _transitionOrigin != null ||
+        _images.length < 2) {
+      _pagedWarmup = null;
+      return;
+    }
+    final screen = layout.screenOf(_page, _part);
+    final visible = layout.screens[screen];
+    final first = visible.first.source;
+    final last = visible.last.source;
+    final http = ref.watch(sourceHttpClientProvider);
+    final width = _pageDecodeWidth;
+    final sourceId = _chapter.sourceId;
+    final key = (
+      _images,
+      first,
+      last,
+      sourceId,
+      http,
+      width,
+      _viewSettings.cacheMiB,
+    );
+    if (_pagedWarmup?.key == key) return;
+    _pagedWarmup = (
+      key: key,
+      images: [
+        for (var i = last + 1; i < _images.length && i <= last + 3; i++)
+          _pageProvider(_images[i], sourceId, http, width),
+        if (first > 0) _pageProvider(_images[first - 1], sourceId, http, width),
+      ],
+    );
+    // Let the visible image attach first. Use the same resized cache keys as
+    // rendering, for HTTP, downloaded files and archived pages alike.
+    if (!_warmingPagedImages) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_disposing && !_warmingPagedImages) {
+          unawaited(_warmPagedImages(createLocalImageConfiguration(context)));
+        }
+      });
+    }
+  }
+
+  Future<void> _warmPagedImages(ImageConfiguration configuration) async {
+    _warmingPagedImages = true;
+    try {
+      while (mounted && !_disposing) {
+        final batch = _pagedWarmup;
+        if (batch == null) return;
+        // Leave room for visible images; a long strip should not push the next
+        // page out of the cache merely to warm more distant pages.
+        var remaining =
+            PaintingBinding.instance.imageCache.maximumSizeBytes ~/ 2;
+        for (final image in batch.images) {
+          if (!mounted ||
+              _disposing ||
+              !identical(batch, _pagedWarmup) ||
+              remaining <= 0) {
+            break;
+          }
+          final stream = image.resolve(configuration);
+          final decoded = Completer<int>();
+          final listener = ImageStreamListener(
+            (info, _) {
+              if (!decoded.isCompleted) decoded.complete(info.sizeBytes);
+              info.dispose();
+            },
+            onError: (_, _) {
+              if (!decoded.isCompleted) decoded.complete(0);
+            },
+          );
+          stream.addListener(listener);
+          try {
+            remaining -= await decoded.future;
+          } finally {
+            stream.removeListener(listener);
+          }
+        }
+        if (identical(batch, _pagedWarmup)) return;
+      }
+    } finally {
+      _warmingPagedImages = false;
+    }
+  }
+
+  int get _pageDecodeWidth =>
+      (MediaQuery.sizeOf(context).width *
+              MediaQuery.devicePixelRatioOf(context))
+          .round()
+          .clamp(480, 2400);
+
   ImageProvider _pageProvider(
     String url,
     String sourceId,
     SourceHttpClient http,
+    int width,
   ) {
     final buffer = _pageBuffer;
     final archiveUri = sourceId == localMangaSourceId
         ? LocalArchiveImageUri.tryParse(url)
         : null;
     final ImageProvider provider = archiveUri != null
-        ? LocalArchiveImage(
-            archiveUri,
-            source: activeLocalMangaSource(ref),
-          )
+        ? LocalArchiveImage(archiveUri, source: activeLocalMangaSource(ref))
         : url.startsWith('file://')
         ? FileImage(File(storageFilePath(Uri.parse(url).toFilePath())))
         : !url.contains('://')
@@ -2056,13 +2160,9 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
             sourceId: sourceId,
             prefetchedBytes: () => buffer.get(http, sourceId, url),
           );
-    final width =
-        (MediaQuery.sizeOf(context).width *
-                MediaQuery.devicePixelRatioOf(context))
-            .round();
     return ResizeImage(
       provider,
-      width: width.clamp(480, 2400),
+      width: width,
       height: 8192,
       policy: ResizeImagePolicy.fit,
     );
@@ -2077,6 +2177,7 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
         url,
         _chapter.sourceId,
         ref.watch(sourceHttpClientProvider),
+        _pageDecodeWidth,
       ),
       url: url,
       sourceId: _chapter.sourceId,

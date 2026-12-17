@@ -760,7 +760,6 @@ void main() {
         await tester.pumpAndSettle();
         await tester.longPress(find.text('Server result 1'));
         await tester.pumpAndSettle();
-        expect(find.text('本地漫画操作 · 不修改站点账号'), findsOneWidget);
         await tester.tap(find.text('编辑漫画资料'));
         await tester.pumpAndSettle();
         await tester.enterText(

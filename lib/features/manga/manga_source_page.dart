@@ -25,6 +25,7 @@ import '../../core/widgets/scroll_pagination.dart';
 import '../discover/manga_feed_repository.dart';
 import '../discover/widgets/media_item_card.dart';
 import '../library/batch_collection_page.dart';
+import '../library/data/library_providers.dart';
 import '../local/local_comic_library_page.dart';
 import '../local/local_comic_open.dart';
 import '../local/local_manga_source.dart';
@@ -863,6 +864,62 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage>
     await _load(reset: true);
   }
 
+  Future<void> _showItemActions(MediaItem item, LocalMangaSource? local) async {
+    if (local == null) {
+      await showMangaItemActions(context, ref, item);
+      return;
+    }
+    await showMangaItemActions(
+      context,
+      ref,
+      item,
+      removeFromLocalCatalog: () async {
+        final repository = ref.read(libraryRepositoryProvider);
+        await local.hideFromCatalog(item);
+        await repository.removeFromLibrary(
+          item.sourceId,
+          item.remoteId,
+          type: MediaType.manga,
+        );
+        if (!mounted) return;
+        ref.invalidate(
+          inLibraryProvider((sourceId: item.sourceId, remoteId: item.remoteId)),
+        );
+        await _load(reset: true);
+      },
+    );
+  }
+
+  Future<void> _restoreLocalManga(LocalMangaSource source) async {
+    final entries = source.hiddenWorks.entries.toList();
+    final key = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheet) => SafeArea(
+        child: ListView.builder(
+          shrinkWrap: true,
+          itemCount: entries.length + 1,
+          itemBuilder: (_, index) {
+            if (index == 0) return const ListTile(title: Text('已移除作品'));
+            final entry = entries[index - 1];
+            return ListTile(
+              title: Text(entry.value),
+              trailing: const Icon(Icons.restore),
+              onTap: () => Navigator.pop(sheet, entry.key),
+            );
+          },
+        ),
+      ),
+    );
+    if (key == null || !mounted) return;
+    try {
+      await source.restoreToCatalog(key);
+      if (mounted) await _load(reset: true);
+    } catch (error) {
+      if (mounted) _toast('无法恢复作品：$error');
+    }
+  }
+
   Future<void> _action(String value, SourceEntry? entry) async {
     final sourceId = widget.sourceId, epoch = _epoch;
     switch (value) {
@@ -872,6 +929,10 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage>
         await _chooseLocalMangaRoot();
       case 'local-root-reset':
         await _resetLocalMangaRoot();
+      case 'local-removed':
+        if (entry?.source case final LocalMangaSource source) {
+          await _restoreLocalManga(source);
+        }
       case 'save':
         if (entry != null) await _saveSearch(entry);
       case 'web':
@@ -1026,6 +1087,11 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage>
                 const PopupMenuItem(
                   value: 'local-root-reset',
                   child: Text('恢复默认目录'),
+                ),
+              if (source is LocalMangaSource && source.hiddenWorks.isNotEmpty)
+                const PopupMenuItem(
+                  value: 'local-removed',
+                  child: Text('已移除作品'),
                 ),
               if (entry?.enabled == true &&
                   _listing == 'search' &&
@@ -1340,7 +1406,10 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage>
                             item: item,
                             sourceName: entry?.descriptor.name ?? '',
                             onLongPress: () => unawaited(
-                              showMangaItemActions(context, ref, item),
+                              _showItemActions(
+                                item,
+                                source is LocalMangaSource ? source : null,
+                              ),
                             ),
                             onTap: () => context.push(
                               AppRoutes.detailFor(item),
@@ -1392,7 +1461,12 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage>
                                     extra: item,
                                   ),
                                   onLongPress: () => unawaited(
-                                    showMangaItemActions(context, ref, item),
+                                    _showItemActions(
+                                      item,
+                                      source is LocalMangaSource
+                                          ? source
+                                          : null,
+                                    ),
                                   ),
                                 );
                               }, childCount: _items.length),
