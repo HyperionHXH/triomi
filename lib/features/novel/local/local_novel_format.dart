@@ -11,6 +11,8 @@ import 'package:path/path.dart' as p;
 import 'package:xml/xml.dart';
 
 import '../../../core/models/chapter.dart';
+import '../../../core/text/zh_converter.dart';
+import '../reader/novel_search.dart';
 
 /// 本地小说文件格式。
 enum LocalNovelFormat { txt, epub }
@@ -564,15 +566,29 @@ abstract final class LocalNovelParser {
     File file,
     LocalNovelSection section,
   ) async {
-    final href = section.href;
-    if (href == null || href.isEmpty) {
-      throw const FormatException('EPUB 章节缺少文件位置');
-    }
     final epub = await _EpubArchive.open(file);
     try {
       if (_hasDrm(epub)) {
         throw const FormatException('EPUB 受 DRM/加密保护，无法读取');
       }
+      return _readEpubSection(epub, section);
+    } finally {
+      await epub.close();
+    }
+  }
+
+  /// 已打开压缩包时读取一章；同一文档的多章可复用 [documents] 缓存。
+  static ChapterContent _readEpubSection(
+    _EpubArchive epub,
+    LocalNovelSection section, {
+    Map<String, dom.Element>? documents,
+  }) {
+    final href = section.href;
+    if (href == null || href.isEmpty) {
+      throw const FormatException('EPUB 章节缺少文件位置');
+    }
+    var body = documents?[href];
+    if (body == null) {
       final entry = epub.find(href);
       if (entry == null) {
         throw const FormatException('EPUB 章节文件不存在');
@@ -583,15 +599,176 @@ abstract final class LocalNovelParser {
         kind: 'EPUB 章节',
       );
       final document = html_parser.parse(_decodeMarkupBytes(bytes));
-      final body = document.body ?? document.documentElement;
+      body = document.body ?? document.documentElement;
       if (body == null) {
         throw const FormatException('EPUB 章节内容为空');
       }
       _sanitizeDocument(body, href, epub);
-      return _extractEpubSection(body, section);
+      // Keep a single XHTML tree resident while scanning the EPUB.
+      documents?.clear();
+      documents?[href] = body;
+    }
+    return _extractEpubSection(body, section);
+  }
+
+  /// 在整本书的离线正文里搜索关键词：单次打开文件，不联网。
+  ///
+  /// 只返回正文命中；章节标题由调用方按目录搜索。
+  static Future<List<NovelSearchResult>> search(
+    File file,
+    LocalNovelFormat format,
+    LocalNovelMetadata metadata,
+    String query, {
+    ZhConverter? converter,
+    ZhConversionMode mode = ZhConversionMode.off,
+    int maxResults = novelSearchMaxResults,
+    bool Function()? isCancelled,
+  }) async {
+    if (query.trim().isEmpty) return const <NovelSearchResult>[];
+    switch (format) {
+      case LocalNovelFormat.txt:
+        return _searchTxt(
+          file,
+          metadata,
+          query,
+          converter,
+          mode,
+          maxResults,
+          isCancelled,
+        );
+      case LocalNovelFormat.epub:
+        return _searchEpub(
+          file,
+          metadata,
+          query,
+          converter,
+          mode,
+          maxResults,
+          isCancelled,
+        );
+    }
+  }
+
+  static Future<List<NovelSearchResult>> _searchTxt(
+    File file,
+    LocalNovelMetadata metadata,
+    String query,
+    ZhConverter? converter,
+    ZhConversionMode mode,
+    int maxResults,
+    bool Function()? isCancelled,
+  ) async {
+    final bytes = await _readLocalFile(file, _maxTxtBytes, 'TXT 文件');
+    final encoding = metadata.encoding;
+    final results = <NovelSearchResult>[];
+    for (var index = 0; index < metadata.sections.length; index++) {
+      // 让出事件循环，输入变化才能真正中断这轮扫描。
+      if (index % 32 == 0) await Future<void>.delayed(Duration.zero);
+      if (isCancelled?.call() ?? false) return results;
+      final section = metadata.sections[index];
+      final start = section.start, end = section.end;
+      if (encoding == null ||
+          start == null ||
+          end == null ||
+          start < 0 ||
+          end < start ||
+          end > bytes.length) {
+        continue;
+      }
+      final content = (
+        html: '',
+        text: start == end
+            ? section.title
+            : _normalizeNewlines(
+                _decodeWithCanonical(
+                  Uint8List.sublistView(bytes, start, end),
+                  encoding,
+                ),
+              ).trim(),
+      );
+      results.addAll(
+        _searchSection(
+          index: index,
+          section: section,
+          content: content,
+          query: query,
+          converter: converter,
+          mode: mode,
+          remaining: maxResults - results.length,
+        ),
+      );
+      if (results.length >= maxResults) break;
+    }
+    return results;
+  }
+
+  static Future<List<NovelSearchResult>> _searchEpub(
+    File file,
+    LocalNovelMetadata metadata,
+    String query,
+    ZhConverter? converter,
+    ZhConversionMode mode,
+    int maxResults,
+    bool Function()? isCancelled,
+  ) async {
+    final epub = await _EpubArchive.open(file);
+    try {
+      if (_hasDrm(epub)) {
+        throw const FormatException('EPUB 受 DRM/加密保护，无法搜索');
+      }
+      final documents = <String, dom.Element>{};
+      final results = <NovelSearchResult>[];
+      for (var index = 0; index < metadata.sections.length; index++) {
+        // 让出事件循环，输入变化才能真正中断这轮扫描。
+        if (index % 8 == 0) await Future<void>.delayed(Duration.zero);
+        if (isCancelled?.call() ?? false) return results;
+        final section = metadata.sections[index];
+        final ChapterContent content;
+        try {
+          content = _readEpubSection(epub, section, documents: documents);
+        } on FormatException {
+          // 损坏的单章不阻断整本搜索。
+          continue;
+        }
+        results.addAll(
+          _searchSection(
+            index: index,
+            section: section,
+            content: (html: content.html ?? '', text: content.text ?? ''),
+            query: query,
+            converter: converter,
+            mode: mode,
+            remaining: maxResults - results.length,
+          ),
+        );
+        if (results.length >= maxResults) break;
+      }
+      return results;
     } finally {
       await epub.close();
     }
+  }
+
+  static List<NovelSearchResult> _searchSection({
+    required int index,
+    required LocalNovelSection section,
+    required ({String html, String text}) content,
+    required String query,
+    required ZhConverter? converter,
+    required ZhConversionMode mode,
+    required int remaining,
+  }) {
+    if (remaining <= 0) return const <NovelSearchResult>[];
+    return searchNovelChapterContent(
+      chapterIndex: index,
+      chapterTitle: section.title,
+      volumeTitle: section.volume,
+      content: content,
+      query: query,
+      converter: converter,
+      mode: mode,
+      maxHits: math.min(novelSearchMaxHits, remaining),
+    );
   }
 
   static String _findOpfPath(_EpubArchive epub) {

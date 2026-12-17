@@ -159,6 +159,9 @@ class ChapterContent {
 /// 小说沿用 Mixn 的「卷 → 章」两级结构：[volumeTitle] 有值时表示该章属于某一卷；
 /// 番剧与漫画为 null。
 class Chapter {
+  /// Source metadata key for display labels synthesized from catalog order.
+  static const generatedEpisodeTitle = 'generatedEpisodeTitle';
+
   const Chapter({
     required this.sourceId,
     required this.remoteId,

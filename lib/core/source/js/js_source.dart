@@ -7,6 +7,7 @@ import '../../models/media_item.dart';
 import '../../models/media_type.dart';
 import '../../models/source_descriptor.dart';
 import '../../models/source_exception.dart';
+import '../../models/source_metadata.dart';
 import '../http_client.dart';
 import '../rule_schema.dart';
 import '../selector_engine.dart';
@@ -54,8 +55,13 @@ class JsSource
   final Set<SourceCapability> _capabilities = <SourceCapability>{};
   static const _detailLimit = 64;
   static const _detailLifetime = Duration(minutes: 2);
-  final _detailCache = <(MediaType, String, String), (DateTime, int, _JsDetail)>{};
-  final _detailLoads = <((MediaType, String, String), SourceRequestCancellation?), Future<_JsDetail>>{};
+  final _detailCache =
+      <(MediaType, String, String), (DateTime, int, _JsDetail)>{};
+  final _detailLoads =
+      <
+        ((MediaType, String, String), SourceRequestCancellation?),
+        Future<_JsDetail>
+      >{};
   int _detailRequest = 0;
   bool _ready = false;
   bool _disposed = false;
@@ -188,8 +194,10 @@ class JsSource
       (await _loadDetail(item, refresh: refresh)).item;
 
   @override
-  Future<List<Chapter>> chapters(MediaItem item, {bool refresh = false}) async =>
-      (await _loadDetail(item, refresh: refresh)).chapters;
+  Future<List<Chapter>> chapters(
+    MediaItem item, {
+    bool refresh = false,
+  }) async => (await _loadDetail(item, refresh: refresh)).chapters;
 
   @override
   Future<ChapterContent> content(Chapter chapter) async {
@@ -250,14 +258,19 @@ class JsSource
 
   /// Pair detail and catalog within a source version, without sharing a
   /// cancellation token between unrelated callers.
-  Future<_JsDetail> _loadDetail(MediaItem snapshot, {required bool refresh}) async {
+  Future<_JsDetail> _loadDetail(
+    MediaItem snapshot, {
+    required bool refresh,
+  }) async {
     final item = snapshot.sourceSnapshot;
     final url = item.url ?? '';
     final key = (item.type, item.remoteId, url);
     final owner = SourceRequestCancellation.current;
     final cached = _detailCache[key];
     final started = DateTime.now();
-    if (!refresh && cached != null && started.difference(cached.$1) < _detailLifetime) {
+    if (!refresh &&
+        cached != null &&
+        started.difference(cached.$1) < _detailLifetime) {
       _detailCache.remove(key);
       _detailCache[key] = cached;
       return cached.$3;
@@ -268,7 +281,9 @@ class JsSource
     final request = ++_detailRequest;
     final future = () async {
       final raw = await _invoke('detail', <Object?>[url, item.toJson()]);
-      final map = raw is Map<Object?, Object?> ? raw : const <Object?, Object?>{};
+      final map = raw is Map<Object?, Object?>
+          ? raw
+          : const <Object?, Object?>{};
       final value = map['item'];
       return _JsDetail(
         item: value is Map<Object?, Object?> ? _mergeItem(item, value) : item,
@@ -279,11 +294,15 @@ class JsSource
     try {
       final result = await future;
       final current = _detailCache[key];
-      if (!_disposed && owner?.cancelled != true && identical(_detailLoads[flightKey], future) &&
+      if (!_disposed &&
+          owner?.cancelled != true &&
+          identical(_detailLoads[flightKey], future) &&
           (current == null || current.$2 < request)) {
         _detailCache.remove(key);
         _detailCache[key] = (DateTime.now(), request, result);
-        if (_detailCache.length > _detailLimit) _detailCache.remove(_detailCache.keys.first);
+        if (_detailCache.length > _detailLimit) {
+          _detailCache.remove(_detailCache.keys.first);
+        }
       }
       return result;
     } finally {
@@ -382,6 +401,11 @@ class JsSource
           releaseDate: DateTime.tryParse(node['releaseDate']?.toString() ?? ''),
           locked:
               node['locked'] == true || node['locked']?.toString() == 'true',
+          sourceMetadata: descriptor.type == MediaType.anime
+              ? SourceMetadata({
+                  Chapter.generatedEpisodeTitle: rawTitle.isEmpty,
+                })
+              : null,
         ),
       );
       index++;

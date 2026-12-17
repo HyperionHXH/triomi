@@ -44,6 +44,7 @@ import 'data/danmaku_overlay.dart';
 import 'data/danmaku_session.dart';
 import 'data/danmaku_settings.dart';
 import 'data/desktop_playback_session.dart';
+import 'data/episode_handoff.dart';
 import 'data/hybrid_danmaku_client.dart';
 import 'data/hybrid_danmaku_models.dart';
 import 'data/playback_buffer_policy.dart';
@@ -64,14 +65,25 @@ class PlayerArgs {
     this.catalogSource,
     this.offlineOnly = false,
   }) : _needsCatalog = false,
-       _subject = null;
+       _subject = null,
+       _handoff = null;
 
   const PlayerArgs.site({required this.item, this._subject})
     : chapters = const [],
       initialIndex = -1,
       catalogSource = null,
       offlineOnly = false,
-      _needsCatalog = true;
+      _needsCatalog = true,
+      _handoff = null;
+
+  PlayerArgs._switchSource(PlayerArgs target, this._handoff)
+    : item = target.item,
+      chapters = target.chapters,
+      initialIndex = target.initialIndex,
+      catalogSource = target.catalogSource,
+      offlineOnly = target.offlineOnly,
+      _needsCatalog = target._needsCatalog,
+      _subject = target._subject;
 
   final MediaItem item;
   final List<Chapter> chapters;
@@ -80,6 +92,7 @@ class PlayerArgs {
   final bool offlineOnly;
   final bool _needsCatalog;
   final MediaItem? _subject;
+  final EpisodeHandoff? _handoff;
 }
 
 /// 番剧播放器：media_kit（libmpv）内核 + 自绘弹幕层。
@@ -158,6 +171,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   bool _episodeDownloadOpen = false;
   bool _sourcePickerOpen = false;
   bool _awaitingPlaybackStart = true;
+  EpisodeHandoff? _pendingEpisodeChoice;
+  (EpisodeHandoff, int)? _handoffStart;
+  OpenedEpisodeMedia? _openedMedia;
 
   List<PlaySource> _lines = const <PlaySource>[];
   int _lineIndex = 0;
@@ -276,6 +292,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       onPrepared: (state) {
         _prepareTimer?.cancel();
         _awaitingPlaybackStart = false;
+        _handoffStart = null;
         _onNativeVideoState(state);
         unawaited(_applyControls());
         _scheduleChromeHide();
@@ -530,10 +547,18 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       if (!mounted || !identical(_catalogOwner, owner) || owner.cancelled) {
         return;
       }
+      final handoff = widget.args._handoff;
+      final matched = handoff?.match(args.chapters);
       setState(() {
         _args = args;
         _catalogSource = args.catalogSource;
-        _chapterIndex = args.initialIndex;
+        _chapterIndex = handoff == null ? args.initialIndex : matched ?? -1;
+        if (handoff != null && matched != null) {
+          _handoffStart = (handoff, matched);
+        } else if (handoff != null) {
+          _pendingEpisodeChoice = handoff;
+          _loading = false;
+        }
       });
     } catch (error) {
       if (mounted && identical(_catalogOwner, owner)) {
@@ -555,10 +580,15 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     } finally {
       _catalogOwner = null;
     }
-    await _load();
+    if (_pendingEpisodeChoice == null) await _load();
   }
 
   Future<void> _load() async {
+    _openedMedia = null;
+    final handoff = _handoffStart?.$2 == _chapterIndex
+        ? _handoffStart?.$1
+        : null;
+    if (handoff == null) _handoffStart = null;
     _clearTransientInput();
     _windowsSystemMedia?.replace();
     _windowsMediaStopped = false;
@@ -713,6 +743,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         _lines.first.url,
         line: _lines.first,
         startPosition: startPosition,
+        handoff: handoff,
       );
 
       if (mounted && seq == _loadSeq) {
@@ -922,7 +953,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     Duration startPosition = Duration.zero,
     bool play = true,
     bool qualitySwitch = false,
+    EpisodeHandoff? handoff,
   }) async {
+    _openedMedia = null;
     _clearTransientInput();
     if (!qualitySwitch) _clearQualities();
     _windowsSystemMedia?.replace();
@@ -1014,13 +1047,21 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       );
       unawaited(_probeQualities(master, mediaUri, seq));
     }
-    _position = startPosition;
+    final opened = hls ? null : (uri: mediaUri, headers: headers);
+    final crossSourcePosition = opened == null
+        ? Duration.zero
+        : handoff?.resumeAt(opened) ?? Duration.zero;
+    final initialPosition = crossSourcePosition > Duration.zero
+        ? crossSourcePosition
+        : startPosition;
+    _openedMedia = opened;
+    _position = initialPosition;
     _chapterCompleted = false;
-    _resumeStart = startPosition;
+    _resumeStart = initialPosition;
     _duration = Duration.zero;
-    _bufferedPosition = startPosition;
+    _bufferedPosition = initialPosition;
     _syncDanmakuDensity();
-    _danmaku.seek(startPosition);
+    _danmaku.seek(initialPosition);
     if (_useNativeAndroidVideo) {
       _prepareTimer?.cancel();
       _prepareTimer = Timer(const Duration(seconds: 30), () {
@@ -1032,7 +1073,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         url,
         headers: headers,
         mimeType: mimeType,
-        startPosition: startPosition,
+        startPosition: initialPosition,
         play: play,
         title: '${_item.title} · ${_chapter.title}',
       );
@@ -1041,12 +1082,13 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       await applyDesktopPlaybackBufferPolicy(_player.platform as NativePlayer);
       if (!mounted || seq != _resolveSeq) return;
       await _desktopErrors!.open(
-        Media(url, httpHeaders: headers, start: startPosition),
+        Media(url, httpHeaders: headers, start: initialPosition),
         mimeType: mimeType,
         play: play,
       );
       if (!mounted || seq != _resolveSeq) return;
       _awaitingPlaybackStart = false;
+      _handoffStart = null;
     }
     await _applyControls();
   }
@@ -1346,6 +1388,39 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
 
   @override
   Widget build(BuildContext context) {
+    if (_pendingEpisodeChoice case final pending?) {
+      return Scaffold(
+        appBar: AppBar(
+          title: const Text('选择剧集'),
+          actions: [
+            IconButton(
+              tooltip: '更换来源',
+              onPressed: _changeSource,
+              icon: const Icon(Icons.travel_explore),
+            ),
+          ],
+        ),
+        body: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 640),
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(_item.title),
+                  subtitle: Text('原剧集：${pending.previousTitle}'),
+                ),
+                EpisodeSelector(
+                  chapters: _chapters,
+                  onSelected: _selectEpisode,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     if (!_validSelection && !_args._needsCatalog) {
       return Scaffold(
         appBar: AppBar(title: const Text('选择剧集')),
@@ -1424,9 +1499,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             error: _error,
             onRetry: _startPlayback,
             onEpisodes: _showEpisodes,
-            onChangeSource: _sourceUnavailable || _args._needsCatalog
-                ? _changeSource
-                : null,
+            onChangeSource: _args.offlineOnly ? null : _changeSource,
             onCopyDiagnostic: _errorDiagnostic == null
                 ? null
                 : () => unawaited(_copyErrorDiagnostic()),
@@ -1616,7 +1689,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     _danmakuSession.restart(fetch: false);
     await _persistProgress();
     if (!mounted || generation != _loadSeq) return;
-    setState(() => _chapterIndex = index);
+    setState(() {
+      _chapterIndex = index;
+      _pendingEpisodeChoice = null;
+    });
     await _load();
   }
 
@@ -1631,19 +1707,42 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         _danmakuSubject ?? widget.args._subject ?? _item,
       );
       if (!mounted || selected == null) return;
-      await _persistProgress();
-      if (!mounted) return;
+      if (_validSelection &&
+          !_sourceUnavailable &&
+          _error == null &&
+          selected.item.sourceId == _item.sourceId &&
+          selected.item.remoteId == _item.remoteId) {
+        return;
+      }
       if (_useNativeAndroidVideo) {
         await _nativeVideoController.pause();
       } else {
         await _player.pause();
       }
       if (!mounted) return;
+      final current =
+          _pendingEpisodeChoice ??
+          _handoffStart?.$1 ??
+          (_validSelection
+              ? EpisodeHandoff(
+                  chapter: _chapter,
+                  catalog: _chapters,
+                  position: _chapterCompleted ? Duration.zero : _position,
+                  media: _awaitingPlaybackStart ? null : _openedMedia,
+                )
+              : widget.args._handoff);
+      await _persistProgress();
+      if (!mounted) return;
       _scaffoldKey.currentState?.closeEndDrawer();
       if (_fullscreen) await _setFullscreen(false);
       if (!mounted) return;
       _danmakuSession.restart(fetch: false);
-      context.pushReplacement(AppRoutes.player, extra: selected);
+      context.pushReplacement(
+        AppRoutes.player,
+        extra: current == null
+            ? selected
+            : PlayerArgs._switchSource(selected, current),
+      );
     } finally {
       _sourcePickerOpen = false;
     }

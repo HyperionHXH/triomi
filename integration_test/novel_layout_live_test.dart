@@ -226,6 +226,32 @@ void main() {
         await visible(find.text('第二封信'));
         await tester.tap(find.text('第二封信'));
         await visible(find.textContaining('纸页上的旅行 · 第二封信'));
+        await tester.tap(find.byTooltip('搜索'));
+        final searchInput = find.descendant(
+          of: find.byType(Dialog),
+          matching: find.byType(TextField),
+        );
+        await visible(searchInput);
+        await tester.enterText(searchInput, '风把窗边');
+        final resultTitle = find
+            .byWidgetPredicate(
+              (widget) =>
+                  widget is Text &&
+                  widget.data == null &&
+                  (widget.textSpan?.toPlainText().contains('风把窗边') ?? false),
+            )
+            .first;
+        final resultRow = find
+            .ancestor(of: resultTitle, matching: find.byType(ListTile))
+            .first;
+        await visible(find.text('本章正文'));
+        await visible(resultTitle);
+        await capture('reader-search');
+        await tester.tap(resultRow);
+        await visible(find.text('返回原处'));
+        await tester.tap(find.text('返回原处'));
+        await tester.pumpAndSettle();
+        expect(find.text('返回原处'), findsNothing);
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         router.dispose();

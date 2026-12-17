@@ -12,7 +12,24 @@ env:
   FLUTTER_VERSION: '3.47.5'
 
 jobs:
+  notes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+      - name: Require notes for the release version
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          args=()
+          if [[ -n "$RELEASE_TAG" ]]; then args+=(--tag "$RELEASE_TAG"); fi
+          python3 tools/check_release_notes.py "${args[@]}"
+
   android:
+    needs: notes
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -62,6 +79,7 @@ jobs:
           if-no-files-found: error
 
   windows:
+    needs: notes
     # Keep release and ordinary packaging on the supported VS2022 toolchain.
     runs-on: windows-2022
     steps:
@@ -117,6 +135,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -131,7 +153,7 @@ jobs:
         with:
           tag_name: ${{ inputs.tag }}
           prerelease: ${{ contains(inputs.tag, '-') }}
-          generate_release_notes: true
+          body_path: assets/release_notes.md
           files: |
             artifacts/triomi-android*.apk
             artifacts/triomi-windows.zip
