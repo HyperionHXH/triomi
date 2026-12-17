@@ -133,7 +133,7 @@ Future<MangaSourceAction?> showMangaSourceActionMenu(
           if (entry.source is LocalMangaSource)
             ListTile(
               leading: const Icon(Icons.folder_open_outlined),
-              title: const Text('本地导入库'),
+              title: const Text('本地文件管理'),
               onTap: () =>
                   Navigator.pop(sheetContext, MangaSourceAction.localImport),
             ),

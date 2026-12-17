@@ -2125,16 +2125,17 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
                               color: Colors.white,
                             ),
                           ),
-                          Text(
-                            _localComplete
-                                ? _chapter.title
-                                : '${_chapter.title} · 已下载 ${_images.length}/${_localTotalPages ?? '?'} 页',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: Colors.white70,
+                          if (_chapter.title != _item.title || !_localComplete)
+                            Text(
+                              _localComplete
+                                  ? _chapter.title
+                                  : '${_chapter.title} · 已下载 ${_images.length}/${_localTotalPages ?? '?'} 页',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: Colors.white70,
+                              ),
                             ),
-                          ),
                         ],
                       ),
                     ),

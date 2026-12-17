@@ -26,6 +26,7 @@ import '../discover/manga_feed_repository.dart';
 import '../discover/widgets/media_item_card.dart';
 import '../library/batch_collection_page.dart';
 import '../local/local_comic_library_page.dart';
+import '../local/local_comic_open.dart';
 import '../local/local_manga_source.dart';
 import '../sources/sources_page.dart';
 import 'manga_extension_details_page.dart';
@@ -69,7 +70,8 @@ class MangaSourcePage extends ConsumerStatefulWidget {
   ConsumerState<MangaSourcePage> createState() => _MangaSourcePageState();
 }
 
-class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
+class _MangaSourcePageState extends ConsumerState<MangaSourcePage>
+    with WidgetsBindingObserver {
   bool get _searchOnly =>
       widget.searchPage ||
       widget.listing == 'search' ||
@@ -133,6 +135,7 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     final savedLayout = ref
         .read(preferencesProvider)
         .get<String>('manga.source.layout');
@@ -184,12 +187,26 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _epoch++;
     _request?.cancel('已离开来源目录');
     _filterRequest?.cancel('已离开来源目录');
     _search.dispose();
     _scroll.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed ||
+        !mounted ||
+        _searchOnly ||
+        widget.sourceId != localMangaSourceId ||
+        _busy) {
+      return;
+    }
+    // The selected folder or linked files can change outside the app.
+    unawaited(_load(reset: true, keepItems: true));
   }
 
   void _toast(String message, {SnackBarAction? action}) {
@@ -317,7 +334,8 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
       final result = loaded.result, source = loaded.source;
       String? localRootPath;
       if (source is LocalMangaSource) {
-        localRootPath = source.lastResolvedRootPath ?? await source.localRootPath();
+        localRootPath =
+            source.lastResolvedRootPath ?? await source.localRootPath();
       }
       if (!mounted || epoch != _epoch) return;
       setState(() {
@@ -676,10 +694,33 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
     unawaited(_load(reset: true));
   }
 
-  bool get _canPickLocalRoot =>
+  bool get _androidPlatform =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  bool get _windowsPlatform =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
 
+  bool get _canPickLocalRoot => _androidPlatform || _windowsPlatform;
+
+  String get _localFolderLabel => _androidPlatform ? '选择漫画文件夹' : '选择漫画目录';
+
+  Future<void> _openLocalMangaFiles() async {
+    try {
+      final linked = await pickAndLinkLocalComicFiles(ref);
+      if (!mounted || linked.isEmpty) return;
+      if (linked.length == 1) {
+        await openLocalMangaReader(context, ref, linked.single);
+        if (!mounted) return;
+      }
+      setState(() => _localRootPath = null);
+      await _load(reset: true, keepItems: true);
+    } on Object catch (error) {
+      if (mounted) _toast('$error');
+    }
+  }
+
   Future<void> _chooseLocalMangaRoot() async {
+    if (_androidPlatform) return _chooseAndroidMangaFolder();
     final String? picked;
     try {
       picked = await platformChannel.pickDirectory();
@@ -702,6 +743,47 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
     }
     final normalized = storagePathIdentity(trimmed);
     await _saveLocalMangaRoot(normalized);
+  }
+
+  Future<void> _chooseAndroidMangaFolder() async {
+    final Map<String, Object?>? selected;
+    try {
+      selected = await localComicChannel.invokeMapMethod<String, Object?>(
+        'pickLocalComic',
+        const <String, Object?>{'directory': true},
+      );
+    } on Object catch (error) {
+      if (!mounted) return;
+      _toast(
+        '无法打开文件夹选择器：$error',
+        action: SnackBarAction(
+          label: '重试',
+          onPressed: () => unawaited(_chooseLocalMangaRoot()),
+        ),
+      );
+      return;
+    }
+    if (!mounted || selected == null) return;
+    final raw = selected['paths'];
+    if (raw is! List || raw.isEmpty) return;
+    final uri = '${raw.first}'.trim();
+    if (uri.isEmpty) return;
+    try {
+      await activeLocalMangaSource(ref).setDocumentRoot(uri);
+    } on Object catch (error) {
+      if (!mounted) return;
+      _toast(
+        '无法保存所选文件夹：$error',
+        action: SnackBarAction(
+          label: '重试',
+          onPressed: () => unawaited(_chooseLocalMangaRoot()),
+        ),
+      );
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _localRootPath = null);
+    await _load(reset: true);
   }
 
   Future<void> _saveLocalMangaRoot(String normalized) async {
@@ -735,6 +817,25 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
   }
 
   Future<void> _resetLocalMangaRoot() async {
+    if (_androidPlatform) {
+      try {
+        await activeLocalMangaSource(ref).setDocumentRoot(null);
+      } on Object catch (error) {
+        if (!mounted) return;
+        _toast(
+          '恢复默认目录失败：$error',
+          action: SnackBarAction(
+            label: '重试',
+            onPressed: () => unawaited(_resetLocalMangaRoot()),
+          ),
+        );
+        return;
+      }
+      if (!mounted) return;
+      setState(() => _localRootPath = null);
+      await _load(reset: true);
+      return;
+    }
     final prefs = ref.read(preferencesProvider);
     final previous = prefs.get<String>(localMangaRootPathKey);
     try {
@@ -843,13 +944,17 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
             .toList() ??
         <MangaFeedRow>[];
     final searchable = entry?.enabled == true && source is SearchProvider;
+    final localSource = source is LocalMangaSource ? source : null;
     final hasCustomLocalRoot =
-        (ref
-                    .watch(preferencesProvider)
-                    .get<String>(localMangaRootPathKey) ??
-                '')
-            .trim()
-            .isNotEmpty;
+        localSource != null &&
+        (_androidPlatform
+            ? localSource.hasDocumentRoot
+            : (ref
+                          .watch(preferencesProvider)
+                          .get<String>(localMangaRootPathKey) ??
+                      '')
+                  .trim()
+                  .isNotEmpty);
     return Scaffold(
       appBar: AppBar(
         title: Text(
@@ -864,16 +969,25 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
               onPressed: searchable ? () => unawaited(_openSearch()) : null,
               icon: const Icon(Icons.search),
             ),
-          if (entry != null && source is LocalMangaSource)
+          if (entry != null && source is LocalMangaSource) ...[
             IconButton(
-              tooltip: '本地导入库',
-              icon: const Icon(Icons.folder_open_outlined),
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => const LocalComicLibraryPage(),
-                ),
-              ),
+              tooltip: '打开漫画文件',
+              onPressed: () => unawaited(_openLocalMangaFiles()),
+              icon: const Icon(Icons.file_open_outlined),
             ),
+            IconButton(
+              tooltip: '本地文件管理',
+              icon: const Icon(Icons.folder_open_outlined),
+              onPressed: () async {
+                await Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const LocalComicLibraryPage(),
+                  ),
+                );
+                if (mounted) await _load(reset: true);
+              },
+            ),
+          ],
           if (entry != null && source is! LocalMangaSource)
             IconButton(
               tooltip: mangaSourceSettingsLabel(entry),
@@ -904,9 +1018,9 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
             itemBuilder: (_) => [
               const PopupMenuItem(value: 'refresh', child: Text('刷新目录')),
               if (source is LocalMangaSource && _canPickLocalRoot)
-                const PopupMenuItem(
+                PopupMenuItem(
                   value: 'local-root',
-                  child: Text('选择漫画目录'),
+                  child: Text(_localFolderLabel),
                 ),
               if (source is LocalMangaSource && hasCustomLocalRoot)
                 const PopupMenuItem(
@@ -932,14 +1046,14 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
             child: Text(
               source is LocalMangaSource
-                  ? '离线目录 · ${_localRootPath ?? source.lastResolvedRootPath ?? 'downloads/local'}'
+                  ? '漫画目录 · ${_localRootPath ?? source.lastResolvedRootPath ?? 'local'}'
                   : '${entry?.descriptor.lang ?? '语言未知'} · ${entry == null
-                      ? '来源不可用，配置保留'
-                      : !entry.enabled
-                      ? '已停用'
-                      : searchable
-                      ? '搜索仅限此来源'
-                      : '此来源不支持搜索，可浏览频道'}',
+                        ? '来源不可用，配置保留'
+                        : !entry.enabled
+                        ? '已停用'
+                        : searchable
+                        ? '搜索仅限此来源'
+                        : '此来源不支持搜索，可浏览频道'}',
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.bodySmall,
@@ -1154,7 +1268,8 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
                         child: Center(
                           child: Padding(
                             padding: const EdgeInsets.all(24),
-                            child: source is LocalMangaSource &&
+                            child:
+                                source is LocalMangaSource &&
                                     _listing != 'search'
                                 ? Column(
                                     mainAxisSize: MainAxisSize.min,
@@ -1162,11 +1277,11 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
                                       const Text('未发现本地漫画'),
                                       const SizedBox(height: 8),
                                       Text(
-                                        '目录：${_localRootPath ?? source.lastResolvedRootPath ?? 'downloads/local'}\n每个子目录一部作品，内含图片目录或 ZIP/CBZ。',
+                                        '放入 CBZ、ZIP 或作品文件夹',
                                         textAlign: TextAlign.center,
-                                        style: Theme.of(
-                                          context,
-                                        ).textTheme.bodySmall,
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .bodySmall,
                                       ),
                                       const SizedBox(height: 12),
                                       Wrap(
@@ -1177,23 +1292,19 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage> {
                                                 unawaited(_load(reset: true)),
                                             child: const Text('刷新目录'),
                                           ),
+                                          OutlinedButton(
+                                            onPressed: () => unawaited(
+                                              _openLocalMangaFiles(),
+                                            ),
+                                            child: const Text('打开漫画文件'),
+                                          ),
                                           if (_canPickLocalRoot)
                                             OutlinedButton(
                                               onPressed: () => unawaited(
                                                 _chooseLocalMangaRoot(),
                                               ),
-                                              child: const Text('选择漫画目录'),
+                                              child: Text(_localFolderLabel),
                                             ),
-                                          OutlinedButton(
-                                            onPressed: () =>
-                                                Navigator.of(context).push(
-                                                  MaterialPageRoute<void>(
-                                                    builder: (_) =>
-                                                        const LocalComicLibraryPage(),
-                                                  ),
-                                                ),
-                                            child: const Text('本地导入库'),
-                                          ),
                                         ],
                                       ),
                                     ],

@@ -90,6 +90,7 @@ final localMangaSourceProvider = Provider<LocalMangaSource>((ref) {
   final preferences = ref.watch(preferencesProvider);
   final override = ref.watch(localMangaRootOverrideProvider);
   return LocalMangaSource(
+    preferences: preferences,
     resolveRoot: () async =>
         override ?? await resolveLocalMangaRoot(preferences),
   );

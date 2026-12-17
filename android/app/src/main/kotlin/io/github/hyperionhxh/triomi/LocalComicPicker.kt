@@ -2,161 +2,443 @@ package io.github.hyperionhxh.triomi
 
 import android.app.Activity
 import android.content.Intent
+import android.database.Cursor
 import android.net.Uri
+import android.os.Environment
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
-import java.io.InterruptedIOException
+import java.io.IOException
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Read-only SAF selection. Never persists permissions or changes originals. */
+/**
+ * Read-only SAF access for local comics. Never copies or mutates the originals.
+ *
+ * A pick persists a transient read grant so the document/tree URI keeps working
+ * across process restarts. File bytes are exposed as long-lived
+ * [ParcelFileDescriptor] handles (never a full copy); directory browsing emits
+ * tree-based child document URIs, so no document path is ever guessed from a
+ * filesystem path.
+ */
 class LocalComicPicker(private val activity: Activity) {
     private val executor = Executors.newSingleThreadExecutor()
     private val cancelled = AtomicBoolean(false)
     private var pending: MethodChannel.Result? = null
     private var active = false
-    private var closed = false
-    private var treeSelection = false
+    @Volatile private var closed = false
+    private var directorySelection = false
+
+    /** URIs whose persisted read grant we acquired; nothing else is ever released. */
+    private val comicGrants = LinkedHashSet<String>()
+
+    /** Open descriptors keyed by their raw fd; held until [localComicClose]. */
+    private val fdLock = Any()
+    private val openFds = HashMap<Int, ParcelFileDescriptor>()
+
+    private val prefs by lazy {
+        activity.applicationContext.getSharedPreferences(PREF_GRANTS, android.content.Context.MODE_PRIVATE)
+    }
+
+    init {
+        prefs.getStringSet(KEY_GRANTS, null)?.let { comicGrants.addAll(it) }
+    }
+
+    // ------------------------------------------------------------------ pick
+
     fun pick(result: MethodChannel.Result, directory: Boolean = false) {
-        if (active || pending != null) { result.error("busy", "已有本地漫画选择/复制进行中", null); return }
+        if (closed) { result.error("activity_inactive", "本地漫画读取已关闭", null); return }
+        if (active || pending != null) { result.error("busy", "已有本地漫画选择进行中", null); return }
         pending = result
         cancelled.set(false)
-        treeSelection = directory
+        directorySelection = directory
+        active = true
         try {
-            val intent = if (directory) Intent(Intent.ACTION_OPEN_DOCUMENT_TREE) else
+            val intent = if (directory) {
+                Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                }
+            } else {
                 Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
+                    // Open everything: CBZ/ZIP are frequently reported as
+                    // application/octet-stream or vendor types, so the MIME
+                    // filter would hide them. Dart validates by extension.
                     type = "*/*"
                     putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                    putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/x-cbz", "application/vnd.comicbook+zip", "application/octet-stream", "image/png", "image/jpeg", "image/webp", "image/gif", "image/avif"))
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
                 }
+            }
             activity.startActivityForResult(intent, REQUEST)
-        } catch (_: Exception) { pending = null; result.error("picker_failed", "无法打开本地文件选择器", null) }
+        } catch (_: Exception) {
+            pending = null
+            active = false
+            result.error("picker_failed", "无法打开本地文件选择器", null)
+        }
     }
+
     fun cancel() { cancelled.set(true) }
+
     fun onActivityResult(request: Int, result: Int, data: Intent?): Boolean {
         if (request != REQUEST) return false
-        if (closed) return true
         val callback = pending ?: return true
         pending = null
-        if (result != Activity.RESULT_OK || data == null || cancelled.get()) { callback.success(null); return true }
-        if ((data.clipData?.itemCount ?: 1) > 5000) { callback.error("file_limit", "最多选择5000张图片", null); return true }
-        val uris = buildList {
-            val clip = data.clipData
-            if (clip != null) { for (i in 0 until clip.itemCount) add(clip.getItemAt(i).uri) }
-            else data.data?.let { add(it) }
+        active = false
+        if (closed) return true
+        if (result != Activity.RESULT_OK || data == null || cancelled.get()) {
+            callback.success(null)
+            return true
         }
-        if (uris.isEmpty() || uris.size > 5000) { callback.error("file_limit", "最多选择5000张图片或一个ZIP/CBZ", null); return true }
-        active = true
-        executor.execute {
-            var directory: File? = null
-            var lease: String? = null
-            try {
-                lease = BackupArtifactGuard.acquire(activity, false) ?: error("无法锁定私有存储")
-                val root = File(activity.cacheDir.canonicalFile, "local-comic-input").apply { mkdirs() }
-                require(root.isDirectory && root.absoluteFile == root.canonicalFile) { "私有输入目录无效" }
-                val selection = java.nio.file.Files.createTempDirectory(root.toPath(), "selection-").toFile()
-                directory = selection
-                var total = 0L
-                val paths = mutableListOf<String>()
-                val selected = if (treeSelection) folderImages(uris.single()) else uris.map { it to displayName(it) }
-                require(selected.isNotEmpty() && selected.size <= 5000) { "目录没有受支持图片或超过5000页" }
-                val seen = mutableSetOf<String>()
-                val buffer = ByteArray(65536)
-                for ((uri, name) in selected) {
-                    if (cancelled.get()) throw InterruptedIOException()
-                    require(uri.scheme == "content") { "仅接受系统文档内容URI" }
-                    val ext = name.substringAfterLast('.', "").lowercase()
-                    val archive = ext in setOf("zip", "cbz")
-                    require(archive || ext in setOf("png", "jpg", "jpeg", "webp", "gif", "avif")) { "仅支持ZIP/CBZ或PNG/JPEG/WebP/GIF/AVIF，不支持CBR" }
-                    require(!archive || (!treeSelection && selected.size == 1)) { "ZIP/CBZ需要单独导入" }
-                    val limit = if (archive) 1024L * 1024 * 1024 else 64L * 1024 * 1024
-                    require(name.isNotBlank() && name.length <= 1024 && name.split('/').all(::safeName) && seen.add(name.lowercase())) { "文件名无效或重复" }
-                    val destination = File(selection, name)
-                    destination.parentFile!!.mkdirs()
-                    var copied = 0L
-                    activity.contentResolver.openInputStream(uri)?.use { input ->
-                        destination.outputStream().use { output ->
-                            while (true) {
-                                if (cancelled.get()) throw InterruptedIOException()
-                                val read = input.read(buffer)
-                                if (read < 0) break
-                                copied += read; total += read
-                                require(copied <= limit && total <= 2L * 1024 * 1024 * 1024) { "所选文件超过导入大小限制" }
-                                require(selection.usableSpace > read + 16L * 1024 * 1024) { "本地空间不足" }
-                                output.write(buffer, 0, read)
+        if ((data.clipData?.itemCount ?: 1) > 5000) {
+            callback.error("file_limit", "一次最多选择 5000 个文件", null)
+            return true
+        }
+        val uris = collectSelectedUris(data)
+        if (uris.isEmpty()) { callback.success(null); return true }
+        val asDirectory = directorySelection
+        try {
+            executor.execute {
+                try {
+                    val paths = ArrayList<String>(uris.size)
+                    val acquired = mutableListOf<Uri>()
+                    val existing = activity.contentResolver.persistedUriPermissions
+                        .filter { it.isReadPermission }.map { it.uri }.toSet()
+                    try {
+                        for (uri in uris) {
+                            requireContent(uri)
+                            if (asDirectory != isPureTreeUri(uri)) throw IOException("请选择漫画文件或目录")
+                            if (uri !in existing) {
+                                activity.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                acquired.add(uri)
+                                comicGrants.add(uri.toString())
                             }
-                            output.flush()
+                            paths.add(uri.toString())
                         }
-                    } ?: error("无法读取所选文档")
-                    require(copied > 0) { "所选文件为空" }
-                    paths.add(destination.absolutePath)
-                }
-                if (cancelled.get()) throw InterruptedIOException()
-                activity.runOnUiThread {
-                    active = false
-                    if (!closed) callback.success(mapOf("paths" to (if (treeSelection) listOf(selection.absolutePath) else paths), "directory" to selection.absolutePath))
-                    else selection.deleteRecursively()
-                }
-            } catch (error: Exception) {
-                directory?.deleteRecursively()
-                activity.runOnUiThread {
-                    active = false
-                    if (!closed) {
-                        if (cancelled.get()) callback.success(null)
-                        else callback.error("import_read_failed", error.message ?: "无法读取所选文件", null)
+                        persistGrants()
+                    } catch (error: Exception) {
+                        acquired.forEach { releaseGrant(it) }
+                        throw IOException("无法保留读取权限，请选择设备上的文件或目录", error)
+                    }
+                    activity.runOnUiThread {
+                        if (closed) return@runOnUiThread
+                        if (paths.isEmpty()) callback.success(null)
+                        else callback.success(mapOf("paths" to paths))
+                    }
+                } catch (error: Exception) {
+                    activity.runOnUiThread {
+                        if (!closed) callback.error("pick_failed", error.message ?: "无法读取所选文件", null)
                     }
                 }
-            } finally { lease?.let { BackupArtifactGuard.release(it) } }
+            }
+        } catch (_: RejectedExecutionException) {
+            callback.success(null)
         }
         return true
     }
-    private fun safeName(name: String): Boolean =
-        name.isNotBlank() && name != "." && name != ".." && name.length <= 240 &&
-            name.none { it == '/' || it == '\\' || it == ':' || it == '\u0000' }
 
-    private fun displayName(uri: Uri): String {
-        var name = ""
-        activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) name = cursor.getString(0).orEmpty()
+    private fun collectSelectedUris(data: Intent): List<Uri> {
+        val out = LinkedHashSet<Uri>()
+        val clip = data.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) clip.getItemAt(i)?.uri?.let { out.add(it) }
+        } else {
+            data.data?.let { out.add(it) }
         }
-        require(safeName(name)) { "文件名无效" }
-        return name
+        return out.toList()
     }
 
-    private fun folderImages(tree: Uri): List<Pair<Uri, String>> {
-        require(tree.scheme == "content" && DocumentsContract.isTreeUri(tree)) { "请选择系统图片目录" }
-        val images = mutableListOf<Pair<Uri, String>>()
-        var scanned = 0
-        val visited = mutableSetOf<String>()
-        fun collect(id: String, prefix: String, depth: Int) {
-            require(depth <= 64 && visited.add(id)) { "目录嵌套过深或循环" }
-            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
-            val projection = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE)
-            val cursor = activity.contentResolver.query(children, projection, null, null, null) ?: error("无法读取所选目录")
-            cursor.use {
-                while (it.moveToNext()) {
-                    if (cancelled.get()) throw InterruptedIOException()
-                    require(++scanned <= 20000) { "目录条目超过20000限制" }
-                    val childId = it.getString(0)
-                    val name = it.getString(1).orEmpty()
-                    require(safeName(name)) { "目录包含不安全名称" }
-                    val relative = if (prefix.isEmpty()) name else "$prefix/$name"
-                    require(relative.length <= 1024) { "目录路径过长" }
-                    if (it.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) {
-                        collect(childId, relative, depth + 1)
-                    } else if (name.substringAfterLast('.', "").lowercase() in setOf("png", "jpg", "jpeg", "webp", "gif", "avif")) {
-                        require(images.size < 5000) { "图片数量超过5000页限制" }
-                        images.add(DocumentsContract.buildDocumentUriUsingTree(tree, childId) to relative)
+    // ------------------------------------------------------------- stat/browse
+
+    fun stat(call: MethodCall, result: MethodChannel.Result) {
+        val uri = callUri(call)
+        if (uri == null) { result.error("invalid_args", "uri is required", null); return }
+        executeResult(result) { queryStat(uri) }
+    }
+
+    fun children(call: MethodCall, result: MethodChannel.Result) {
+        val uri = callUri(call)
+        if (uri == null) { result.error("invalid_args", "uri is required", null); return }
+        executeResult(result) { listChildren(uri) }
+    }
+
+    // ------------------------------------------------------------- descriptor
+
+    fun open(call: MethodCall, result: MethodChannel.Result) {
+        val uri = callUri(call)
+        if (uri == null) { result.error("invalid_args", "uri is required", null); return }
+        executeResult(result) { openDescriptor(uri) }
+    }
+
+    fun closeFd(call: MethodCall, result: MethodChannel.Result) {
+        val fd = call.argument<Number>("fd")?.toInt()
+        if (fd == null) { result.error("invalid_args", "fd is required", null); return }
+        executeResult(result) { closeDescriptor(fd); null }
+    }
+
+    // ---------------------------------------------------------------- release
+
+    fun release(call: MethodCall, result: MethodChannel.Result) {
+        val uri = callUri(call)
+        if (uri == null) { result.error("invalid_args", "uri is required", null); return }
+        executeResult(result) { releaseGrant(uri); null }
+    }
+
+    /** App-scoped media folder Dart creates on demand: Android/media/<pkg>/Triomi/local. */
+    fun defaultRoot(): String? {
+        val dirs = activity.externalMediaDirs ?: return null
+        for (dir in dirs) {
+            if (dir == null) continue
+            val state = runCatching { Environment.getExternalStorageState(dir) }.getOrNull()
+            if (state == Environment.MEDIA_MOUNTED) return File(dir, "Triomi/local").absolutePath
+        }
+        return null
+    }
+
+    // ------------------------------------------------------------------ impl
+
+    private fun executeResult(result: MethodChannel.Result, work: () -> Any?) {
+        if (closed) { result.error("activity_inactive", "本地漫画读取已关闭", null); return }
+        try {
+            executor.execute {
+                val outcome = runCatching(work)
+                activity.runOnUiThread {
+                    if (closed) return@runOnUiThread
+                    outcome.fold(
+                        { result.success(it) },
+                        { result.error("local_comic_io", it.message ?: "本地漫画读取失败", null) },
+                    )
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            if (!closed) result.error("activity_inactive", "本地漫画读取已关闭", null)
+        }
+    }
+
+    private fun callUri(call: MethodCall): Uri? =
+        call.argument<String>("uri")?.let { runCatching { Uri.parse(it) }.getOrNull() }
+
+    private fun requireContent(uri: Uri) {
+        if (uri.scheme != "content") throw IOException("仅支持系统内容URI")
+    }
+
+    private fun queryStat(uri: Uri): Map<String, Any?> {
+        requireContent(uri)
+        val isTree = isPureTreeUri(uri)
+        val docUri = if (isTree) {
+            runCatching {
+                DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri))
+            }.getOrDefault(uri)
+        } else uri
+        val resolver = activity.contentResolver
+
+        var name: String? = null
+        var size: Long? = null
+        var modified: Long? = null
+        var mime: String? = null
+
+        runCatching {
+            resolver.query(docUri, DOC_PROJECTION, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    name = cursor.optString(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    size = cursor.optLong(DocumentsContract.Document.COLUMN_SIZE)
+                    modified = cursor.optLong(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                    mime = cursor.optString(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                }
+            }
+        }
+
+        // Non-DocumentsProvider authorities (MediaStore, Photos, …) only honour
+        // the generic OpenableColumns subset for name/size.
+        if (name.isNullOrBlank() || size == null) {
+            runCatching {
+                resolver.query(docUri, OPENABLE_PROJECTION, null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        if (name.isNullOrBlank()) name = cursor.optString(OpenableColumns.DISPLAY_NAME)
+                        if (size == null) size = cursor.optLong(OpenableColumns.SIZE)
                     }
                 }
             }
         }
-        collect(DocumentsContract.getTreeDocumentId(tree), "", 0)
-        return images
+
+        val display = name?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')
+            ?: uri.toString()
+        return mapOf(
+            "uri" to uri.toString(),
+            "name" to display,
+            "directory" to (isTree || mime == DocumentsContract.Document.MIME_TYPE_DIR),
+            "size" to (size ?: 0L),
+            "modified" to (modified ?: 0L),
+        )
     }
-    fun close() { closed = true; cancel(); pending = null; executor.shutdownNow() }
-    companion object { private const val REQUEST = 8642 }
+
+    private fun listChildren(uri: Uri): List<Map<String, Any?>> {
+        requireContent(uri)
+        val (tree, parentId) = treeContext(uri) ?: throw IOException("该URI不是可浏览的目录")
+        val resolver = activity.contentResolver
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId)
+        // Some providers reject the optional size/modified columns.
+        val cursor = try {
+            resolver.query(childrenUri, CHILD_PROJECTION, null, null, null)
+        } catch (_: Exception) {
+            resolver.query(childrenUri, CHILD_PROJECTION_MIN, null, null, null)
+        } ?: throw IOException("无法读取所选目录")
+
+        val out = ArrayList<Map<String, Any?>>()
+        cursor.use { c ->
+            var scanned = 0
+            while (c.moveToNext()) {
+                if (++scanned > MAX_CHILDREN) throw IOException("目录条目过多")
+                val id = c.optString(DocumentsContract.Document.COLUMN_DOCUMENT_ID) ?: continue
+                val childUri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+                val name = c.optString(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    ?: id.substringAfterLast('/')
+                val mime = c.optString(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                out.add(
+                    mapOf(
+                        "uri" to childUri.toString(),
+                        "name" to name,
+                        "directory" to (mime == DocumentsContract.Document.MIME_TYPE_DIR),
+                        "size" to (c.optLong(DocumentsContract.Document.COLUMN_SIZE) ?: 0L),
+                        "modified" to (c.optLong(DocumentsContract.Document.COLUMN_LAST_MODIFIED) ?: 0L),
+                    ),
+                )
+            }
+        }
+        return out
+    }
+
+    /**
+     * True only for a real tree root URI (`…/tree/{treeId}`), not for the
+     * tree-based document URIs we emit (`…/tree/{treeId}/document/{docId}`),
+     * which [DocumentsContract.isTreeUri] also reports as trees.
+     */
+    private fun isPureTreeUri(uri: Uri): Boolean {
+        val segments = uri.pathSegments
+        return uri.scheme == "content" && segments.size == 2 && segments[0] == "tree"
+    }
+
+    /** Resolves a tree root URI or a tree-based document URI back to (tree, documentId). */
+    private fun treeContext(uri: Uri): Pair<Uri, String>? {
+        if (uri.scheme != "content") return null
+        if (isPureTreeUri(uri)) {
+            return uri to DocumentsContract.getTreeDocumentId(uri)
+        }
+        val segments = uri.pathSegments
+        val authority = uri.authority ?: return null
+        val documentId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return null
+        // Tree-based document URIs are …/tree/{treeId}/document/{docId}; a plain
+        // document URI has no tree, so its children cannot be enumerated.
+        if (segments.size < 4 || segments[0] != "tree" || segments[2] != "document") return null
+        return DocumentsContract.buildTreeDocumentUri(authority, segments[1]) to documentId
+    }
+
+    private fun openDescriptor(uri: Uri): Map<String, Any?> {
+        requireContent(uri)
+        val pfd = activity.contentResolver.openFileDescriptor(uri, "r")
+            ?: throw IOException("无法打开所选文件")
+        val size = pfd.statSize
+        if (size <= 0) {
+            pfd.close()
+            throw IOException("请选择支持随机读取的本地文件")
+        }
+        val fd = synchronized(fdLock) {
+            if (closed) {
+                runCatching { pfd.close() }
+                throw IOException("本地漫画读取已关闭")
+            }
+            openFds[pfd.fd] = pfd
+            pfd.fd
+        }
+        // A Downloads URI and a document-tree URI can refer to one file.
+        // Compare open handles only; do not guess a path from either URI.
+        val stat = runCatching { android.system.Os.fstat(pfd.fileDescriptor) }.getOrNull()
+        return mapOf("fd" to fd, "size" to size, "dev" to (stat?.st_dev ?: 0L), "ino" to (stat?.st_ino ?: 0L))
+    }
+
+    private fun closeDescriptor(fd: Int) {
+        val pfd = synchronized(fdLock) { openFds.remove(fd) }
+        pfd?.let { runCatching { it.close() } }
+    }
+
+    private fun closeAllDescriptors() {
+        val open = synchronized(fdLock) {
+            val values = ArrayList(openFds.values)
+            openFds.clear()
+            values
+        }
+        open.forEach { runCatching { it.close() } }
+    }
+
+
+    private fun releaseGrant(uri: Uri) {
+        val key = uri.toString()
+        // Only ever release a grant this picker acquired for comics.
+        if (!comicGrants.remove(key)) return
+        if (activity.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isWritePermission }) {
+            persistGrants()
+            return
+        }
+        runCatching {
+            activity.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        persistGrants()
+    }
+
+    private fun persistGrants() {
+        prefs.edit().putStringSet(KEY_GRANTS, HashSet(comicGrants)).apply()
+    }
+
+    fun close() {
+        closed = true
+        cancelled.set(true)
+        pending = null
+        active = false
+        closeAllDescriptors()
+        executor.shutdownNow()
+    }
+
+    private fun Cursor.optString(column: String): String? {
+        val index = getColumnIndex(column)
+        return if (index >= 0 && !isNull(index)) getString(index) else null
+    }
+
+    private fun Cursor.optLong(column: String): Long? {
+        val index = getColumnIndex(column)
+        return if (index >= 0 && !isNull(index)) getLong(index) else null
+    }
+
+    companion object {
+        private const val REQUEST = 8642
+        private const val MAX_CHILDREN = 20000
+        private const val PREF_GRANTS = "local_comic_grants"
+        private const val KEY_GRANTS = "persisted"
+
+        private val DOC_PROJECTION = arrayOf(
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+        )
+        private val OPENABLE_PROJECTION = arrayOf(
+            OpenableColumns.DISPLAY_NAME,
+            OpenableColumns.SIZE,
+        )
+        private val CHILD_PROJECTION = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+        )
+        private val CHILD_PROJECTION_MIN = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+        )
+    }
 }

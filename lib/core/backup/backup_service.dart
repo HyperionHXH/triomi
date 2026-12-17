@@ -162,7 +162,7 @@ class BackupService {
     'sources.seededBuiltins',
     'manga.updates.downloadIds',
     'downloads.storageRootPath',
-    'localManga.rootPath',
+    'localManga.',
     'backup.schedule.',
     'export.directory',
     'sync.webdav.config',

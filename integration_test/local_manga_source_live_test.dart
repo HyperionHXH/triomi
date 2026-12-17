@@ -44,7 +44,7 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-    'Windows local manga folder source scans downloads/local, refreshes, and reads CBZ offline',
+    'Windows local manga source discovers loose archives, links external files, and reads series offline',
     (tester) async {
       tester.view.physicalSize = const Size(1280, 820);
       tester.view.devicePixelRatio = 1;
@@ -54,9 +54,7 @@ void main() {
       final documents = await Directory.systemTemp.createTemp(
         'triomi-local-manga-live-',
       );
-      final localDir = await Directory(
-        p.join(documents.path, 'downloads', 'local'),
-      ).create(recursive: true);
+      final localDir = Directory(p.join(documents.path, 'Triomi', 'local'));
 
       final previousPaths = PathProviderPlatform.instance;
       PathProviderPlatform.instance = _TempDocumentsPathProvider(
@@ -108,7 +106,7 @@ void main() {
         await waitFor(find.text('未发现本地漫画'));
         expect(find.text('选择漫画目录'), findsOneWidget);
 
-        // Populate Komikku-structured series under <documents>/downloads/local/
+        expect(await localDir.exists(), isTrue);
         final series = await Directory(
           p.join(localDir.path, 'Local Live Series'),
         ).create();
@@ -119,12 +117,31 @@ void main() {
         final cbz = zip.Archive()
           ..addFile(zip.ArchiveFile('dir/2.png', _png(90).length, _png(90)))
           ..addFile(zip.ArchiveFile('dir/10.png', _png(150).length, _png(150)));
-        await File(
-          p.join(series.path, 'Chapter 2.cbz'),
-        ).writeAsBytes(zip.ZipEncoder().encode(cbz));
+        await File(p.join(series.path, 'Chapter 2.cbz'))
+            .writeAsBytes(zip.ZipEncoder().encode(cbz));
 
+        final loose = await File(p.join(localDir.path, '独立单行本.CBZ'))
+            .writeAsBytes(zip.ZipEncoder().encode(cbz));
+        final external = await loose.copy(p.join(documents.path, '外部漫画.cbz'));
+        final source = scope.read(localMangaSourceProvider);
+        final original = await localDir.list().map((f) => f.path).toSet();
+        final linked = (await source.linkFiles([external.path])).single;
         await tester.tap(find.text('刷新目录'));
         await waitFor(find.text('Local Live Series'));
+        await waitFor(find.text('独立单行本'));
+        await waitFor(find.text('外部漫画'));
+        final pages = await source.content(
+          (await source.chapters(linked)).single,
+        );
+        expect(
+          await source.readArchiveImage(
+            LocalArchiveImageUri.tryParse(pages.images.first)!,
+          ),
+          _png(90),
+        );
+        await source.unlinkFile(linked.remoteId);
+        expect(await external.exists(), isTrue);
+        expect(await localDir.list().map((f) => f.path).toSet(), original);
 
         await tester.tap(find.text('Local Live Series'));
         await waitFor(find.text('Chapter 1'));

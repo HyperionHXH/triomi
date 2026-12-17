@@ -43,7 +43,7 @@ void main() {
             );
             await tester.pump();
           }
-          final emptyText = find.textContaining('尚未导入本地漫画');
+          final emptyText = find.textContaining('尚未打开本地漫画');
           await tester.ensureVisible(emptyText);
           await tester.pumpAndSettle();
           final rect = tester.getRect(emptyText);
@@ -52,7 +52,7 @@ void main() {
           expect(tester.widget<Text>(emptyText).textAlign, TextAlign.center);
           final actionRect = tester.getRect(find.byType(FloatingActionButton));
           expect(rect.bottom, lessThanOrEqualTo(actionRect.top));
-          expect(find.text('导入漫画').hitTestable(), findsOneWidget);
+          expect(find.text('打开漫画文件').hitTestable(), findsOneWidget);
           expect(find.textContaining('点击右下角'), findsNothing);
           expect(tester.takeException(), isNull);
         } finally {

@@ -19,6 +19,7 @@ import 'core/storage/preferences.dart';
 import 'core/storage/secure_store.dart';
 import 'features/library/data/manga_update_background.dart';
 import 'features/library/data/windows_content_updates.dart';
+import 'features/local/local_manga_source.dart';
 import 'features/schedule/data/background_update_check.dart';
 import 'features/settings/app_update_service.dart';
 import 'features/settings/cache_management_service.dart';
@@ -135,6 +136,7 @@ Future<void> main([List<String> args = const []]) async {
   // Explicit downloads, restored content and browser sessions are retained.
   unawaited(CacheManagementService.runAutomaticMaintenance(database));
   WidgetsBinding.instance.addPostFrameCallback((_) {
+    unawaited(prepareLocalMangaFolder(preferences));
     unawaited(_reconcileStartupSchedules(preferences));
     unawaited(_maintainUpdateStorage());
   });
