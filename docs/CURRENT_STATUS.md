@@ -2,6 +2,14 @@
 
 iOS 开发与发布见 [GitHub Actions 构建与 USB 真机验收](IOS_ADAPTATION.md#github-actions-构建与-usb-真机验收)。
 
+## iOS 主线同步：0.19.6 / 构建 240
+
+同步主线至 `723b743`：漫画翻页预解码相邻页，支持从「文件」选择 CBZ／ZIP 或漫画目录原位阅读，移出作品保留原件和进度；番剧换源按正篇集数匹配且继续使用 AVPlayer；小说支持离线正文搜索和返回原位，更新页可查看本版说明。
+
+源码 `18eadb0` 的 [候选构建](https://github.com/HyperionHXH/triomi/actions/runs/50077242435) 通过原生漫画书签读写边界测试。静态分析无问题，254 项定向 Flutter 回归、43 项打包和 USB 工具测试通过。iOS 15.8.3 USB 验收 473 项全部通过，零失败和诊断；34 张实屏截图中查看了 CBZ 翻页和小说阅读器。仅操作独立验收 App，未覆盖正式 App。未以本地夹具结果替代第三方实网或云盘提供商验收。
+
+[独立 iOS Release](https://github.com/HyperionHXH/triomi/releases/tag/v0.19.6-ios.240) 来自同一源码的 [发布流程](https://github.com/HyperionHXH/triomi/actions/runs/50086064483)。四个公开附件均已回下载并核对大小和 SHA-256；未签名 IPA 为 15,010,903 字节，SHA-256 `29e8f64be50735efa7dce8007d68eec48c31c78d0fca192f96ba427bf3d16453`。主线 Latest 保持 `v0.19.6`。
+
 ## iOS 主线同步：0.19.3 / 构建 237
 
 同步 `41a03b7` 至 `ac841c8`。首次设置可恢复本地备份或配置 WebDAV，应用更新页精简为当前版本、检查、说明和下载，保留独立 iOS 发布的 IPA 校验与安装工具交接。纳入漫画夜间切章、播放器收键盘后保留剧集，以及瓜子漫画和包子漫画+解析修复。
