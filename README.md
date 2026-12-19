@@ -31,7 +31,9 @@ Windows 两种包任选其一，均包含漫画扩展所需的兼容运行时。
 
 ### 漫画
 
-打开「漫画 → 浏览 → 插件与来源管理」，在右上角「⋯ → 仓库 → 添加扩展仓库」填入可信的 Mihon 兼容仓库 `index.json` 地址。回到插件库，点「+」选择并安装插件，再从「浏览」进入来源，或用漫画搜索一次查询多个已启用来源。
+打开「漫画 → 浏览 → 插件与来源管理」，在右上角「⋯ → 仓库 → 添加扩展仓库」填入 [Hyperion 统一签名仓库](https://raw.githubusercontent.com/HyperionHXH/E-extensions/hyperion-full/index.json)。回到插件库，点「+」安装插件；之后在同一仓库检查更新。也可以添加其他可信的 Mihon 兼容仓库。
+
+统一签名仓库包含从 Keiyoushi 源码构建的插件及 Hyperion 自维护插件。已装 Keiyoushi 原版的用户可以继续用[原签名聚合仓库](https://raw.githubusercontent.com/HyperionHXH/Mihon-Extensions/main/repo/index.json)；签名不同，不能直接覆盖。切换版本前先备份书架、进度和下载。
 
 **本地漫画**：在「漫画 → 浏览 → 本地来源」查看或更换漫画目录。把整本 `作品名.cbz` 直接放进目录，或按 `作品名/第 1 话.cbz`、`作品名/第 2 话/001.jpg` 组织，重新进入或下拉刷新。可用 `cover.jpg` 指定封面，否则取第一张图。也可直接选择外部 CBZ、ZIP 阅读，不复制文件；换机请自留原件并重新授权。
 
