@@ -272,14 +272,23 @@ class _MangaDocuments {
     }
   }
 
-  Future<void> unlink(String id) async {
+  Future<void> unlink(String id) => unlinkMany([id]);
+
+  Future<void> unlinkMany(Iterable<String> ids) async {
     final next = Map<String, dynamic>.from(_links);
-    final old = next.remove(id);
-    if (old == null) return;
+    final released = <String>[];
+    for (final id in ids) {
+      final old = next.remove(id);
+      if (old == null) continue;
+      released.add(old['path'] as String);
+      _known.remove(id);
+      _chapters.remove('$id/$id');
+    }
+    if (released.isEmpty) return;
     await prefs!.set(_filesKey, next);
-    _known.remove(id);
-    _chapters.remove('$id/$id');
-    await _release(old['path'] as String);
+    for (final path in released) {
+      await _release(path);
+    }
   }
 
   String _page(_ComicFile file, String entry) {

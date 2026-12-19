@@ -514,22 +514,46 @@ class LocalMangaSource
 
   Future<void> unlinkFile(String remoteId) => _documents.unlink(remoteId);
 
+  /// Unlinks several files with one preferences write; originals stay on disk.
+  Future<void> unlinkFiles(Iterable<String> remoteIds) =>
+      _documents.unlinkMany(remoteIds);
+
   String _catalogKey(String remoteId, String? root) =>
       _documents.handles(remoteId) ? remoteId : _id('$root\u0000$remoteId');
 
-  Future<void> hideFromCatalog(MediaItem item) async {
-    final root = _documents.handles(item.remoteId)
-        ? null
-        : storagePathIdentity((await resolveRoot()).path);
-    final hidden = hiddenWorks..[_catalogKey(item.remoteId, root)] = item.title;
-    await preferences!.set(_hiddenLocalMangaKey, hidden);
+  Future<void> hideFromCatalog(MediaItem item) => hideManyFromCatalog([item]);
+
+  /// Hides several works from the catalog in a single write. A selection-wide
+  /// action must not leave a half-hidden batch behind on an I/O error.
+  Future<void> hideManyFromCatalog(Iterable<MediaItem> items) async {
+    final hidden = hiddenWorks;
+    String? root;
+    var changed = false;
+    for (final item in items) {
+      String? rootPath;
+      if (!_documents.handles(item.remoteId)) {
+        root ??= storagePathIdentity((await resolveRoot()).path);
+        rootPath = root;
+      }
+      final key = _catalogKey(item.remoteId, rootPath);
+      if (hidden[key] == item.title) continue;
+      hidden[key] = item.title;
+      changed = true;
+    }
+    if (changed) await preferences!.set(_hiddenLocalMangaKey, hidden);
   }
 
-  Future<void> restoreToCatalog(String key) async {
+  Future<void> restoreToCatalog(String key) => restoreManyToCatalog([key]);
+
+  /// Restores hidden works and returns how many keys were actually listed.
+  Future<int> restoreManyToCatalog(Iterable<String> keys) async {
     final hidden = hiddenWorks;
-    if (hidden.remove(key) != null) {
-      await preferences!.set(_hiddenLocalMangaKey, hidden);
+    var removed = 0;
+    for (final key in keys) {
+      if (hidden.remove(key) != null) removed++;
     }
+    if (removed > 0) await preferences!.set(_hiddenLocalMangaKey, hidden);
+    return removed;
   }
 
   final bool createRootIfMissing;

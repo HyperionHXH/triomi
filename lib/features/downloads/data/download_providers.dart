@@ -290,7 +290,7 @@ class DownloadController extends AsyncNotifier<List<DownloadGroup>> {
   late DownloadRepository _queueRepository;
   int _refreshGeneration = 0;
   int _queueGeneration = 0;
-  final _novelSourceReadyAt = <String, DateTime>{};
+  final _sourceReadyAt = <String, DateTime>{};
   Timer? _retryTimer;
   Completer<void>? _retryWake;
   bool _pumpAgain = false;
@@ -702,12 +702,12 @@ class DownloadController extends AsyncNotifier<List<DownloadGroup>> {
           continue;
         }
         final now = DateTime.now();
-        _novelSourceReadyAt.removeWhere((_, at) => !at.isAfter(now));
+        _sourceReadyAt.removeWhere((_, at) => !at.isAfter(now));
         DownloadRow? selected;
         DateTime? next;
         for (final candidate in eligible) {
           var readyAt = candidate.retryAt;
-          final sourceAt = _novelSourceReadyAt[candidate.sourceId];
+          final sourceAt = _sourceReadyAt[candidate.sourceId];
           if (sourceAt != null &&
               (readyAt == null || sourceAt.isAfter(readyAt))) {
             readyAt = sourceAt;
@@ -784,13 +784,13 @@ class DownloadController extends AsyncNotifier<List<DownloadGroup>> {
               },
             );
           } on Object catch (error) {
-            if (isNovel && DownloadRetryPolicy.rateLimited(error)) {
+            if (DownloadRetryPolicy.rateLimited(error)) {
               cooldown = DownloadRetryPolicy.nextAttempt(row.retryCount, error);
             }
             // The service owns the failed chapter's persisted status.
           } finally {
             if (cooldown != null || paceNovel) {
-              _novelSourceReadyAt[row.sourceId] =
+              _sourceReadyAt[row.sourceId] =
                   cooldown ??
                   DateTime.now().add(DownloadRetryPolicy.novelSpacing);
             }

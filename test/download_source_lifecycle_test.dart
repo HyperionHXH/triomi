@@ -52,8 +52,9 @@ class GatedVideoHttp extends FakeHttpClient {
 }
 
 class QueueSource implements ContentProvider {
-  QueueSource(this.id);
+  QueueSource(this.id, {this.type = MediaType.novel});
   final String id;
+  final MediaType type;
   final requested = <String>[];
   Completer<ChapterContent>? first;
   ChapterContent result = const ChapterContent(text: 'downloaded content');
@@ -63,7 +64,7 @@ class QueueSource implements ContentProvider {
   SourceDescriptor get descriptor => SourceDescriptor(
     id: id,
     name: id,
-    type: MediaType.novel,
+    type: type,
     kind: SourceKind.plugin,
     capabilities: const {SourceCapability.content},
   );
@@ -79,7 +80,8 @@ class QueueSource implements ContentProvider {
 }
 
 class TransientQueueSource extends QueueSource {
-  TransientQueueSource({this.rateLimited = false}) : super('retry-source');
+  TransientQueueSource({this.rateLimited = false, super.type})
+    : super('retry-source');
   final bool rateLimited;
   @override
   Future<ChapterContent> content(Chapter chapter) async {
@@ -783,30 +785,32 @@ void main() {
     );
   });
 
-  test(
-    'novel 429 holds sibling chapters while a different source continues',
-    () async {
-      final limited = TransientQueueSource(rateLimited: true);
-      final available = QueueSource('available');
-      await setup([limited.entry(), available.entry()]);
-      await enqueue(limited.id, ['retry', 'next']);
-      await enqueue(available.id, ['other']);
-      final controller = container.read(downloadsProvider.notifier);
-      await controller.resume();
-      await waitUntil(() => available.requested.isNotEmpty);
-      expect(limited.requested, ['retry']);
-      final rows = await repository.listForItem(limited.id, 'book');
-      expect(
-        rows.firstWhere((row) => row.chapterRemoteId == 'retry').errorMessage,
-        contains('来源限流'),
-      );
-      expect(
-        rows.firstWhere((row) => row.chapterRemoteId == 'next').status,
-        'queued',
-      );
-      await controller.pauseAll();
-    },
-  );
+  for (final type in [MediaType.novel, MediaType.manga]) {
+    test(
+      '${type.name} 429 holds sibling chapters while a different source continues',
+      () async {
+        final limited = TransientQueueSource(rateLimited: true, type: type);
+        final available = QueueSource('available');
+        await setup([limited.entry(), available.entry()]);
+        await enqueue(limited.id, ['retry', 'next']);
+        await enqueue(available.id, ['other']);
+        final controller = container.read(downloadsProvider.notifier);
+        await controller.resume();
+        await waitUntil(() => available.requested.isNotEmpty);
+        expect(limited.requested, ['retry']);
+        final rows = await repository.listForItem(limited.id, 'book');
+        expect(
+          rows.firstWhere((row) => row.chapterRemoteId == 'retry').errorMessage,
+          contains('来源限流'),
+        );
+        expect(
+          rows.firstWhere((row) => row.chapterRemoteId == 'next').status,
+          'queued',
+        );
+        await controller.pauseAll();
+      },
+    );
+  }
 
   test(
     'Retry-After does not block other jobs and exhaustion remains retryable',

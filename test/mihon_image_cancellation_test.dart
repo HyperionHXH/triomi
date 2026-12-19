@@ -29,6 +29,25 @@ void main() {
     await directory.delete(recursive: true);
   });
 
+  test('a reopened chapter keeps its checkpoint identity without retaining its old lease', () async {
+    final file = await File('${directory.path}/page.image')
+        .writeAsBytes([1, 2, 3]);
+    Future<Map<String, Object?>> loader() async => {'filePath': file.path};
+    final first = MihonImageLease();
+    final second = MihonImageLease();
+    addTearDown(first.close);
+    addTearDown(second.close);
+    final oldUrl = await first.register('source-and-page-hash', loader);
+    final identity = MihonImageBridge.checkpointIdentity(oldUrl);
+    first.close();
+    final newUrl = await second.register('source-and-page-hash', loader);
+    expect(newUrl, isNot(oldUrl));
+    expect(MihonImageBridge.checkpointIdentity(newUrl), identity);
+    expect(await MihonImageBridge.tryLoadFile(oldUrl), isNull);
+    final page = await MihonImageBridge.tryLoadFile(newUrl);
+    expect(await page!.openRead().expand((chunk) => chunk).toList(), [1, 2, 3]);
+  });
+
   test(
     'a cancelled registration owner cannot poison later reader HTTP requests',
     () async {

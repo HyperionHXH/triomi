@@ -30,7 +30,8 @@ class LocalComicLibraryPage extends ConsumerStatefulWidget {
 class _LocalComicLibraryPageState extends ConsumerState<LocalComicLibraryPage>
     with WidgetsBindingObserver {
   Map<String, String> _linked = const <String, String>{};
-  bool _busy = false;
+  final _selectedLinked = <String>{};
+  bool _busy = false, _linkedSelecting = false, _unlinking = false;
   String? _notice;
 
   @override
@@ -61,7 +62,81 @@ class _LocalComicLibraryPageState extends ConsumerState<LocalComicLibraryPage>
 
   void _refreshLinked() {
     if (!mounted) return;
-    setState(() => _linked = _readLinked());
+    setState(() {
+      _linked = _readLinked();
+      _selectedLinked.removeWhere((id) => !_linked.containsKey(id));
+      if (_selectedLinked.isEmpty) _linkedSelecting = false;
+    });
+  }
+
+  void _toggleLinked(String remoteId) {
+    setState(() {
+      _linkedSelecting = true;
+      if (!_selectedLinked.remove(remoteId)) _selectedLinked.add(remoteId);
+      if (_selectedLinked.isEmpty) _linkedSelecting = false;
+    });
+  }
+
+  void _selectAllLinked() {
+    setState(() {
+      if (_linkedSelecting && _selectedLinked.length == _linked.length) {
+        _linkedSelecting = false;
+        _selectedLinked.clear();
+      } else {
+        _linkedSelecting = true;
+        _selectedLinked
+          ..clear()
+          ..addAll(_linked.keys);
+      }
+    });
+  }
+
+  Future<void> _unlinkSelected() async {
+    if (_busy || _unlinking) return;
+    final ids = [
+      for (final id in _selectedLinked)
+        if (_linked.containsKey(id)) id,
+    ];
+    if (ids.isEmpty) {
+      setState(() {
+        _linkedSelecting = false;
+        _selectedLinked.clear();
+      });
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text('取消关联 ${ids.length} 个文件？'),
+        content: const Text('将从本地来源移除选中的文件关联；原始文件和其他作品保留。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('确认取消关联'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _unlinking = true);
+    try {
+      await activeLocalMangaSource(ref).unlinkFiles(ids);
+      if (!mounted) return;
+      setState(() {
+        _linked = _readLinked();
+        _linkedSelecting = false;
+        _selectedLinked.clear();
+        _notice = '已取消关联 ${ids.length} 个文件；原始文件未删除。';
+      });
+    } catch (error) {
+      if (mounted) setState(() => _notice = '$error');
+    } finally {
+      if (mounted) setState(() => _unlinking = false);
+    }
   }
 
   Future<LocalComicImporter> _importer() async {
@@ -207,7 +282,47 @@ class _LocalComicLibraryPageState extends ConsumerState<LocalComicLibraryPage>
     final database = ref.watch(databaseProvider);
     final library = ref.watch(libraryRepositoryProvider);
     return Scaffold(
-      appBar: AppBar(title: const Text('本地漫画文件库')),
+      appBar: AppBar(
+        leading: _linkedSelecting
+            ? IconButton(
+                tooltip: '退出多选',
+                onPressed: () => setState(() {
+                  _linkedSelecting = false;
+                  _selectedLinked.clear();
+                }),
+                icon: const Icon(Icons.close),
+              )
+            : null,
+        title: Text(
+          _linkedSelecting ? '已选 ${_selectedLinked.length} 个文件' : '本地漫画文件库',
+        ),
+        actions: [
+          if (_linkedSelecting)
+            TextButton(
+              onPressed: _selectAllLinked,
+              child: Text(
+                _selectedLinked.length == _linked.length ? '取消全选' : '全选',
+              ),
+            ),
+        ],
+      ),
+      bottomNavigationBar: _linkedSelecting
+          ? SafeArea(
+              top: false,
+              child: Material(
+                color: Theme.of(context).colorScheme.surfaceContainer,
+                child: Row(
+                  children: [
+                    TextButton.icon(
+                      onPressed: _busy || _unlinking ? null : _unlinkSelected,
+                      icon: const Icon(Icons.link_off_outlined),
+                      label: const Text('取消关联'),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : null,
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _busy ? null : _pickFiles,
         icon: const Icon(Icons.file_open_outlined),
@@ -250,22 +365,41 @@ class _LocalComicLibraryPageState extends ConsumerState<LocalComicLibraryPage>
                 itemCount: _linked.length,
                 itemBuilder: (context, index) {
                   final entry = _linked.entries.elementAt(index);
-                  return ListTile(
-                    leading: const Icon(Icons.link_outlined),
-                    title: Text(
-                      entry.value,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    onTap: _busy
+                  final selected = _selectedLinked.contains(entry.key);
+                  return GestureDetector(
+                    onSecondaryTap: _busy
                         ? null
-                        : () => _openLinked(entry.key, entry.value),
-                    trailing: IconButton(
-                      tooltip: '取消关联',
-                      icon: const Icon(Icons.link_off_outlined),
-                      onPressed: _busy
+                        : () => _toggleLinked(entry.key),
+                    child: ListTile(
+                      leading: Icon(
+                        !_linkedSelecting
+                            ? Icons.link_outlined
+                            : selected
+                            ? Icons.check_circle
+                            : Icons.radio_button_unchecked,
+                      ),
+                      title: Text(
+                        entry.value,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      onTap: _busy
                           ? null
-                          : () => _unlink(entry.key, entry.value),
+                          : () => _linkedSelecting
+                                ? _toggleLinked(entry.key)
+                                : _openLinked(entry.key, entry.value),
+                      onLongPress: _busy
+                          ? null
+                          : () => _toggleLinked(entry.key),
+                      trailing: _linkedSelecting
+                          ? null
+                          : IconButton(
+                              tooltip: '取消关联',
+                              icon: const Icon(Icons.link_off_outlined),
+                              onPressed: _busy
+                                  ? null
+                                  : () => _unlink(entry.key, entry.value),
+                            ),
                     ),
                   );
                 },

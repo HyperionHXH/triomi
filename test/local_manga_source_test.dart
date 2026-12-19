@@ -25,7 +25,9 @@ import 'package:triomi/features/discover/widgets/media_item_card.dart';
 import 'package:triomi/features/downloads/data/download_service.dart';
 import 'package:triomi/features/library/data/library_repository.dart';
 import 'package:triomi/features/library/data/manga_update_service.dart';
+import 'package:triomi/features/local/local_comic_library_page.dart';
 import 'package:triomi/features/local/local_manga_source.dart';
+import 'package:triomi/features/manga/manga_source_layout.dart';
 import 'package:triomi/features/manga/manga_source_page.dart';
 import 'package:triomi/features/manga/manga_workspace_page.dart';
 import 'package:triomi/features/reader/manga_reader_page.dart';
@@ -834,6 +836,107 @@ void main() {
         ),
       );
     });
+  });
+
+  group('LocalMangaSource batch catalog hiding and linking', () {
+    test(
+      'hideManyFromCatalog hides several works at once and restores them without touching originals',
+      () async {
+        final temp = await Directory.systemTemp.createTemp('local-batch-');
+        final db = openTestDatabase();
+        addTearDown(() async {
+          await db.close();
+          await temp.delete(recursive: true);
+        });
+        final localDir = await Directory(p.join(temp.path, 'local')).create();
+        final seriesA = await Directory(
+          p.join(localDir.path, 'Batch A'),
+        ).create();
+        final chapterA = await Directory(
+          p.join(seriesA.path, 'Chapter 1'),
+        ).create();
+        final pageA = File(p.join(chapterA.path, '01.png'));
+        await pageA.writeAsBytes(_png(11));
+        final seriesB = await Directory(
+          p.join(localDir.path, 'Batch B'),
+        ).create();
+        final chapterB = await Directory(
+          p.join(seriesB.path, 'Chapter 1'),
+        ).create();
+        final pageB = File(p.join(chapterB.path, '01.png'));
+        await pageB.writeAsBytes(_png(22));
+        final external = File(p.join(temp.path, 'Linked Work.CBZ'));
+        await external.writeAsBytes(_storedZip([('01.png', _png(33))]));
+        final originals = {
+          for (final path in [pageA.path, pageB.path, external.path])
+            path: await File(path).readAsBytes(),
+        };
+
+        final prefs = memoryPreferences();
+        final source = LocalMangaSource(
+          preferences: prefs,
+          resolveRoot: () async => localDir,
+        );
+        final linked = (await source.linkFiles([external.path])).single;
+        expect(linked.title, 'Linked Work');
+        final initial = await source.discover(source.feeds.first);
+        expect(
+          initial.map((item) => item.title),
+          unorderedEquals(['Batch A', 'Batch B', 'Linked Work']),
+        );
+        final workA = initial.firstWhere((item) => item.title == 'Batch A');
+        final workB = initial.firstWhere((item) => item.title == 'Batch B');
+        final library = LibraryRepository(db);
+        await library.addToLibrary(workA);
+        await library.addToLibrary(linked);
+
+        await source.hideManyFromCatalog([workA, workB, linked]);
+        expect(
+          source.hiddenWorks.values,
+          unorderedEquals(['Batch A', 'Batch B', 'Linked Work']),
+        );
+        expect(await source.discover(source.feeds.first), isEmpty);
+        expect(await source.search('Batch'), isEmpty);
+        expect(await source.search('Linked'), isEmpty);
+        // Hiding a catalog work is not a shelf removal; progress and files stay.
+        expect(
+          await library.isInLibrary(localMangaSourceId, workA.remoteId),
+          isTrue,
+        );
+        for (final entry in originals.entries) {
+          expect(await File(entry.key).readAsBytes(), entry.value);
+        }
+        expect(await external.exists(), isTrue);
+
+        expect(
+          await source.restoreManyToCatalog(source.hiddenWorks.keys.toList()),
+          3,
+        );
+        expect(source.hiddenWorks, isEmpty);
+        expect(
+          (await source.discover(source.feeds.first)).map((i) => i.title),
+          unorderedEquals(['Batch A', 'Batch B', 'Linked Work']),
+        );
+
+        await source.unlinkFiles([linked.remoteId]);
+        expect(source.linkedFiles, isEmpty);
+        expect(await external.exists(), isTrue);
+        expect(await File(external.path).readAsBytes(), originals[external.path]);
+        expect(
+          (await source.discover(source.feeds.first)).map((i) => i.title),
+          unorderedEquals(['Batch A', 'Batch B']),
+        );
+
+        // Linking the same original again clears any stale hidden marker.
+        final relinked = (await source.linkFiles([external.path])).single;
+        expect(relinked.title, 'Linked Work');
+        expect(
+          (await source.discover(source.feeds.first)).map((i) => i.title),
+          contains('Linked Work'),
+        );
+        expect(await File(external.path).readAsBytes(), originals[external.path]);
+      },
+    );
   });
 
   group('LocalMangaSource UI, reader, bookmark and update integration', () {
@@ -1656,6 +1759,315 @@ void main() {
         expect(tester.takeException(), isNull);
       },
       variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    );
+
+    testWidgets(
+      'LocalComicLibraryPage batch unlinks selected files and keeps originals',
+      (tester) async {
+        final setup = (await tester.runAsync(() async {
+          final temp = await Directory.systemTemp.createTemp('local-unlink-ui-');
+          final localDir = await Directory(p.join(temp.path, 'local')).create();
+          final fileA = File(p.join(temp.path, 'A.CBZ'));
+          await fileA.writeAsBytes(_storedZip([('01.png', _png(51))]));
+          final fileB = File(p.join(temp.path, 'B.CBZ'));
+          await fileB.writeAsBytes(_storedZip([('01.png', _png(52))]));
+          final db = openTestDatabase();
+          final prefs = memoryPreferences();
+          final source = LocalMangaSource(
+            preferences: prefs,
+            resolveRoot: () async => localDir,
+          );
+          final linked = await source.linkFiles([fileA.path, fileB.path]);
+          final originals = {
+            for (final path in [fileA.path, fileB.path])
+              path: await File(path).readAsBytes(),
+          };
+          return (
+            temp: temp,
+            localDir: localDir,
+            db: db,
+            prefs: prefs,
+            source: source,
+            linked: linked,
+            originals: originals,
+          );
+        }))!;
+        final snapshot = SourceRegistrySnapshot(
+          entries: [
+            SourceEntry(
+              descriptor: setup.source.descriptor,
+              source: setup.source,
+              enabled: true,
+            ),
+          ],
+          failures: const [],
+        );
+        final container = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(setup.db),
+            preferencesProvider.overrideWithValue(setup.prefs),
+            localMangaRootOverrideProvider.overrideWithValue(setup.localDir),
+            sourcesProvider.overrideWith(() => _StaticSources(snapshot)),
+          ],
+        );
+        addTearDown(() async {
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pumpAndSettle();
+          container.dispose();
+          await tester.runAsync(() async {
+            await setup.db.close();
+            await setup.temp.delete(recursive: true);
+          });
+        });
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const MaterialApp(home: LocalComicLibraryPage()),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('A'), findsWidgets);
+        expect(find.text('B'), findsWidgets);
+
+        await tester.longPress(find.text('A'));
+        await tester.pumpAndSettle();
+        expect(find.text('已选 1 个文件'), findsOneWidget);
+        await tester.tap(find.text('B'));
+        await tester.pumpAndSettle();
+        expect(find.text('已选 2 个文件'), findsOneWidget);
+
+        await tester.tap(find.text('取消关联'));
+        await tester.pumpAndSettle();
+        expect(find.text('取消关联 2 个文件？'), findsOneWidget);
+        await tester.tap(find.widgetWithText(FilledButton, '确认取消关联'));
+        for (var i = 0; i < 120 && find.text('A').evaluate().isNotEmpty; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        expect(find.text('A'), findsNothing);
+        expect(find.text('B'), findsNothing);
+        expect(setup.source.linkedFiles, isEmpty);
+        for (final entry in setup.originals.entries) {
+          expect(
+            await tester.runAsync(() => File(entry.key).readAsBytes()),
+            entry.value,
+          );
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 1));
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'MangaSourcePage multi-select adds local works and hides them from the catalog keeping originals',
+      (tester) async {
+        final setup = (await tester.runAsync(() async {
+          final temp = await Directory.systemTemp.createTemp('local-batch-ui-');
+          final localDir = await Directory(p.join(temp.path, 'local')).create();
+          final seriesA = await Directory(
+            p.join(localDir.path, 'Batch A'),
+          ).create();
+          final chapterA = await Directory(
+            p.join(seriesA.path, 'Chapter 1'),
+          ).create();
+          final pageA = File(p.join(chapterA.path, '01.png'));
+          await pageA.writeAsBytes(_png(41));
+          final seriesB = await Directory(
+            p.join(localDir.path, 'Batch B'),
+          ).create();
+          final chapterB = await Directory(
+            p.join(seriesB.path, 'Chapter 1'),
+          ).create();
+          final pageB = File(p.join(chapterB.path, '01.png'));
+          await pageB.writeAsBytes(_png(42));
+          final external = File(p.join(temp.path, 'Linked Work.CBZ'));
+          await external.writeAsBytes(_storedZip([('01.png', _png(43))]));
+          final originals = {
+            for (final path in [pageA.path, pageB.path, external.path])
+              path: await File(path).readAsBytes(),
+          };
+          final db = openTestDatabase();
+          final prefs = memoryPreferences();
+          final source = LocalMangaSource(
+            preferences: prefs,
+            resolveRoot: () async => localDir,
+          );
+          final linked = (await source.linkFiles([external.path])).single;
+          final works = await source.discover(source.feeds.first);
+          return (
+            temp: temp,
+            localDir: localDir,
+            db: db,
+            prefs: prefs,
+            source: source,
+            works: works,
+            external: external,
+            originals: originals,
+            linked: linked,
+          );
+        }))!;
+        final snapshot = SourceRegistrySnapshot(
+          entries: [
+            SourceEntry(
+              descriptor: setup.source.descriptor,
+              source: setup.source,
+              enabled: true,
+            ),
+          ],
+          failures: const [],
+        );
+        final container = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(setup.db),
+            preferencesProvider.overrideWithValue(setup.prefs),
+            secureStoreProvider.overrideWithValue(MemorySecureStore()),
+            sourcesProvider.overrideWith(() => _StaticSources(snapshot)),
+          ],
+        );
+        addTearDown(() async {
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pumpAndSettle();
+          container.dispose();
+          await tester.runAsync(() async {
+            await setup.db.close();
+            await setup.temp.delete(recursive: true);
+          });
+        });
+
+        Future<void> waitForFinder(Finder finder, {int seconds = 5}) async {
+          final deadline = DateTime.now().add(Duration(seconds: seconds));
+          while (finder.evaluate().isEmpty &&
+              DateTime.now().isBefore(deadline)) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 20)),
+            );
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+          expect(
+            finder,
+            findsWidgets,
+            reason:
+                'Visible texts: ${tester.widgetList<Text>(find.byType(Text)).map((t) => t.data).join(' | ')}',
+          );
+        }
+
+        Future<void> waitForGone(Finder finder, {int seconds = 5}) async {
+          final deadline = DateTime.now().add(Duration(seconds: seconds));
+          while (finder.evaluate().isNotEmpty &&
+              DateTime.now().isBefore(deadline)) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 20)),
+            );
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+          expect(finder, findsNothing);
+        }
+
+        Finder workCard(String title) => find.ancestor(
+          of: find.text(title),
+          matching: find.byType(MangaSourceCard),
+        );
+
+        Future<void> tapWork(String title) async {
+          final card = workCard(title);
+          await tester.ensureVisible(card);
+          await tester.pumpAndSettle();
+          await tester.tap(card);
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> longPressWork(String title) async {
+          final card = workCard(title);
+          await tester.ensureVisible(card);
+          await tester.pumpAndSettle();
+          await tester.longPress(card);
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> dismissSnackBar() async {
+          tester
+              .state<ScaffoldMessengerState>(find.byType(ScaffoldMessenger))
+              .hideCurrentSnackBar();
+          await tester.pumpAndSettle();
+        }
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const MaterialApp(
+              home: MangaSourcePage(sourceId: localMangaSourceId),
+            ),
+          ),
+        );
+        await waitForFinder(find.text('Batch A'));
+        await waitForFinder(find.text('Linked Work'));
+
+        // Long press starts multi-select; tapping toggles more works.
+        await longPressWork('Batch A');
+        expect(find.text('已选 1'), findsOneWidget);
+        await tapWork('Batch B');
+        expect(find.text('已选 2'), findsOneWidget);
+        await tester.tap(find.text('全选'));
+        await tester.pumpAndSettle();
+        expect(find.text('已选 3'), findsOneWidget);
+
+        await tester.tap(find.text('加入书架'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(FilledButton, '确认'));
+        await waitForFinder(find.textContaining('已加入书架'));
+        final library = LibraryRepository(setup.db);
+        for (final work in setup.works) {
+          expect(
+            await tester.runAsync(
+              () => library.isInLibrary(localMangaSourceId, work.remoteId),
+            ),
+            isTrue,
+          );
+        }
+        expect(find.text('已选 3'), findsNothing);
+        await dismissSnackBar();
+
+        await longPressWork('Batch A');
+        await tapWork('Batch B');
+        await tapWork('Linked Work');
+        expect(find.text('已选 3'), findsOneWidget);
+        await tester.tap(find.text('移出本地来源'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(FilledButton, '确认'));
+        await waitForGone(find.text('Batch A'));
+        await waitForGone(find.text('Linked Work'));
+        expect(find.text('已选 3'), findsNothing);
+        expect(setup.source.hiddenWorks, hasLength(3));
+        for (final work in setup.works) {
+          expect(
+            await tester.runAsync(
+              () => library.isInLibrary(localMangaSourceId, work.remoteId),
+            ),
+            isFalse,
+          );
+        }
+        for (final entry in setup.originals.entries) {
+          expect(
+            await tester.runAsync(() => File(entry.key).readAsBytes()),
+            entry.value,
+          );
+        }
+
+        // The removed works stay restorable while their files remain on disk.
+        await tester.tap(find.byTooltip('来源更多'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('已移除作品'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('恢复全部'));
+        await waitForFinder(workCard('Batch A'));
+        await waitForFinder(workCard('Linked Work'));
+        expect(setup.source.hiddenWorks, isEmpty);
+        expect(tester.takeException(), isNull);
+      },
     );
   });
 }

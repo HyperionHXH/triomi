@@ -11,7 +11,7 @@ typedef MihonImageLoader = Future<Map<String, Object?>> Function();
 final class MihonImageLease {
   static final _cleanup = Finalizer<List<String>>((paths) {
     for (final path in paths) {
-      MihonImageBridge._loaders.remove(path);
+      MihonImageBridge._remove(path);
     }
   });
   final _paths = <String>[];
@@ -23,10 +23,14 @@ final class MihonImageLease {
 
   Future<String> register(String key, MihonImageLoader loader) async {
     if (_closed) throw StateError('图片会话已关闭');
-    final url = await MihonImageBridge.register('${MihonImageBridge._nextId++}-$key', loader);
+    final url = await MihonImageBridge.register(
+      '${MihonImageBridge._nextId++}-$key',
+      loader,
+    );
     final path = Uri.parse(url).path;
+    MihonImageBridge._identities[path] = key;
     if (_closed) {
-      MihonImageBridge._loaders.remove(path);
+      MihonImageBridge._remove(path);
       throw StateError('图片会话已关闭');
     }
     _paths.add(path);
@@ -38,7 +42,7 @@ final class MihonImageLease {
     _closed = true;
     _cleanup.detach(this);
     for (final path in _paths) {
-      MihonImageBridge._loaders.remove(path);
+      MihonImageBridge._remove(path);
     }
     _paths.clear();
   }
@@ -56,6 +60,20 @@ abstract final class MihonImageBridge {
   ).join();
   static final _loaders = <String, MihonImageLoader>{};
   static final _pending = <String, Future<Map<String, Object?>>>{};
+  static final _identities = <String, String>{};
+
+  static void _remove(String path) {
+    _loaders.remove(path);
+    _identities.remove(path);
+  }
+
+  /// The URL carries an ephemeral lease. Checkpoints use the source's hashed
+  /// image identity instead, so reopening a chapter can reuse verified pages.
+  static String checkpointIdentity(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri?.host != '127.0.0.1' || uri?.scheme != 'http') return url;
+    return _identities[uri!.path] ?? url;
+  }
 
   static Future<String> register(String key, MihonImageLoader loader) async {
     final Future<HttpServer> pending =
@@ -67,10 +85,9 @@ abstract final class MihonImageBridge {
     return 'http://127.0.0.1:${server.port}$path';
   }
 
-  /// Downloads run in a cancellable operation zone. Loading registered images
-  /// directly preserves that owner across the native/desktop host seam instead
-  /// of losing it on the loopback HTTP server's unrelated request zone.
-  static Future<List<int>?> tryLoadBytes(String value, {int? maxBytes}) async {
+  /// Preserve the request owner and structured upstream errors across the host
+  /// seam, rather than fetching the same bytes over loopback HTTP.
+  static Future<File?> tryLoadFile(String value) async {
     final uri = Uri.tryParse(value);
     final server = _server;
     if (server == null ||
@@ -91,7 +108,13 @@ abstract final class MihonImageBridge {
     if (cancellation?.cancelled == true) throw cancellation!.token.cancelError!;
     final path = result['filePath'];
     if (path is! String) throw StateError('Missing plugin image file');
-    final file = File(path);
+    return File(path);
+  }
+
+  static Future<List<int>?> tryLoadBytes(String value, {int? maxBytes}) async {
+    final file = await tryLoadFile(value);
+    if (file == null) return null;
+    final cancellation = SourceRequestCancellation.current;
     if (maxBytes != null && await file.length() > maxBytes) {
       throw const FormatException('图片超过预读预算');
     }
