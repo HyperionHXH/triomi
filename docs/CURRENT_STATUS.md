@@ -2,6 +2,14 @@
 
 iOS 开发与发布见 [GitHub Actions 构建与 USB 真机验收](IOS_ADAPTATION.md#github-actions-构建与-usb-真机验收)。
 
+## iOS 主线同步：0.19.8 / 构建 242
+
+同步至主线 `86b57c1`：本地漫画可批量加入书架、移出并恢复，原件和阅读进度保留；在线翻页分离取图和解码，跳页取消不再需要的预读；下载续传校验已写入页，同一来源限流不阻塞其他来源。保留 iOS 文件授权、漫画来源专用图片处理和 AVPlayer。JS 规则可显式选择读取来源自身渲染后的 HTTPS 网页，不影响现有 HTTP 路径或手动网站登录会话。
+
+源码 `e42131e` 的 [候选构建](https://github.com/HyperionHXH/triomi/actions/runs/50461043645) 通过 7 项原生 WebKit 和文件授权测试；本地 118 项定向 Flutter 回归、43 项打包和 USB 工具测试通过，静态分析无问题。USB 主机命令超时后从同一运行恢复取证，真机报告 474 项通过、零失败和诊断，包含批量加入/移出/恢复及在线翻页预读。34 张实屏截图中查看了 CBZ 翻页与漫画下载管理。只安装及卸载独立验收 App，未覆盖正式 App。未重跑第三方来源实网审计。
+
+[独立 iOS Release](https://github.com/HyperionHXH/triomi/releases/tag/v0.19.8-ios.242) 来自同一提交的 [发布流程](https://github.com/HyperionHXH/triomi/actions/runs/50465055973)。四个公开附件均匿名回下载并核对大小和 SHA-256；未签名 IPA 为 15,038,627 字节，SHA-256 `c8981ca69ffe3ed6dd7886a02f15589cdcfc9e4ad44841279f020e1a282ced70`。主线 Latest 保持 `v0.19.8`。
+
 ## iOS 主线同步：0.19.6 / 构建 240
 
 同步主线至 `723b743`：漫画翻页预解码相邻页，支持从「文件」选择 CBZ／ZIP 或漫画目录原位阅读，移出作品保留原件和进度；番剧换源按正篇集数匹配且继续使用 AVPlayer；小说支持离线正文搜索和返回原位，更新页可查看本版说明。
