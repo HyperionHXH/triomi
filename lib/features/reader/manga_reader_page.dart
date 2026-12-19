@@ -158,9 +158,8 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
   int _requestSeq = 0;
   SourceRequestCancellation? _warmup;
   final _pageBuffer = MangaPageBuffer();
-  ({Object key, List<ImageProvider> images, int tail, int chapter})?
-  _pagedWarmup;
-  SourceRequestCancellation? _tailWarmup;
+  ({Object key, bool hasPrevious, List<String> urls})? _pagedWarmup;
+  ({String url, SourceRequestCancellation owner})? _pagedFetch;
   bool _warmingPagedImages = false;
   final _warmedContents = <String, (ContentProvider, ChapterContent)>{};
   ChapterContent? _activeContent;
@@ -298,8 +297,7 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
     if (!current) {
       _clearWheelInertia();
       _warmup?.cancel();
-      _tailWarmup?.cancel();
-      _pagedWarmup = null;
+      _cancelPagedWarmup();
     } else if (restored) {
       WidgetsBinding.instance.addPostFrameCallback(
         (_) => _restoreReaderFocus(),
@@ -314,8 +312,7 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
     _wheelInertiaTimer?.cancel();
     _windowFullscreen.dispose();
     _warmup?.cancel();
-    _tailWarmup?.cancel();
-    _pagedWarmup = null;
+    _cancelPagedWarmup();
     _releaseActiveContent();
     for (final (_, content) in _warmedContents.values) {
       MihonChapterContent.release(content);
@@ -345,8 +342,7 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
     _foreground = state == AppLifecycleState.resumed;
     if (!_foreground) {
       _warmup?.cancel();
-      _tailWarmup?.cancel();
-      _pagedWarmup = null;
+      _cancelPagedWarmup();
     } else if (!_loading && _images.isNotEmpty) {
       setState(() {});
       unawaited(_preloadNeighbour());
@@ -365,8 +361,7 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
   Future<void> _load() async {
     final seq = ++_requestSeq;
     _warmup?.cancel();
-    _tailWarmup?.cancel();
-    _pagedWarmup = null;
+    _cancelPagedWarmup();
     _releaseActiveContent();
     _geometry.clear();
     _geometryRevision++;
@@ -780,6 +775,9 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
         !_foreground ||
         !_routeCurrent ||
         _activeContent is MihonChapterContent ||
+        (_isPaged &&
+            _images.any(_isRemotePage) &&
+            (_pagedWarmup == null || _page < _images.length - 2)) ||
         isLocalMangaSourceId(_item.sourceId)) {
       return;
     }
@@ -2058,6 +2056,14 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
     );
   }
 
+  bool _isRemotePage(String url) =>
+      url.startsWith('https://') || url.startsWith('http://');
+
+  void _cancelPagedWarmup() {
+    _pagedWarmup = null;
+    _pagedFetch?.owner.cancel();
+  }
+
   void _schedulePagedWarmup(MangaLayout layout) {
     if (!_isPaged ||
         !_foreground ||
@@ -2066,11 +2072,10 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
         _error != null ||
         _transitionOrigin != null ||
         _images.length < 2) {
-      _pagedWarmup = null;
+      _cancelPagedWarmup();
       return;
     }
-    final screen = layout.screenOf(_page, _part);
-    final visible = layout.screens[screen];
+    final visible = layout.screens[layout.screenOf(_page, _part)];
     final first = visible.first.source;
     final last = visible.last.source;
     final http = ref.watch(sourceHttpClientProvider);
@@ -2086,25 +2091,34 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
       _viewSettings.cacheMiB,
     );
     if (_pagedWarmup?.key == key) return;
-    _pagedWarmup = (
-      key: key,
-      tail: last + 4,
-      chapter: _requestSeq,
-      images: [
-        for (var i = last + 1; i < _images.length && i <= last + 3; i++)
-          _pageProvider(_images[i], sourceId, http, width),
-        if (first > 0) _pageProvider(_images[first - 1], sourceId, http, width),
-      ],
-    );
-    // Let the visible image attach first. Use the same resized cache keys as
-    // rendering, for HTTP, downloaded files and archived pages alike.
-    if (!_warmingPagedImages) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_disposing && !_warmingPagedImages) {
-          unawaited(_warmPagedImages(createLocalImageConfiguration(context)));
-        }
-      });
-    }
+    final lookahead = _activeContent == null ? 3 : 6;
+    final urls = [
+      for (var i = last + 1; i < _images.length && i <= last + lookahead; i++)
+        _images[i],
+      if (first > 0) _images[first - 1],
+    ];
+    final batch = _pagedWarmup = (key: key, hasPrevious: first > 0, urls: urls);
+    final images = _images;
+    final online = urls.any(_isRemotePage);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _disposing || !identical(batch, _pagedWarmup)) return;
+      final keep = {
+        for (final url in urls) (sourceId, url),
+        for (var i = first; i <= last; i++) (sourceId, images[i]),
+      };
+      // A transfer which has become visible can finish for its new consumer.
+      if (_pagedFetch case (:final url, :final owner)
+          when !keep.contains((sourceId, url))) {
+        owner.cancel();
+      }
+      if (online) {
+        _warmup?.cancel();
+        _pageBuffer.retain(keep);
+      }
+      if (!_warmingPagedImages) {
+        unawaited(_warmPagedImages(createLocalImageConfiguration(context)));
+      }
+    });
   }
 
   Future<void> _warmPagedImages(ImageConfiguration configuration) async {
@@ -2113,76 +2127,80 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage>
       while (mounted && !_disposing) {
         final batch = _pagedWarmup;
         if (batch == null) return;
-        // Leave room for visible images; a long strip should not push the next
-        // page out of the cache merely to warm more distant pages.
-        var remaining =
-            PaintingBinding.instance.imageCache.maximumSizeBytes ~/ 2;
-        var failed = false;
-        for (final image in batch.images) {
-          if (!mounted ||
-              _disposing ||
-              !identical(batch, _pagedWarmup) ||
-              remaining <= 0) {
-            break;
-          }
-          final stream = image.resolve(configuration);
-          final decoded = Completer<int?>();
-          final listener = ImageStreamListener(
-            (info, _) {
-              if (!decoded.isCompleted) decoded.complete(info.sizeBytes);
-              info.dispose();
-            },
-            onError: (_, _) {
-              if (!decoded.isCompleted) decoded.complete(null);
-            },
-          );
-          stream.addListener(listener);
-          try {
-            final size = await decoded.future;
-            if (size == null) {
-              failed = true;
+        final http = ref.read(sourceHttpClientProvider);
+        final sourceId = _chapter.sourceId;
+        final width = _pageDecodeWidth;
+        final cache = PaintingBinding.instance.imageCache;
+        var budget = cache.maximumSizeBytes ~/ 2;
+        var decoding = Future<void>.value();
+        var fetchFailed = false;
+        bool active() =>
+            mounted && !_disposing && identical(batch, _pagedWarmup);
+        for (var i = 0; i < batch.urls.length && active(); i++) {
+          final url = batch.urls[i];
+          final provider = _pageProvider(url, sourceId, http, width);
+          final key = await provider.obtainKey(configuration);
+          if (!active()) break;
+          if (cache.statusForKey(key).tracked) continue;
+          if (_isRemotePage(url)) {
+            final owner = SourceRequestCancellation();
+            _pagedFetch = (url: url, owner: owner);
+            try {
+              if (!await _pageBuffer.preload(http, sourceId, url, owner)) break;
+            } catch (_) {
+              // Do not start next-chapter requests after a failed transfer.
+              fetchFailed = true;
               break;
+            } finally {
+              _pagedFetch = null;
             }
-            remaining -= size;
-          } finally {
-            stream.removeListener(listener);
+          }
+          final decode =
+              i < 3 || batch.hasPrevious && i == batch.urls.length - 1;
+          if (decode && active()) {
+            decoding = decoding.then((_) async {
+              if (active() && budget > 0) {
+                budget -= await _decodePage(provider, configuration);
+              }
+            });
           }
         }
-        if (!identical(batch, _pagedWarmup)) continue;
-        if (!failed && remaining > 0 && _activeContent != null) {
-          await _warmCompressedPages(batch.tail, batch.chapter);
+        await decoding;
+        if (identical(batch, _pagedWarmup)) {
+          if (!fetchFailed &&
+              _activeContent != null &&
+              _page >= _images.length - 2 &&
+              _images.any(_isRemotePage)) {
+            unawaited(_preloadNeighbour());
+          }
+          return;
         }
-        if (identical(batch, _pagedWarmup)) return;
       }
     } finally {
       _warmingPagedImages = false;
     }
   }
 
-  Future<void> _warmCompressedPages(int start, int chapter) async {
-    if (start >= _images.length ||
-        chapter != _requestSeq ||
-        !_routeCurrent ||
-        !_foreground) {
-      return;
-    }
-    final owner = _tailWarmup = SourceRequestCancellation();
-    final pages = _images;
-    final sourceId = _chapter.sourceId;
-    final http = ref.read(sourceHttpClientProvider);
+  Future<int> _decodePage(
+    ImageProvider provider,
+    ImageConfiguration configuration,
+  ) async {
+    final stream = provider.resolve(configuration);
+    final decoded = Completer<int>();
+    final listener = ImageStreamListener(
+      (info, _) {
+        if (!decoded.isCompleted) decoded.complete(info.sizeBytes);
+        info.dispose();
+      },
+      onError: (_, _) {
+        if (!decoded.isCompleted) decoded.complete(0);
+      },
+    );
+    stream.addListener(listener);
     try {
-      for (var i = start; i < pages.length && i < start + 3; i++) {
-        if (_pagedWarmup?.tail != start ||
-            _pagedWarmup?.chapter != chapter ||
-            owner.cancelled) {
-          return;
-        }
-        if (!await _pageBuffer.preload(http, sourceId, pages[i], owner)) return;
-      }
-    } catch (_) {
-      // A blocked or failed speculative page never causes a retry burst.
+      return await decoded.future;
     } finally {
-      if (identical(owner, _tailWarmup)) _tailWarmup = null;
+      stream.removeListener(listener);
     }
   }
 

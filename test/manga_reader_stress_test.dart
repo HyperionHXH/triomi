@@ -297,6 +297,57 @@ void main() {
     },
   );
 
+  testWidgets(
+    'jumping past a slow prefetch cancels it and renders the destination',
+    (tester) async {
+      final urls = [
+        for (var i = 0; i < 12; i++) 'https://example.test/page-$i.png',
+      ];
+      final source = _ScriptedSource()..behaviors['c1'] = [() => instant(urls)];
+      final bytes = base64Decode(_pngBase64);
+      final cancelled = Completer<void>();
+      final http = FakeHttpClient((request) async {
+        if (request.url == urls[1]) {
+          final owner = SourceRequestCancellation.current!;
+          final error = await owner.token.whenCancel;
+          cancelled.complete();
+          throw error;
+        }
+        return SourceResponse(statusCode: 200, body: '', bodyBytes: bytes);
+      })..bytesHandler = (_) => bytes;
+      await pumpReader(tester, source: source, chapters: [c1], http: http);
+      await waitUntil(
+        tester,
+        () => http.requests.any((request) => request.url == urls[1]),
+        'first speculative page starts',
+      );
+      tester.widget<Slider>(find.byType(Slider)).onChanged!(11);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await waitUntil(
+        tester,
+        () => cancelled.isCompleted && find.text('11/12').evaluate().isNotEmpty,
+        'old request cancels on jump',
+      );
+      final destination = find.byWidgetPredicate(
+        (widget) => widget is MangaPageImage && widget.url == urls[10],
+      );
+      await waitUntil(
+        tester,
+        () => find
+            .descendant(of: destination, matching: find.byType(FittedBox))
+            .evaluate()
+            .isNotEmpty,
+        'destination page renders',
+      );
+      expect(
+        http.requests.where((request) => request.url == urls[10]),
+        hasLength(1),
+      );
+      expect(http.requests.where((request) => request.url == urls[2]), isEmpty);
+    },
+  );
+
   testWidgets('换章慢响应：加载期无滑杆无 0/0，完成后显示新章页码', (tester) async {
     final dir = Directory.systemTemp.createTempSync('triomi_d97_slow_');
     addTearDown(() => dir.deleteSync(recursive: true));
