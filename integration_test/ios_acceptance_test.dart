@@ -23,6 +23,7 @@ import 'ios_source_recovery_test.dart' as source_recovery;
 import 'ios_storage_live_test.dart' as storage;
 import 'ios_update_live_test.dart' as update_native;
 import 'ios_video_live_test.dart' as video;
+import 'local_manga_source_live_test.dart' as batch_manga;
 import 'local_novel_reader_live_test.dart' as local_novel;
 import 'manga_paged_preload_live_test.dart' as manga_preload;
 import 'media_records_live_test.dart' as media_records;
@@ -43,6 +44,7 @@ void main() {
   manga_zoom.main();
   manga_updates.main();
   local_manga.main();
+  batch_manga.main();
   manga_preload.pagedPreloadTests();
   local_novel.main();
   novel_layout.main();

@@ -246,7 +246,8 @@ class FlutterJsRuntime implements JsRuntime {
     ownerZone.run(
       () => Future<void>.microtask(() async {
         final encoded = await _dispatch(payload);
-        if (_disposed || !identical(runtime, _js) ||
+        if (_disposed ||
+            !identical(runtime, _js) ||
             (invocation != null &&
                 !identical(
                   _calls[invocationId]?.completion,
@@ -395,7 +396,8 @@ class FlutterJsRuntime implements JsRuntime {
         method: options.method || 'GET',
         headers: options.headers || {},
         body: options.body === undefined || options.body === null ? null : String(options.body),
-        bodyType: options.bodyType || null
+        bodyType: options.bodyType || null,
+        webViewSelector: options.webViewSelector === undefined ? null : options.webViewSelector
       }).then(unwrap);
     },
     select: function (html, selector, fields, baseUrl) {

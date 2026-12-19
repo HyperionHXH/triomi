@@ -310,7 +310,12 @@ class _IosJsBroker {
     // failed Future cannot deliver errors across Dart error-zone boundaries.
     return pending.zone.run(() async {
       try {
-        final response = runtime._host(payload);
+        final response = runZoned(
+          () => runtime._host(payload),
+          zoneValues: {
+            #triomiIosRuleCall: (pending.session, parentId as String),
+          },
+        );
         final owner = pending.owner;
         final value = await (owner == null
             ? response

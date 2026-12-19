@@ -102,8 +102,12 @@ final downloadQualityProbeProvider = Provider<DownloadQualityProbe>((ref) {
             }
             final headers = line.headers;
             final platform = defaultTargetPlatform;
-            final useNativeCookies = fromPage && !line.omitCookies && !kIsWeb &&
-                (platform == TargetPlatform.windows || platform == TargetPlatform.iOS);
+            final useNativeCookies =
+                fromPage &&
+                !line.omitCookies &&
+                !kIsWeb &&
+                (platform == TargetPlatform.windows ||
+                    platform == TargetPlatform.iOS);
             final playlist = await fetchHlsManifest(
               http: http,
               sourceId: descriptor.id,
@@ -113,9 +117,10 @@ final downloadQualityProbeProvider = Provider<DownloadQualityProbe>((ref) {
                 final scoped = mediaHeadersForOrigin(headers, uri, uriToFetch);
                 if (!useNativeCookies) return scoped;
                 final cookie = platform == TargetPlatform.iOS
-                    ? await const MethodChannel('triomi/platform').invokeMethod<String>(
-                        'videoCookieHeader', {'url': uriToFetch.toString()},
-                      )
+                    ? await const MethodChannel('triomi/platform')
+                          .invokeMethod<String>('videoCookieHeader', {
+                            'url': uriToFetch.toString(),
+                          })
                     : await WindowsSourceSession.videoCookies(
                         uriToFetch.toString(),
                         sourceId: descriptor.id,
@@ -316,7 +321,7 @@ class DownloadController extends AsyncNotifier<List<DownloadGroup>>
 
   bool get _foregroundOnly =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
-  final _novelSourceReadyAt = <String, DateTime>{};
+  final _sourceReadyAt = <String, DateTime>{};
   Timer? _retryTimer;
   Completer<void>? _retryWake;
   bool _pumpAgain = false;
@@ -869,12 +874,12 @@ class DownloadController extends AsyncNotifier<List<DownloadGroup>>
           continue;
         }
         final now = DateTime.now();
-        _novelSourceReadyAt.removeWhere((_, at) => !at.isAfter(now));
+        _sourceReadyAt.removeWhere((_, at) => !at.isAfter(now));
         DownloadRow? selected;
         DateTime? next;
         for (final candidate in eligible) {
           var readyAt = candidate.retryAt;
-          final sourceAt = _novelSourceReadyAt[candidate.sourceId];
+          final sourceAt = _sourceReadyAt[candidate.sourceId];
           if (sourceAt != null &&
               (readyAt == null || sourceAt.isAfter(readyAt))) {
             readyAt = sourceAt;
@@ -963,13 +968,13 @@ class DownloadController extends AsyncNotifier<List<DownloadGroup>>
               },
             );
           } on Object catch (error) {
-            if (isNovel && DownloadRetryPolicy.rateLimited(error)) {
+            if (DownloadRetryPolicy.rateLimited(error)) {
               cooldown = DownloadRetryPolicy.nextAttempt(row.retryCount, error);
             }
             // The service owns the failed chapter's persisted status.
           } finally {
             if (cooldown != null || paceNovel) {
-              _novelSourceReadyAt[row.sourceId] =
+              _sourceReadyAt[row.sourceId] =
                   cooldown ??
                   DateTime.now().add(DownloadRetryPolicy.novelSpacing);
             }

@@ -22,7 +22,7 @@ class SourceNetworkImage extends ImageProvider<SourceNetworkImage> {
     this.sourceId = 'images',
     this.scale = 1,
     this.headers = const {},
-    this.prefetchedBytes,
+    this.loadPageBytes,
   });
 
   final String url;
@@ -30,7 +30,7 @@ class SourceNetworkImage extends ImageProvider<SourceNetworkImage> {
   final String sourceId;
   final double scale;
   final Map<String, String> headers;
-  final Uint8List? Function()? prefetchedBytes;
+  final Future<Uint8List> Function()? loadPageBytes;
 
   @override
   Future<SourceNetworkImage> obtainKey(ImageConfiguration configuration) =>
@@ -44,15 +44,10 @@ class SourceNetworkImage extends ImageProvider<SourceNetworkImage> {
 
   Future<ui.Codec> _load(ImageDecoderCallback decode) async {
     try {
-      final prefetched = prefetchedBytes?.call();
-      if (prefetched != null) {
-        try {
-          return await decode(
-            await ui.ImmutableBuffer.fromUint8List(prefetched),
-          );
-        } catch (_) {
-          // Use the normal request if speculative bytes were not an image.
-        }
+      if (loadPageBytes case final load?) {
+        return await decode(
+          await ui.ImmutableBuffer.fromUint8List(await load()),
+        );
       }
       CoverStore? store;
       if (const BangumiRoutePolicy().isPublicCover(url)) {
@@ -127,7 +122,8 @@ class SourceNetworkImage extends ImageProvider<SourceNetworkImage> {
       other.url == url &&
       identical(other.http, http) &&
       other.sourceId == sourceId &&
-      other.scale == scale && mapEquals(other.headers, headers);
+      other.scale == scale &&
+      mapEquals(other.headers, headers);
 
   @override
   int get hashCode {
@@ -135,6 +131,12 @@ class SourceNetworkImage extends ImageProvider<SourceNetworkImage> {
     for (final entry in headers.entries) {
       headerHash ^= Object.hash(entry.key, entry.value);
     }
-    return Object.hash(url, identityHashCode(http), sourceId, scale, headerHash);
+    return Object.hash(
+      url,
+      identityHashCode(http),
+      sourceId,
+      scale,
+      headerHash,
+    );
   }
 }

@@ -320,36 +320,42 @@ class DownloadService {
           final url = content.images[index];
           final name =
               '${(index + 1).toString().padLeft(4, '0')}${_extensionOf(url)}';
-          if (!await checkpoint.valid(name, url: url)) {
+          final identity = MihonImageBridge.checkpointIdentity(url);
+          if (!await checkpoint.valid(name, url: identity)) {
             final file = File(
               storageFilePath('$directory${Platform.pathSeparator}$name'),
             );
             final temporary = File(storageFilePath('${file.path}.part'));
-            var imageBytes = await MihonImageBridge.tryLoadBytes(url);
-            if (imageBytes == null &&
-                (row.sourceId == 'jmcomic' || row.sourceId == 'ehentai')) {
-              // These sources resolve image pages or restore scrambled pixels.
-              // Checkpoints must hash the resulting offline image, not raw IO.
-              imageBytes = await http.fetchBytes(
+            final pluginFile = await MihonImageBridge.tryLoadFile(url);
+            check();
+            final SourceByteStream response;
+            if (pluginFile != null) {
+              response = SourceByteStream(
+                stream: pluginFile.openRead(),
+                url: url,
+                contentLength: await pluginFile.length(),
+              );
+            } else if (row.sourceId == 'jmcomic' || row.sourceId == 'ehentai') {
+              // Persist the decoded source image, not its transport encoding.
+              final bytes = await http.fetchBytes(
+                url,
+                sourceId: row.sourceId,
+                headers: content.imageHeaders,
+              );
+              response = SourceByteStream(
+                stream: Stream.value(bytes),
+                url: url,
+                contentLength: bytes.length,
+              );
+            } else {
+              response = await http.downloadBytes(
                 url,
                 sourceId: row.sourceId,
                 headers: content.imageHeaders,
               );
             }
-            check();
-            final response = imageBytes == null
-                ? await http.downloadBytes(
-                    url,
-                    sourceId: row.sourceId,
-                    headers: content.imageHeaders,
-                  )
-                : SourceByteStream(
-                    stream: Stream.value(imageBytes),
-                    url: url,
-                    contentLength: imageBytes.length,
-                  );
             if (response.statusCode < 200 || response.statusCode >= 300) {
-              await response.stream.listen(null).cancel();
+              await response.close();
               throw SourceException(
                 sourceId: row.sourceId,
                 type: response.statusCode == 429
@@ -362,18 +368,27 @@ class DownloadService {
                 ),
               );
             }
-            final sink = temporary.openWrite();
             var received = 0;
+            final Digest digest;
             try {
-              await for (final chunk in response.stream) {
-                check();
-                sink.add(chunk);
-                received += chunk.length;
-                meter.add(chunk.length);
+              final writer = await temporary.open(mode: FileMode.write);
+              try {
+                digest = await sha256
+                    .bind(
+                      response.stream.asyncMap((chunk) async {
+                        check();
+                        await writer.writeFrom(chunk);
+                        received += chunk.length;
+                        meter.add(chunk.length);
+                        return chunk;
+                      }),
+                    )
+                    .first;
+              } finally {
+                await writer.close();
               }
-              await sink.flush();
             } finally {
-              await sink.close();
+              await response.close();
             }
             check();
             if (received == 0 ||
@@ -386,8 +401,10 @@ class DownloadService {
               );
             }
             // Never publish an HTTP error document or a truncated image as a page.
-            final codec = await ui.instantiateImageCodec(
-              await temporary.readAsBytes(),
+            final codec = await ui.instantiateImageCodecFromBuffer(
+              await ui.ImmutableBuffer.fromFilePath(temporary.path),
+              targetWidth: 1,
+              targetHeight: 1,
             );
             try {
               final frame = await codec.getNextFrame();
@@ -397,7 +414,12 @@ class DownloadService {
             }
             check();
             await temporary.rename(file.path);
-            await checkpoint.record(name, url);
+            await checkpoint.record(
+              name,
+              identity,
+              bytes: received,
+              digest: digest,
+            );
           }
           files.add(name);
           check();

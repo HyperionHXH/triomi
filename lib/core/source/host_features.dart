@@ -1,8 +1,16 @@
+import 'package:flutter/foundation.dart';
+
 /// Compiled, source-scoped gateway contracts. Rules cannot add native code or
 /// obtain account secrets by declaring a feature; declarations only constrain
 /// compatibility. Version these IDs when the native contract changes.
 abstract final class SourceHostFeatures {
-  static const supported = <String>{
+  static const webView = 'js.webview.v1';
+
+  static Set<String> get supported =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS ? _ios : _shared;
+
+  static const _ios = {..._shared, webView};
+  static const _shared = <String>{
     'ehentai.native.v1',
     'jmcomic.api.v1',
     'jmcomic.image.v1',
@@ -39,9 +47,12 @@ abstract final class SourceHostFeatures {
   static void requireSupported(
     String id,
     Iterable<String> declared, {
-    Set<String> available = supported,
+    Set<String>? available,
   }) {
-    final missing = requiredFor(id, declared).difference(available);
+    final missing = requiredFor(
+      id,
+      declared,
+    ).difference(available ?? supported);
     if (missing.isNotEmpty) {
       throw StateError('当前应用缺少原生网关能力：${missing.join(', ')}。请更新应用；仅更新JSON无法补齐。');
     }

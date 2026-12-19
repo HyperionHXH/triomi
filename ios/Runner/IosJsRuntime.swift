@@ -1,6 +1,189 @@
 import Flutter
 import WebKit
 
+/// The site runs in a fresh browser, never in the rule's capability world.
+/// Block off-origin resources before navigation, including subresource redirects.
+final class IosRulePage: NSObject, WKNavigationDelegate {
+    private let url: URL
+    private let selector: String
+    private var complete: FlutterResult?
+    private var view: WKWebView?
+    private var deadline: DispatchWorkItem?
+    private var status: Int?
+    private var generation = 0
+
+    init(url: URL, selector: String, completion: @escaping FlutterResult) {
+        self.url = url
+        self.selector = selector
+        complete = completion
+        super.init()
+    }
+
+    static func allowedURL(_ value: String) -> URL? {
+        guard let url = IosWebSession.webURL(value, httpsOnly: true),
+              let host = url.host?.lowercased(),
+              host.range(of: #"^[a-z0-9-]+(\.[a-z0-9-]+)+$"#, options: .regularExpression) != nil,
+              host.split(separator: ".").last?.first?.isLetter == true,
+              !host.hasSuffix(".localhost"), !host.hasSuffix(".local"),
+              url.port == nil || url.port == 443 else { return nil }
+        return url
+    }
+
+    func start() {
+        let timeout = DispatchWorkItem { [weak self] in
+            self?.fail("rule_web_timeout", "等待网页内容超时")
+        }
+        deadline = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: timeout)
+        // The allowed host was restricted to DNS characters; in particular,
+        // only dots need escaping in WebKit's content-blocker regex syntax.
+        let rules = Self.contentRules(host: url.host!.lowercased())
+        let ruleStore: WKContentRuleListStore? = WKContentRuleListStore.default()
+        guard let store = ruleStore,
+              let data = try? JSONSerialization.data(withJSONObject: rules),
+              let json = String(data: data, encoding: .utf8) else {
+            fail("rule_web_permission", "无法创建网页访问范围")
+            return
+        }
+        let identifier = "triomi-rule-\(UUID().uuidString)"
+        store.compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: json) { [weak self] list, _ in
+            defer { if list != nil { store.removeContentRuleList(forIdentifier: identifier) { _ in } } }
+            guard let self = self, self.complete != nil else { return }
+            guard let list = list else {
+                self.fail("rule_web_permission", "无法启用网页访问限制")
+                return
+            }
+            let configuration = WKWebViewConfiguration()
+            configuration.websiteDataStore = .nonPersistent()
+            configuration.processPool = WKProcessPool()
+            configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+            configuration.userContentController.add(list)
+            let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: configuration)
+            self.view = web
+            web.navigationDelegate = self
+            web.load(URLRequest(url: self.url))
+        }
+    }
+
+    static func contentRules(host: String) -> [[String: [String: String]]] {
+        let escaped = host.replacingOccurrences(of: ".", with: "\\.")
+        var rules = [["trigger": ["url-filter": ".*"], "action": ["type": "block"]]]
+        for authority in [escaped, escaped + ":443"] {
+            rules.append(["trigger": ["url-filter": "^https://\(authority)/"],
+                          "action": ["type": "ignore-previous-rules"]])
+        }
+        return rules
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        let main = action.targetFrame?.isMainFrame == true
+        let allowed = main && action.request.httpMethod == "GET" &&
+            action.request.url.flatMap { Self.allowedURL($0.absoluteString) }
+                .map { IosVideoResolver.sameOrigin(url, $0) } == true
+        decisionHandler(allowed ? .allow : .cancel)
+        if main && !allowed { fail("rule_web_permission", "网页跳转超出来源的 HTTPS 范围") }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        guard response.isForMainFrame, let http = response.response as? HTTPURLResponse,
+              let target = http.url, IosVideoResolver.sameOrigin(url, target) else {
+            decisionHandler(.cancel)
+            fail("rule_web_permission", "网页响应超出来源的 HTTPS 范围")
+            return
+        }
+        let code = http.statusCode
+        guard (200..<300).contains(code) else {
+            decisionHandler(.cancel)
+            let category = code == 401 || code == 403 ? "auth" : code == 429 ? "rate" : code == 404 ? "missing" : "network"
+            fail("rule_web_" + category, "站点请求失败（HTTP \(code)）")
+            return
+        }
+        guard response.canShowMIMEType, ["text/html", "application/xhtml+xml"].contains(http.mimeType ?? ""),
+              http.expectedContentLength <= 2 * 1024 * 1024 else {
+            decisionHandler(.cancel)
+            fail("rule_web_parse", "网页格式不受支持或响应过大")
+            return
+        }
+        status = code
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        generation += 1
+        status = nil
+    }
+
+    static let captureScript = """
+        if (!document.querySelector(selector)) {
+            await new Promise(resolve => {
+                const observer = new MutationObserver(() => {
+                    if (document.querySelector(selector)) { observer.disconnect(); resolve(); }
+                });
+                observer.observe(document, {subtree: true, childList: true, attributes: true});
+            });
+        }
+        const html = document.documentElement.outerHTML;
+        return html.length <= 524288 ? html : null;
+        """
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard complete != nil, let code = status, let page = webView.url,
+              IosVideoResolver.sameOrigin(url, page) else { return }
+        let current = generation
+        webView.callAsyncJavaScript(Self.captureScript, arguments: ["selector": selector],
+                                    in: nil, in: .defaultClient) { [weak self] result in
+            guard let self = self, self.complete != nil, self.generation == current,
+                  let finalURL = self.view?.url, IosVideoResolver.sameOrigin(self.url, finalURL) else { return }
+            switch result {
+            case .success(let value):
+                guard let html = value as? String else {
+                    self.fail("rule_web_parse", "渲染后的网页超过 512 Ki 字符")
+                    return
+                }
+                self.finish(["status": code, "body": html, "url": finalURL.absoluteString])
+            case .failure:
+                self.fail("rule_web_parse", "无法按所给 CSS 选择器读取网页")
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        navigationFailed(error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        navigationFailed(error)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        fail("rule_web_network", "网页进程已结束")
+    }
+
+    func cancel() { fail("rule_web_permission", "规则调用已结束") }
+
+    private func navigationFailed(_ error: Error) {
+        let code = (error as NSError).code
+        if code == NSURLErrorCancelled { return }
+        fail(code == NSURLErrorTimedOut ? "rule_web_timeout" : "rule_web_network", "无法加载来源网页")
+    }
+
+    private func fail(_ code: String, _ message: String) {
+        finish(FlutterError(code: code, message: message, details: nil))
+    }
+
+    private func finish(_ value: Any) {
+        guard let result = complete else { return }
+        complete = nil
+        deadline?.cancel()
+        view?.navigationDelegate = nil
+        view?.stopLoading()
+        view = nil
+        result(value)
+    }
+}
+
 /// WebKit owns JS execution in WebContent, never the Flutter/UI thread.
 /// Each session uses a nonpersistent store and a separate process pool. Public
 /// WebKit APIs do not expose a PID kill or a committed-memory budget: destroying
@@ -25,6 +208,15 @@ final class IosJsRuntime {
     func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         guard let args = call.arguments as? [String: Any], let identity = args["session"] as? String else {
             result(FlutterError(code: "js_execution", message: "无效的 JS 会话", details: nil))
+            return
+        }
+        if call.method == "renderPage" {
+            guard let session = sessions[identity], let id = args["id"] as? String,
+                  let url = args["url"] as? String, let selector = args["selector"] as? String else {
+                result(FlutterError(code: "rule_web_permission", message: "没有可用的规则网页会话", details: nil))
+                return
+            }
+            session.renderPage(url: url, selector: selector, id: id, result: result)
             return
         }
         if call.method == "dispose" {
@@ -84,6 +276,8 @@ private final class IosJsSession: NSObject, WKScriptMessageHandler, WKNavigation
     private var watchdog: DispatchWorkItem?
     private var source: String?
     private var initialNavigation = true
+    private var page: IosRulePage?
+    private var baseUrl = ""
     private var isClosed = false
     // Host ids must belong to the current invocation, and settle only once.
     private var hostRequests = Set<String>()
@@ -100,6 +294,7 @@ private final class IosJsSession: NSObject, WKScriptMessageHandler, WKNavigation
               result: @escaping FlutterResult) {
         guard begin(id: id, timeout: timeout, result: result) else { return }
         source = script
+        self.baseUrl = baseUrl
         let configuration = WKWebViewConfiguration()
         configuration.processPool = WKProcessPool()
         configuration.websiteDataStore = .nonPersistent()
@@ -119,6 +314,23 @@ private final class IosJsSession: NSObject, WKScriptMessageHandler, WKNavigation
         view.loadHTMLString("""
             <!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-eval'; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"><title>Triomi rule runtime</title>
             """, baseURL: nil)
+    }
+
+    func renderPage(url: String, selector: String, id: String, result: @escaping FlutterResult) {
+        guard !isClosed, pending?.id == id, page == nil,
+              !selector.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              selector.utf16.count <= 512,
+              let target = IosRulePage.allowedURL(url), let base = IosRulePage.allowedURL(baseUrl),
+              IosVideoResolver.sameOrigin(base, target) else {
+            result(FlutterError(code: "rule_web_permission", message: "只能在有效规则调用中读取一个同源 HTTPS 页面", details: nil))
+            return
+        }
+        let renderer = IosRulePage(url: target, selector: selector) { [weak self] value in
+            self?.page = nil
+            result(value)
+        }
+        page = renderer
+        renderer.start()
     }
 
     func invoke(operation: String, args: [String: Any], id: String, timeout: TimeInterval,
@@ -191,6 +403,7 @@ private final class IosJsSession: NSObject, WKScriptMessageHandler, WKNavigation
         // those promises into a later invocation with a different host owner.
         let hasOrphanedHostRequests = !hostRequests.isEmpty
         hostRequests.removeAll()
+        page?.cancel()
         if hasOrphanedHostRequests {
             close(message: "JS 调用结束后仍有宿主请求，会话已销毁")
         }
@@ -210,6 +423,7 @@ private final class IosJsSession: NSObject, WKScriptMessageHandler, WKNavigation
         pending = nil
         source = nil
         hostRequests.removeAll()
+        page?.cancel()
         if let view = webView {
             view.configuration.userContentController.removeScriptMessageHandler(forName: "triomi", contentWorld: world)
             view.configuration.userContentController.removeAllUserScripts()
@@ -363,7 +577,8 @@ private final class IosJsSession: NSObject, WKScriptMessageHandler, WKNavigation
           return host({ op: 'fetch', url: String(url), method: options.method || 'GET',
             headers: options.headers || {},
             body: options.body === undefined || options.body === null ? null : String(options.body),
-            bodyType: options.bodyType || null });
+            bodyType: options.bodyType || null,
+            webViewSelector: options.webViewSelector === undefined ? null : options.webViewSelector });
         },
         select: function (html, selector, fields, baseUrl) {
           return host({ op: 'select', html: String(html), selector: String(selector),

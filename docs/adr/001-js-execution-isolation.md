@@ -30,6 +30,8 @@ IPC 为 loopback TCP、随机 256bit token、generation/session/call ID、4 字�
 
 iOS 工厂返回 `IosJsRuntime`，通过 `triomi/ios-js-runtime` 通道驱动原生 WebKit。每个会话使用独立内容世界和非持久数据存储，不加载第三方页面；CSP 阻止页面直接联网，来源 HTTP 与 HTML 选择器仍由 Dart 宿主执行。会话/调用 ID 和捕获的 Dart Zone 绑定宿主请求，旧响应及结束调用的孤儿请求不能进入后续调用。
 
+`js.webview.v1` 是显式宿主读取能力，不改变执行规则的 WebView。每次读取使用独立非持久 WebView，不安装规则宿主桥或复制验证会话；主框导航限定来源 HTTPS 同源，前置 WebKit 内容规则限制普通页面资源。只返回命中选择器后的有限 HTML、状态码和地址；规则调用结束、重置或撤销时停止对应页面。此限制不是网络层沙箱，不能替代 TLS 验证或站点权限。
+
 R178错误Zone边界：宿主Future的执行、await、取消竞争、JSON校验和错误编码必须全部位于调用捕获的Zone内。仅在该Zone创建Future却在MethodChannel回调Zone等待，会使异步错误无法跨Dart错误Zone返回，网络失败留下未完成JS Promise直到原生watchdog撤销会话。跨错误Zone回归先复现挂起，再证明原timeout分类与消息及时返回；不得以延长JS deadline掩盖真实HTTP错误。
 
 

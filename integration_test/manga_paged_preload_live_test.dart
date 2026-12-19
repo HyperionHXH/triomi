@@ -209,6 +209,19 @@ void pagedPreloadTests() {
           }
 
           await waitCached(3);
+          if (!offline) {
+            final deadline = DateTime.now().add(const Duration(seconds: 3));
+            while (!requests.contains('/6.bmp') &&
+                DateTime.now().isBefore(deadline)) {
+              await tester.pump(const Duration(milliseconds: 10));
+              await Future<void>.delayed(const Duration(milliseconds: 10));
+            }
+            expect(
+              requests,
+              contains('/6.bmp'),
+              reason: 'current chapter bytes are prefetched before turning',
+            );
+          }
           expect(find.text('1/7'), findsOneWidget);
           if (!offline) {
             expect(

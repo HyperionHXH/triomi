@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:html/parser.dart' as html_parser;
 
 import '../../models/chapter.dart';
@@ -14,6 +15,7 @@ import '../http_client.dart';
 import '../rule_schema.dart';
 import '../selector_engine.dart';
 import '../source_api.dart';
+import '../source_website.dart';
 import '../tag_search.dart';
 import 'js_runtime.dart';
 
@@ -565,9 +567,12 @@ class _JsHttpBridge implements JsHostBridge {
   _JsHttpBridge(this._source);
 
   final JsSource _source;
+  static const _browser = MethodChannel('triomi/ios-js-runtime');
 
   @override
   Future<JsFetchResponse> fetch(JsFetchRequest request) async {
+    final selector = request.webViewSelector;
+    if (selector != null) return _render(request, selector);
     final response = await _source.http.send(
       SourceRequest(
         url: request.url,
@@ -584,6 +589,68 @@ class _JsHttpBridge implements JsHostBridge {
       body: response.body,
       url: response.url,
     );
+  }
+
+  Future<JsFetchResponse> _render(
+    JsFetchRequest request,
+    String selector,
+  ) async {
+    SourceException failure(SourceErrorType type, String message) =>
+        SourceException(sourceId: _source._id, type: type, message: message);
+    if (!_source.rule.requiresHost.contains(SourceHostFeatures.webView) ||
+        !SourceHostFeatures.supported.contains(SourceHostFeatures.webView)) {
+      throw failure(SourceErrorType.permission, '网页读取需要声明并支持 js.webview.v1');
+    }
+    if (request.method != 'GET' ||
+        request.body != null ||
+        request.bodyType != null ||
+        request.headers.isNotEmpty ||
+        selector.trim().isEmpty ||
+        selector.length > 512) {
+      throw failure(SourceErrorType.parse, '网页读取只接受无请求头和正文的 GET，以及有效的 CSS 选择器');
+    }
+    final Uri url;
+    final Uri origin;
+    try {
+      url = publicSourceWebsiteUri(request.url);
+      origin = publicSourceWebsiteUri(_source.runtimeBaseUrl ?? '');
+    } on FormatException {
+      throw failure(SourceErrorType.permission, '网页读取只允许无凭据的来源 HTTPS 地址');
+    }
+    if (url.scheme != 'https' || url.origin != origin.origin) {
+      throw failure(SourceErrorType.permission, '网页读取只允许来源自身的 HTTPS 地址');
+    }
+    // The broker binds the native page to the currently executing rule call.
+    final context = Zone.current[#triomiIosRuleCall] as (String, String)?;
+    if (context == null) {
+      throw failure(SourceErrorType.permission, '当前没有可用的 iOS 规则会话');
+    }
+    try {
+      final reply = await _browser.invokeMapMethod<String, Object?>(
+        'renderPage',
+        {
+          'session': context.$1,
+          'id': context.$2,
+          'url': url.toString(),
+          'selector': selector,
+        },
+      );
+      return JsFetchResponse(
+        status: reply!['status'] as int,
+        body: reply['body'] as String,
+        url: reply['url'] as String,
+      );
+    } on PlatformException catch (error) {
+      throw failure(switch (error.code) {
+        'rule_web_auth' => SourceErrorType.auth,
+        'rule_web_rate' => SourceErrorType.rateLimited,
+        'rule_web_missing' => SourceErrorType.notFound,
+        'rule_web_timeout' => SourceErrorType.timeout,
+        'rule_web_parse' => SourceErrorType.parse,
+        'rule_web_permission' => SourceErrorType.permission,
+        _ => SourceErrorType.network,
+      }, error.message ?? '无法读取网页');
+    }
   }
 
   @override

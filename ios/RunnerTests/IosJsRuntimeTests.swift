@@ -1,7 +1,16 @@
 import Flutter
 import UIKit
+import WebKit
 import XCTest
 @testable import Runner
+
+private final class RuleFixtureNavigation: NSObject, WKNavigationDelegate {
+    let loaded: () -> Void
+
+    init(loaded: @escaping () -> Void) { self.loaded = loaded }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded() }
+}
 
 /// Actual WebContent execution. These tests make no claim about an immediate
 /// PID kill: they assert responsive native deadlines, host revocation and a
@@ -36,6 +45,57 @@ final class IosJsRuntimeTests: XCTestCase {
         }
         wait(for: [finished], timeout: max(15, Double(nativeTimeout) / 1000 + 5))
         return response
+    }
+
+    func testRulePageContentPolicyCompilesInWebKit() throws {
+        let data = try JSONSerialization.data(withJSONObject: IosRulePage.contentRules(host: "reader.example.invalid"))
+        let compiled = expectation(description: "source content policy compiled")
+        let identifier = UUID().uuidString
+        let store = try XCTUnwrap(WKContentRuleListStore.default())
+        store.compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: String(decoding: data, as: UTF8.self)) { list, error in
+            XCTAssertNil(error)
+            XCTAssertNotNil(list)
+            store.removeContentRuleList(forIdentifier: identifier) { _ in compiled.fulfill() }
+        }
+        wait(for: [compiled], timeout: 15)
+    }
+
+    func testRulePageCannotNavigateAfterRuleCallEnds() throws {
+        let runtime = try makeRuntime()
+        let session = UUID().uuidString
+        defer { _ = request(runtime, method: "dispose", session: session) }
+        XCTAssertEqual(request(runtime, method: "load", session: session,
+                               values: ["script": "function ping() { return 1; }",
+                                        "baseUrl": "https://reader.example.invalid"]) as? Bool, true)
+        let result = request(runtime, method: "renderPage", session: session,
+                             values: ["url": "https://reader.example.invalid/chapters", "selector": "li"])
+        XCTAssertEqual((result as? FlutterError)?.code, "rule_web_permission")
+    }
+
+    func testRulePageCapturesChaptersAddedByWebsiteScript() {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let web = WKWebView(frame: .zero, configuration: configuration)
+        let loaded = expectation(description: "fixture document ready")
+        let delegate = RuleFixtureNavigation { loaded.fulfill() }
+        web.navigationDelegate = delegate
+        web.loadHTMLString("<html><body><ul id='chapters'></ul></body></html>", baseURL: nil)
+        wait(for: [loaded], timeout: 15)
+
+        let captured = expectation(description: "rendered chapter list")
+        web.callAsyncJavaScript(IosRulePage.captureScript, arguments: ["selector": "#chapters li"],
+                                in: nil, in: .defaultClient) { result in
+            let html = (try? result.get()) as? String
+            XCTAssertTrue(html?.contains("<li>Chapter from website code</li>") == true)
+            captured.fulfill()
+        }
+        let inserted = expectation(description: "page adds a chapter in its own world")
+        web.evaluateJavaScript("document.querySelector('#chapters').innerHTML = '<li>Chapter from website code</li>'; void 0") { _, error in
+            XCTAssertNil(error)
+            inserted.fulfill()
+        }
+        wait(for: [inserted, captured], timeout: 10)
+        withExtendedLifetime(delegate) {}
     }
 
     func testSynchronousLoopLeavesNativeThreadResponsiveAndReplacementExecutes() throws {

@@ -19,8 +19,9 @@ class CatalogInstaller {
   CatalogInstaller(
     this.registry, {
     AssetBundle? bundle,
-    this.hostFeatures = SourceHostFeatures.supported,
-  }) : bundle = bundle ?? rootBundle;
+    Set<String>? hostFeatures,
+  }) : bundle = bundle ?? rootBundle,
+       hostFeatures = hostFeatures ?? SourceHostFeatures.supported;
   final SourceRegistry registry;
   final AssetBundle bundle;
   final Set<String> hostFeatures;

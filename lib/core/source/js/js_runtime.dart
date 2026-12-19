@@ -11,6 +11,7 @@ class JsFetchRequest {
     this.headers = const <String, String>{},
     this.body,
     this.bodyType,
+    this.webViewSelector,
   });
 
   final String url;
@@ -20,6 +21,9 @@ class JsFetchRequest {
 
   /// 请求体类型（`json` / `form`），来自 JS 侧的 `bodyType`。
   final String? bodyType;
+
+  /// Opt in to capturing a rendered page when this CSS selector appears.
+  final String? webViewSelector;
 
   static JsFetchRequest fromJson(Map<Object?, Object?> json) {
     final headers = <String, String>{};
@@ -36,6 +40,7 @@ class JsFetchRequest {
       headers: headers,
       body: json['body']?.toString(),
       bodyType: json['bodyType']?.toString(),
+      webViewSelector: json['webViewSelector']?.toString(),
     );
   }
 }

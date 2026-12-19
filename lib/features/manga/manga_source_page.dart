@@ -8,6 +8,7 @@ import 'package:go_router/go_router.dart';
 import 'package:path/path.dart' as p;
 
 import '../../core/db/app_database.dart' hide MediaItemRow;
+import '../../core/db/database_provider.dart';
 import '../../core/models/media_item.dart';
 import '../../core/models/media_type.dart';
 import '../../core/models/source_exception.dart';
@@ -26,6 +27,7 @@ import '../../core/widgets/scroll_pagination.dart';
 import '../discover/manga_feed_repository.dart';
 import '../discover/widgets/media_item_card.dart';
 import '../library/batch_collection_page.dart';
+import '../library/data/batch_collection_service.dart';
 import '../library/data/library_providers.dart';
 import '../local/local_comic_library_page.dart';
 import '../local/local_comic_open.dart';
@@ -97,6 +99,8 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage>
   int _page = 0, _epoch = 0;
   bool _busy = false, _more = true, _sessionBusy = false;
   bool _pullRefreshing = false, _retryReset = false;
+  final _selected = <String>{};
+  bool _selecting = false, _batchBusy = false;
   MangaSourceLayout _layout = MangaSourceLayout.comfortable;
   late bool _submitted = !_searchOnly;
   late bool _showSearch =
@@ -172,6 +176,10 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage>
         oldWidget.searchPage == widget.searchPage &&
         listEquals(oldWidget.initialTags, widget.initialTags)) {
       return;
+    }
+    if (oldWidget.sourceId != widget.sourceId) {
+      _selecting = false;
+      _selected.clear();
     }
     _query = widget.query;
     _tags = List.of(widget.initialTags);
@@ -249,6 +257,8 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage>
         if (!keepItems) {
           _items.clear();
           _filterDefaults = [];
+          _selecting = false;
+          _selected.clear();
         }
       }
     });
@@ -354,6 +364,11 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage>
             )
             .toList();
         _items.addAll(added);
+        if (_selected.isNotEmpty) {
+          final visible = _items.map((item) => item.remoteId).toSet();
+          _selected.removeWhere((id) => !visible.contains(id));
+          if (_selected.isEmpty) _selecting = false;
+        }
         _page = nextPage;
         _more = result.hasMore;
         // Legacy adapters may return a fixed snapshot for every page. Stop only
@@ -873,6 +888,270 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage>
     await _load(reset: true);
   }
 
+  /// Selected works are always resolved from the live catalog, so a refresh
+  /// cannot act on an item that is no longer listed.
+  List<MediaItem> get _selectedItems => [
+    for (final item in _items)
+      if (_selected.contains(item.remoteId)) item,
+  ];
+
+  bool get _allSelected =>
+      _items.isNotEmpty && _selected.length == _items.length;
+
+  void _selectAll() {
+    setState(() {
+      if (_allSelected) {
+        _selecting = false;
+        _selected.clear();
+      } else {
+        _selecting = true;
+        _selected
+          ..clear()
+          ..addAll(_items.map((item) => item.remoteId));
+      }
+    });
+  }
+
+  void _toggleSelected(MediaItem item) {
+    setState(() {
+      _selecting = true;
+      if (!_selected.remove(item.remoteId)) _selected.add(item.remoteId);
+      if (_selected.isEmpty) _selecting = false;
+    });
+  }
+
+  void _startSelection(MediaItem item) {
+    setState(() {
+      _selecting = true;
+      _selected.add(item.remoteId);
+    });
+  }
+
+  void _exitSelection() {
+    if (!_selecting && _selected.isEmpty) return;
+    setState(() {
+      _selecting = false;
+      _selected.clear();
+    });
+  }
+
+  void _openItem(MediaItem item) {
+    if (_selecting) {
+      _toggleSelected(item);
+      return;
+    }
+    unawaited(context.push(AppRoutes.detailFor(item), extra: item));
+  }
+
+  /// Online sources keep their existing single-work action sheet. Multi-select
+  /// is a local-catalog operation: it hides works from the app while the
+  /// original files, reading progress and restore route stay on this device.
+  void _longPressItem(MediaItem item, {required bool local}) {
+    if (!local) {
+      unawaited(_showItemActions(item, null));
+      return;
+    }
+    if (_selecting) {
+      _toggleSelected(item);
+    } else {
+      _startSelection(item);
+    }
+  }
+
+  Widget _selectable(MediaItem item, Widget child) {
+    if (!_selecting) return child;
+    final selected = _selected.contains(item.remoteId);
+    final color = Theme.of(context).colorScheme;
+    return Stack(
+      children: [
+        child,
+        if (selected)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  border: Border.all(color: color.primary, width: 2),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+            ),
+          ),
+        Positioned(
+          top: 4,
+          right: 4,
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: selected ? color.primary : color.surface,
+                shape: BoxShape.circle,
+                border: Border.all(color: color.primary, width: 1.5),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(2),
+                child: Icon(
+                  selected ? Icons.check : Icons.circle_outlined,
+                  size: 16,
+                  color: selected ? color.onPrimary : color.primary,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<bool> _confirmSelection(String title, String message) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          scrollable: true,
+          title: Text(title),
+          content: Text(message),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('确认'),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+
+  Future<void> _addSelected() async {
+    if (_batchBusy) return;
+    final items = _selectedItems;
+    if (items.isEmpty) {
+      _exitSelection();
+      return;
+    }
+    if (!await _confirmSelection(
+      '加入书架',
+      '将选中的 ${items.length} 部漫画加入书架？已有收藏、阅读进度、下载文件和自定义资料保留。',
+    )) {
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _batchBusy = true);
+    try {
+      final result = await BatchCollectionService(
+        ref.read(databaseProvider),
+      ).add(items, type: MediaType.manga);
+      for (final item in items) {
+        ref.invalidate(
+          inLibraryProvider((sourceId: item.sourceId, remoteId: item.remoteId)),
+        );
+      }
+      if (!mounted) return;
+      setState(() {
+        _selecting = false;
+        _selected.clear();
+      });
+      _toast('已加入书架 ${result.added} 部；已在书架 ${result.kept} 部。');
+    } on Object catch (error) {
+      if (mounted) _toast('批量加入书架失败：$error');
+    } finally {
+      if (mounted) setState(() => _batchBusy = false);
+    }
+  }
+
+  Future<void> _removeSelected(LocalMangaSource? local) async {
+    if (_batchBusy) return;
+    final items = _selectedItems;
+    if (items.isEmpty) {
+      _exitSelection();
+      return;
+    }
+    final localCatalog = local != null;
+    if (!await _confirmSelection(
+      localCatalog ? '移出本地来源' : '移出书架',
+      localCatalog
+          ? '从本地来源和应用目录移出选中的 ${items.length} 部作品？'
+                '原文件、阅读进度与自定义资料保留，可在「已移除作品」恢复。'
+          : '将选中的 ${items.length} 部漫画移出书架？阅读历史、下载文件和自定义资料保留。',
+    )) {
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _batchBusy = true);
+    try {
+      final keys = {
+        for (final item in items) (item.sourceId, item.remoteId),
+      };
+      // Persist the catalog exclusion before touching membership so a reload
+      // during the transaction cannot bring the works back.
+      if (local != null) await local.hideManyFromCatalog(items);
+      await ref
+          .read(libraryRepositoryProvider)
+          .removeSelectedFromLibrary(keys, type: MediaType.manga);
+      for (final key in keys) {
+        ref.invalidate(inLibraryProvider((sourceId: key.$1, remoteId: key.$2)));
+      }
+      if (!mounted) return;
+      setState(() {
+        _items.removeWhere(
+          (item) => keys.contains((item.sourceId, item.remoteId)),
+        );
+        _selecting = false;
+        _selected.clear();
+      });
+      _toast(
+        localCatalog
+            ? '已移出 ${items.length} 部；原文件未删除，可从「已移除作品」恢复。'
+            : '已移出书架 ${items.length} 部漫画。',
+      );
+      if (local != null) await _load(reset: true, keepItems: true);
+    } on Object catch (error) {
+      if (mounted) _toast('批量移出失败：$error');
+    } finally {
+      if (mounted) setState(() => _batchBusy = false);
+    }
+  }
+
+  Widget _selectionToolbar(LocalMangaSource? local) => SafeArea(
+    top: false,
+    child: Material(
+      color: Theme.of(context).colorScheme.surfaceContainer,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            TextButton.icon(
+              onPressed: _batchBusy ? null : _addSelected,
+              icon: const Icon(Icons.library_add_outlined),
+              label: const Text('加入书架'),
+            ),
+            TextButton.icon(
+              onPressed: _batchBusy
+                  ? null
+                  : () => unawaited(_removeSelected(local)),
+              icon: Icon(
+                local == null
+                    ? Icons.bookmark_remove_outlined
+                    : Icons.hide_source,
+              ),
+              label: Text(local == null ? '移出书架' : '移出本地来源'),
+            ),
+            if (_selected.length == 1)
+              TextButton.icon(
+                onPressed: _batchBusy
+                    ? null
+                    : () => unawaited(
+                        _showItemActions(_selectedItems.single, local),
+                      ),
+                icon: const Icon(Icons.more_horiz),
+                label: const Text('单部操作'),
+              ),
+          ],
+        ),
+      ),
+    ),
+  );
+
   Future<void> _showItemActions(MediaItem item, LocalMangaSource? local) async {
     if (local == null) {
       await showMangaItemActions(context, ref, item);
@@ -901,29 +1180,41 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage>
 
   Future<void> _restoreLocalManga(LocalMangaSource source) async {
     final entries = source.hiddenWorks.entries.toList();
-    final key = await showModalBottomSheet<String>(
+    if (entries.isEmpty || !mounted) return;
+    final keys = await showModalBottomSheet<Set<String>>(
       context: context,
       showDragHandle: true,
       builder: (sheet) => SafeArea(
         child: ListView.builder(
           shrinkWrap: true,
-          itemCount: entries.length + 1,
+          itemCount: entries.length + 2,
           itemBuilder: (_, index) {
             if (index == 0) return const ListTile(title: Text('已移除作品'));
-            final entry = entries[index - 1];
+            if (index == 1) {
+              return ListTile(
+                leading: const Icon(Icons.restore_page),
+                title: const Text('恢复全部'),
+                onTap: () => Navigator.pop(sheet, {
+                  for (final entry in entries) entry.key,
+                }),
+              );
+            }
+            final entry = entries[index - 2];
             return ListTile(
               title: Text(entry.value),
               trailing: const Icon(Icons.restore),
-              onTap: () => Navigator.pop(sheet, entry.key),
+              onTap: () => Navigator.pop(sheet, {entry.key}),
             );
           },
         ),
       ),
     );
-    if (key == null || !mounted) return;
+    if (keys == null || keys.isEmpty || !mounted) return;
     try {
-      await source.restoreToCatalog(key);
-      if (mounted) await _load(reset: true);
+      final restored = await source.restoreManyToCatalog(keys);
+      if (!mounted) return;
+      await _load(reset: true);
+      if (mounted) _toast('已恢复 $restored 部作品。');
     } catch (error) {
       if (mounted) _toast('无法恢复作品：$error');
     }
@@ -1027,12 +1318,28 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage>
                   .isNotEmpty);
     return Scaffold(
       appBar: AppBar(
+        leading: _selecting
+            ? IconButton(
+                tooltip: '退出多选',
+                onPressed: _exitSelection,
+                icon: const Icon(Icons.close),
+              )
+            : null,
         title: Text(
-          _searchOnly
+          _selecting
+              ? '已选 ${_selected.length}'
+              : _searchOnly
               ? '搜索 · ${entry?.descriptor.name ?? widget.sourceId}'
               : entry?.descriptor.name ?? widget.sourceId,
         ),
-        actions: [
+        actions: _selecting
+            ? [
+                TextButton(
+                  onPressed: _selectAll,
+                  child: Text(_allSelected ? '取消全选' : '全选'),
+                ),
+              ]
+            : [
           if (!_searchOnly)
             IconButton(
               tooltip: '搜索当前来源',
@@ -1114,9 +1421,14 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage>
           ),
         ],
       ),
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
+      body: PopScope(
+        canPop: !_selecting,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop && _selecting) _exitSelection();
+        },
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
             child: Text(
@@ -1413,18 +1725,16 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage>
                                     ?.value ??
                                 raw.localMangaMetadata,
                           );
-                          return MediaItemRow(
-                            item: item,
-                            sourceName: entry?.descriptor.name ?? '',
-                            onLongPress: () => unawaited(
-                              _showItemActions(
+                          return _selectable(
+                            item,
+                            MediaItemRow(
+                              item: item,
+                              sourceName: entry?.descriptor.name ?? '',
+                              onLongPress: () => _longPressItem(
                                 item,
-                                source is LocalMangaSource ? source : null,
+                                local: source is LocalMangaSource,
                               ),
-                            ),
-                            onTap: () => context.push(
-                              AppRoutes.detailFor(item),
-                              extra: item,
+                              onTap: () => _openItem(item),
                             ),
                           );
                         },
@@ -1463,20 +1773,19 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage>
                                           ?.value ??
                                       raw.localMangaMetadata,
                                 );
-                                return MangaSourceCard(
-                                  key: ValueKey((item.sourceId, item.remoteId)),
-                                  item: item,
-                                  layout: _layout,
-                                  onTap: () => context.push(
-                                    AppRoutes.detailFor(item),
-                                    extra: item,
-                                  ),
-                                  onLongPress: () => unawaited(
-                                    _showItemActions(
+                                return _selectable(
+                                  item,
+                                  MangaSourceCard(
+                                    key: ValueKey((
+                                      item.sourceId,
+                                      item.remoteId,
+                                    )),
+                                    item: item,
+                                    layout: _layout,
+                                    onTap: () => _openItem(item),
+                                    onLongPress: () => _longPressItem(
                                       item,
-                                      source is LocalMangaSource
-                                          ? source
-                                          : null,
+                                      local: source is LocalMangaSource,
                                     ),
                                   ),
                                 );
@@ -1513,8 +1822,10 @@ class _MangaSourcePageState extends ConsumerState<MangaSourcePage>
               ),
             ),
           ),
-        ],
+          ],
+        ),
       ),
+      bottomNavigationBar: _selecting ? _selectionToolbar(localSource) : null,
     );
   }
 }

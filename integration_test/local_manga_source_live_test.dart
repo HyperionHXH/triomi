@@ -57,7 +57,9 @@ void main() {
       final documents = await Directory.systemTemp.createTemp(
         'triomi-local-manga-live-',
       );
-      final localDir = Directory(p.join(documents.path, 'Triomi', 'local'));
+      final localDir = Platform.isIOS
+          ? Directory(p.join(documents.path, 'downloads', 'local'))
+          : Directory(p.join(documents.path, 'Triomi', 'local'));
 
       final previousPaths = PathProviderPlatform.instance;
       PathProviderPlatform.instance = _TempDocumentsPathProvider(
@@ -111,7 +113,9 @@ void main() {
         await waitFor(find.byType(MangaSourcePage));
         await waitFor(find.text('未发现本地漫画'));
         expect(
-          find.text(Platform.isAndroid ? '选择漫画文件夹' : '选择漫画目录'),
+          find.text(
+            Platform.isAndroid || Platform.isIOS ? '选择漫画文件夹' : '选择漫画目录',
+          ),
           findsOneWidget,
         );
 
@@ -129,8 +133,9 @@ void main() {
         await File(p.join(series.path, 'Chapter 2.cbz'))
             .writeAsBytes(zip.ZipEncoder().encode(cbz));
 
+        final looseBytes = zip.ZipEncoder().encode(cbz);
         final loose = await File(p.join(localDir.path, '独立单行本.CBZ'))
-            .writeAsBytes(zip.ZipEncoder().encode(cbz));
+            .writeAsBytes(looseBytes);
         final external = await loose.copy(p.join(documents.path, '外部漫画.cbz'));
         final source = scope.read(localMangaSourceProvider);
         final original = await localDir.list().map((f) => f.path).toSet();
@@ -154,9 +159,53 @@ void main() {
 
         final library = LibraryRepository(db);
         final work = (await source.search('Local Live Series')).single;
+        final looseWork = (await source.search('独立单行本')).single;
         final archive = (await source.chapters(work)).last;
-        await library.addToLibrary(work);
+
+        // Batch-add through the page toolbar rather than seeding the shelf.
         await tester.longPress(find.text('Local Live Series'));
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('已选 1'), findsOneWidget);
+        await tester.tap(find.text('独立单行本'));
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('已选 2'), findsOneWidget);
+        await tester.tap(find.text('加入书架'));
+        await waitFor(find.byType(AlertDialog));
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.tap(find.widgetWithText(FilledButton, '确认'));
+        for (
+          var i = 0;
+          i < 120 &&
+              !(await library.isInLibrary(localMangaSourceId, work.remoteId) &&
+                  await library.isInLibrary(
+                    localMangaSourceId,
+                    looseWork.remoteId,
+                  ));
+          i++
+        ) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        expect(
+          await library.isInLibrary(localMangaSourceId, work.remoteId),
+          isTrue,
+        );
+        expect(
+          await library.isInLibrary(localMangaSourceId, looseWork.remoteId),
+          isTrue,
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('已选 2'), findsNothing);
+        tester
+            .state<ScaffoldMessengerState>(find.byType(ScaffoldMessenger))
+            .hideCurrentSnackBar();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        // Select both again and remove them from the app catalog.
+        await tester.longPress(find.text('Local Live Series'));
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.tap(find.text('独立单行本'));
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('已选 2'), findsOneWidget);
         final remove = find.text('移出本地来源');
         await waitFor(remove);
         await tester.pump(const Duration(milliseconds: 400));
@@ -167,29 +216,48 @@ void main() {
         await tester.tap(find.widgetWithText(FilledButton, '确认'));
         for (
           var i = 0;
-          i < 120 && find.text('Local Live Series').evaluate().isNotEmpty;
+          i < 120 &&
+              (find.text('Local Live Series').evaluate().isNotEmpty ||
+                  find.text('独立单行本').evaluate().isNotEmpty);
           i++
         ) {
           await tester.pump(const Duration(milliseconds: 50));
         }
         expect(find.text('Local Live Series'), findsNothing);
+        expect(find.text('独立单行本'), findsNothing);
+        // Catalog removal never deletes or rewrites the original files.
         expect(await series.exists(), isTrue);
         expect(await File(p.join(ch1.path, '1.png')).readAsBytes(), _png(30));
+        expect(await loose.exists(), isTrue);
+        expect(await loose.readAsBytes(), looseBytes);
         expect(await source.search('Local Live Series'), isEmpty);
+        expect(await source.search('独立单行本'), isEmpty);
         expect(
-          await library.isInLibrary(localMangaSourceId, 'Local Live Series'),
+          await library.isInLibrary(localMangaSourceId, work.remoteId),
           isFalse,
         );
+        expect(
+          await library.isInLibrary(localMangaSourceId, looseWork.remoteId),
+          isFalse,
+        );
+        // Hidden works stay restorable in one selection-wide restore.
         await tester.tap(find.byTooltip('来源更多'));
         await waitFor(find.text('已移除作品'));
         await tester.pump(const Duration(milliseconds: 300));
         await tester.tap(find.text('已移除作品'));
+        await waitFor(find.text('恢复全部'));
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.tap(find.text('恢复全部'));
         await waitFor(find.text('Local Live Series'));
+        await waitFor(find.text('独立单行本'));
         await tester.pump(const Duration(milliseconds: 400));
-        await tester.tap(find.text('Local Live Series'));
-        final restored = find.descendant(
-          of: find.byType(MangaSourceCard),
-          matching: find.text('Local Live Series'),
+        tester
+            .state<ScaffoldMessengerState>(find.byType(ScaffoldMessenger))
+            .hideCurrentSnackBar();
+        await tester.pump(const Duration(milliseconds: 300));
+        final restored = find.ancestor(
+          of: find.text('Local Live Series'),
+          matching: find.byType(MangaSourceCard),
         );
         await waitFor(restored);
         await tester.ensureVisible(restored);
@@ -249,7 +317,7 @@ void main() {
         await db.close();
       }
     },
-    skip: !Platform.isWindows && !Platform.isAndroid,
+    skip: !Platform.isWindows && !Platform.isAndroid && !Platform.isIOS,
   );
 }
 

@@ -68,13 +68,22 @@ class ImageDownloadCheckpoint {
         (await sha256.bind(file.openRead()).first).toString() == page['sha256'];
   }
 
-  Future<void> record(String name, String url) async {
-    final file = File(storageFilePath('${directory.path}/$name'));
+  Future<void> record(
+    String name,
+    String url, {
+    int? bytes,
+    Digest? digest,
+  }) async {
+    if (bytes == null || digest == null) {
+      final file = File(storageFilePath('${directory.path}/$name'));
+      bytes ??= await file.length();
+      digest ??= await sha256.bind(file.openRead()).first;
+    }
     pages[name] = {
       'file': name,
       'identity': sha256.convert(utf8.encode(url)).toString(),
-      'bytes': await file.length(),
-      'sha256': (await sha256.bind(file.openRead()).first).toString(),
+      'bytes': bytes,
+      'sha256': digest.toString(),
     };
     final temporary = File(storageFilePath('${directory.path}/$fileName.tmp'));
     await temporary.writeAsString(

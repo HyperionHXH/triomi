@@ -162,6 +162,7 @@ class _WorkerBridge implements JsHostBridge {
       'headers': input.headers,
       'body': input.body,
       'bodyType': input.bodyType,
+      'webViewSelector': input.webViewSelector,
     }) as Map;
     return JsFetchResponse(
       status: value['status'] as int,
