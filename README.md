@@ -24,7 +24,9 @@ Triomi 是一款开源聚合客户端。三个工作区各自提供搜索、收�
 
 ### 漫画
 
-打开「漫画 → 浏览 → 插件与来源管理」，在右上角「⋯ → 仓库 → 添加扩展仓库」填入可信的 Triomi 兼容仓库 HTTPS 索引，例如 [Triomi 兼容规则索引](https://raw.githubusercontent.com/HyperionHXH/Mihon-Extensions/main/repo/triomi/index.json)。回到插件库，点「+」选择并安装规则，启用后可在「浏览」进入来源，也可用漫画搜索查询多个已启用来源。iOS 不执行 Mihon 的 APK／DEX 扩展。
+打开「漫画 → 浏览 → 插件与来源管理」，在右上角「⋯ → 仓库 → 添加扩展仓库」填入 [Hyperion 统一签名仓库](https://raw.githubusercontent.com/HyperionHXH/E-extensions/hyperion-full/index.json)，iOS 会读取它指向的 [Triomi 兼容规则索引](https://raw.githubusercontent.com/HyperionHXH/Mihon-Extensions/main/repo/triomi/index.json)。之前已添加兼容规则索引的用户无需更换。
+
+回到插件库，点「+」安装规则，启用后可浏览和搜索。iOS 只安装兼容规则，不执行 Mihon 的 APK／DEX 扩展。
 
 从「漫画 → 浏览 → 本地来源」读取「文件」App 中 Triomi 的 `downloads/local`。可直接放入整本 CBZ／ZIP，或用作品文件夹组织分话压缩包和图片；也可选择文件或漫画文件夹原位阅读。移出作品不删除原件或阅读进度。目录授权不随备份迁移，换机后请保留原件并重新选择。
 
