@@ -589,7 +589,7 @@ void main() {
     expect(find.text('匹配 旧别名'), findsOneWidget);
   });
 
-  testWidgets('需要验证时在更多操作中提供人工验证', (tester) async {
+  testWidgets('需要验证时在折叠菜单和展开结果中均可打开验证', (tester) async {
     final source = TestSource(
       '站点',
       (_) async => throw const KazumiVerificationRequired(
@@ -602,13 +602,16 @@ void main() {
     );
     await openSheet(tester);
     await pumpUntil(tester, () => find.text('需要验证').evaluate().isNotEmpty);
-    await tester.tap(find.text('站点'));
-    await tester.pumpAndSettle();
-    expect(find.text('需要网站验证'), findsOneWidget);
     await tester.tap(find.byTooltip('站点 的更多操作'));
     await tester.pumpAndSettle();
     expect(find.text('保存本站别名'), findsOneWidget);
     expect(find.text('重试'), findsOneWidget);
+    expect(find.text('打开站点验证'), findsOneWidget);
+    await tester.tapAt(const Offset(2, 2));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('站点'));
+    await tester.pumpAndSettle();
+    expect(find.text('需要网站验证'), findsOneWidget);
     expect(find.text('打开站点验证'), findsOneWidget);
   });
 }

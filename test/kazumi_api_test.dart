@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:triomi/core/models/media_type.dart';
@@ -420,6 +421,133 @@ void main() {
           isA<SourceException>().having((e) => e.type, 'type', entry.value),
         ),
       );
+    }
+  });
+
+  // 以下用例直接加载随包的“真实形态”规则快照，钉住 API 10 的声明格式：
+  // bnl(xpath/api)、xzh(api10 纯 XPath)、ciyuancheng(相对播放页)、cyfz(分隔+播放页模板)。
+  String realRule(String name) =>
+      File('test/fixtures/kazumi_api10/$name.json').readAsStringSync();
+
+  test('API 10 真实规则 bnl：单线路嵌套与 @episodeUrl 播放页', () async {
+    final rule = KazumiRule.parse(realRule('bnl'));
+    expect(rule.raw['api'], '10');
+    expect(rule.descriptor.name, 'bnl');
+    final http = FakeHttpClient(
+      (r) async => switch (true) {
+        _ when r.url.contains('/api/animes/search') => const SourceResponse(
+          statusCode: 200,
+          body: '{"data":{"list":[{"id":42,"title_cn":"作品"},{"id":43,"title_cn":"作品二"}]}}',
+        ),
+        _ when r.url.contains('/api/series/by-anime/42') =>
+          const SourceResponse(
+            statusCode: 200,
+            body: '{"data":[{"sort":1,"source_series_id":"s-1"},{"sort":2,"source_series_id":"s-2"}]}',
+          ),
+        _ => const SourceResponse(statusCode: 404, body: ''),
+      },
+    );
+    final source = KazumiSource(rule: rule, http: http);
+    final items = await source.search('海贼 王');
+    expect(items.map((i) => i.remoteId), ['42', '43']);
+    expect(Uri.parse(http.requests.first.url).queryParameters, {
+      'keyword': '海贼 王',
+      'page': '1',
+    });
+    expect(http.requests.first.headers['x-bangumi-app'], 'client');
+    final chapters = await source.chapters(items.first);
+    expect(chapters.map((c) => c.title), ['1', '2']);
+    expect(chapters.map((c) => c.volumeTitle).toSet(), {'播放列表 1'});
+    expect(chapters.map((c) => c.url), [
+      'https://bangumi.nl/watch/s-1',
+      'https://bangumi.nl/watch/s-2',
+    ]);
+    expect(
+      (await source.content(chapters.first)).playSources.single.webPage,
+      isTrue,
+    );
+  });
+
+  test('API 10 真实规则 ciyuancheng：相对播放页按 baseURL 解析', () async {
+    final rule = KazumiRule.parse(realRule('ciyuancheng'));
+    expect(rule.descriptor.name, 'ciyuancheng');
+    final http = FakeHttpClient(
+      (r) async => switch (true) {
+        _ when r.url.contains('/api/videos/search') => const SourceResponse(
+          statusCode: 200,
+          body: '{"code":0,"data":{"list":[{"video_id":3861,"title":"作品"}]}}',
+        ),
+        _ when r.url.contains('/api/videos/3861/sections') =>
+          const SourceResponse(
+            statusCode: 200,
+            body: '{"code":0,"data":{"list":[{"id":1,"title":"第01集"},{"id":2,"title":"第02集"}],"pager":{}}}',
+          ),
+        _ => const SourceResponse(statusCode: 404, body: ''),
+      },
+    );
+    final source = KazumiSource(rule: rule, http: http);
+    final item = (await source.search('作品')).single;
+    expect(item.remoteId, '3861');
+    expect(Uri.parse(http.requests.first.url).queryParameters['q'], '作品');
+    final chapters = await source.chapters(item);
+    expect(chapters.map((c) => c.title), ['第01集', '第02集']);
+    expect(chapters.map((c) => c.url), [
+      'https://www.cycani.org/anime/3861/play/1?from=cychub',
+      'https://www.cycani.org/anime/3861/play/2?from=cychub',
+    ]);
+  });
+
+  test('API 10 相对播放页仍受 HTTPS/凭据边界约束', () {
+    for (final bad in [
+      'http://www.cycani.org/anime/@source/play/@episodeNumber',
+      'https://user:password@www.cycani.org/anime/@source',
+      'javascript:alert(1)',
+    ]) {
+      final raw = jsonDecode(realRule('ciyuancheng')) as Map<String, dynamic>;
+      final page = (raw['chapterApiConfig']! as Map)['episodePage']! as Map;
+      page['url'] = bad;
+      expect(
+        () => KazumiRule.parse(jsonEncode(raw)),
+        throwsA(isA<RuleFormatException>()),
+        reason: bad,
+      );
+    }
+  });
+
+  test('API 10 真实规则 cyfz：分隔线路 + 播放页模板变量', () async {
+    final rule = KazumiRule.parse(realRule('cyfz'));
+    final http = FakeHttpClient(
+      (r) async => switch (true) {
+        _ when r.url.contains('ajax/suggest') => const SourceResponse(
+          statusCode: 200,
+          body: '{"list":[{"id":7,"name":"作品"}]}',
+        ),
+        _ when r.url.contains('video_detail') => const SourceResponse(
+          statusCode: 200,
+          body: r'{"data":{"vod_play_from":"线路A$$$线路B","vod_play_url":"第1集$a#第2集$b$$$正片$c"}}',
+        ),
+        _ => const SourceResponse(statusCode: 404, body: ''),
+      },
+    );
+    final source = KazumiSource(rule: rule, http: http);
+    final item = (await source.search('作品')).single;
+    final chapters = await source.chapters(item);
+    expect(chapters.map((c) => c.volumeTitle), ['线路A', '线路A', '线路B']);
+    expect(chapters.map((c) => c.url), [
+      'https://www.cyfz.org/vodplay/7-1-1.html',
+      'https://www.cyfz.org/vodplay/7-2-1.html',
+      'https://www.cyfz.org/vodplay/7-1-2.html',
+    ]);
+  });
+
+  test('手工导入识别：真实 API 10 规则文本可识别并解析', () {
+    for (final name in ['bnl', 'xzh', 'ciyuancheng', 'cyfz']) {
+      final text = realRule(name);
+      expect(KazumiRule.recognizes(text), isTrue, reason: name);
+      final rule = KazumiRule.parse(text);
+      expect(rule.descriptor.name, name);
+      expect(rule.raw['api'], '10');
+      expect(rule.descriptor.type, MediaType.anime);
     }
   });
 }

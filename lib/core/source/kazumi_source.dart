@@ -301,7 +301,9 @@ class KazumiSource implements SearchProvider, DetailProvider, ContentProvider {
         uri = next;
         continue;
       }
-      if (_challenge(response.body)) {
+      if (response.headers['cf-mitigated']?.trim().toLowerCase() ==
+              'challenge' ||
+          _challenge(response.body)) {
         throw KazumiVerificationRequired(descriptor.id, uri.toString());
       }
       if (!response.isSuccess) {

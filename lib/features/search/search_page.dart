@@ -100,6 +100,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   final _rows = <String, _SearchRow>{};
   final _sourceGeneration = <String, int>{};
   final _requests = SourceSearchRequests();
+  bool _verifying = false;
   int _generation = 0;
   String _query = '';
   bool _starting = false;
@@ -226,7 +227,9 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           _rows[entry.descriptor.id] = _SearchRow(entry);
         }
       });
-      await Future.wait(sources.map((entry) => _searchOne(entry, query, generation)));
+      await Future.wait(
+        sources.map((entry) => _searchOne(entry, query, generation)),
+      );
     } catch (error) {
       if (mounted && generation == _generation) {
         setState(() {
@@ -268,30 +271,31 @@ class _SearchPageState extends ConsumerState<SearchPage> {
         id: id,
         type: widget.type,
         snapshot: () => ref.read(sourcesProvider.future),
-        timeout: (entry) => Duration(seconds: entry.source is MihonSource ? 150 : 60),
+        timeout: (entry) =>
+            Duration(seconds: entry.source is MihonSource ? 150 : 60),
         search: (_, provider) async {
-            if (provider is BangumiSource) {
-              final result = await provider.searchPage(
-                query,
-                offset: nextOffset,
-                filter: _animeFilter.publicFilter,
-                route: bangumiRoute,
-              );
-              hasMore = result.hasMore && result.nextOffset > nextOffset;
-              nextOffset = result.nextOffset;
-              bangumiRoute = result.route;
-              return result.items;
-            }
-            if (provider is MihonSource) {
-              final result = await provider.cataloguePage(
-                operation: 'search',
-                query: query,
-                page: page,
-              );
-              hasMore = result.hasMore;
-              return result.items;
-            }
-            return provider.search(query, page: page);
+          if (provider is BangumiSource) {
+            final result = await provider.searchPage(
+              query,
+              offset: nextOffset,
+              filter: _animeFilter.publicFilter,
+              route: bangumiRoute,
+            );
+            hasMore = result.hasMore && result.nextOffset > nextOffset;
+            nextOffset = result.nextOffset;
+            bangumiRoute = result.route;
+            return result.items;
+          }
+          if (provider is MihonSource) {
+            final result = await provider.cataloguePage(
+              operation: 'search',
+              query: query,
+              page: page,
+            );
+            hasMore = result.hasMore;
+            return result.items;
+          }
+          return provider.search(query, page: page);
         },
       );
       if (!mounted ||
@@ -305,7 +309,9 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       };
       final before = unique.length;
       for (final item in items) {
-        if (item.type == widget.type && item.sourceId == id && item.remoteId.trim().isNotEmpty) {
+        if (item.type == widget.type &&
+            item.sourceId == id &&
+            item.remoteId.trim().isNotEmpty) {
           unique[item.remoteId] = item;
         }
       }
@@ -365,9 +371,37 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     );
     await Clipboard.setData(ClipboardData(text: diagnostic.format()));
     if (!mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('已复制诊断信息')));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('已复制诊断信息')));
+  }
+
+  Future<void> _verify(_SearchRow row) async {
+    final source = row.entry.source;
+    final failure = row.failure;
+    if (_verifying ||
+        source is! KazumiSource ||
+        failure is! KazumiVerificationRequired) {
+      return;
+    }
+    final generation = _generation;
+    final id = row.entry.descriptor.id;
+    setState(() => _verifying = true);
+    try {
+      final saved = await source.openWebSession(url: failure.url);
+      if (mounted &&
+          saved &&
+          generation == _generation &&
+          identical(_rows[id], row)) {
+        await _searchOne(row.entry, _query, generation, append: row.page > 0);
+      }
+    } catch (_) {
+      if (mounted && generation == _generation && identical(_rows[id], row)) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('无法打开站点验证')));
+      }
+    } finally {
+      if (mounted) setState(() => _verifying = false);
+    }
   }
 
   @override
@@ -376,7 +410,10 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     final visibleRows = rows
         .where(
           (row) =>
-              !_onlyResults || row.pending || _visibleItems(row).isNotEmpty,
+              !_onlyResults ||
+              row.pending ||
+              row.failure is KazumiVerificationRequired ||
+              _visibleItems(row).isNotEmpty,
         )
         .toList();
     final history =
@@ -742,18 +779,8 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                       ),
                     if (row.failure is KazumiVerificationRequired &&
                         row.entry.source is KazumiSource)
-                      TextButton(
-                        onPressed: () async {
-                          final generation = _generation;
-                          final saved = await (row.entry.source as KazumiSource)
-                              .openWebSession(
-                                url: (row.failure as KazumiVerificationRequired)
-                                    .url,
-                              );
-                          if (mounted && saved && generation == _generation) {
-                            await _searchOne(row.entry, _query, generation);
-                          }
-                        },
+                      FilledButton.tonal(
+                        onPressed: _verifying ? null : () => _verify(row),
                         child: const Text('打开站点验证'),
                       ),
                   ],

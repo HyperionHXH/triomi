@@ -76,7 +76,7 @@ class KazumiApiRule {
         if ('${page['url'] ?? ''}'.trim().isEmpty) {
           throw const RuleFormatException('API 播放页模板不能为空');
         }
-        _https('${page['url']}');
+        _episodePageTemplate('${page['url']}');
         _map(page['query']);
       }
     }
@@ -172,7 +172,7 @@ class KazumiApiRule {
               'roadNumber': road + 1,
               'episodeIndex': episode,
               'episodeNumber': episode + 1,
-            });
+            }, base: baseUrl);
       result.add(
         Chapter(
           sourceId: item.sourceId,
@@ -247,6 +247,23 @@ class KazumiApiRule {
     return value;
   }
 
+  /// Play-page templates may be absolute HTTPS URLs or paths relative to the
+  /// rule baseURL (resolved at request time). Absolute templates must be HTTPS
+  /// without credentials; relative templates are re-checked after resolution
+  /// in [_url] so the final URL still stays on HTTPS.
+  static void _episodePageTemplate(String value) {
+    final uri = Uri.tryParse(value.trim());
+    if (uri == null) {
+      throw const RuleFormatException('API 播放页模板不是有效地址');
+    }
+    if (uri.userInfo.isNotEmpty) {
+      throw const RuleFormatException('API 播放页模板不能包含凭据');
+    }
+    if (uri.hasScheme && (uri.scheme != 'https' || uri.host.isEmpty)) {
+      throw const RuleFormatException('API 播放页模板必须使用 HTTPS 或站内相对路径');
+    }
+  }
+
   static String _https(String url) {
     final uri = Uri.tryParse(url);
     if (uri == null ||
@@ -260,11 +277,18 @@ class KazumiApiRule {
 
   static String _url(
     Map<String, dynamic> config,
-    Map<String, Object?> variables,
-  ) {
-    final uri = Uri.parse(
-      _https(_render('${config['url'] ?? ''}', variables, encode: true)),
+    Map<String, Object?> variables, {
+    String? base,
+  }) {
+    final rendered = _render(
+      '${config['url'] ?? ''}'.trim(),
+      variables,
+      encode: true,
     );
+    final url = base == null
+        ? rendered
+        : Uri.parse(base).resolve(rendered).toString();
+    final uri = Uri.parse(_https(url));
     final query = _map(
       config['query'],
     ).map((key, value) => MapEntry(key, '${_renderValue(value, variables)}'));

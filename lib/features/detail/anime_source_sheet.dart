@@ -66,6 +66,7 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
   String? _loadError;
   String? _actionError;
   bool _selected = false;
+  bool _verifying = false;
 
   String? _aliasFor(List<AnimeSourceLinkRow> saved, String sourceId) {
     final alias = saved
@@ -152,8 +153,12 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
         _loaded = true;
         _queued.addAll(keywords.keys);
       });
-      await Future.wait(sources.map((entry) =>
-          _search(entry, generation, query: _keywords[entry.descriptor.id])));
+      await Future.wait(
+        sources.map(
+          (entry) =>
+              _search(entry, generation, query: _keywords[entry.descriptor.id]),
+        ),
+      );
     } catch (error) {
       if (mounted && generation == _generation) {
         setState(() {
@@ -188,7 +193,9 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
         snapshot: () => ref.read(sourcesProvider.future),
         timeout: (_) => _searchTimeout,
         search: (_, provider) {
-          if (mounted && generation == _generation && session == _sessions[id]) {
+          if (mounted &&
+              generation == _generation &&
+              session == _sessions[id]) {
             setState(() {
               _queued.remove(id);
               _pending.add(id);
@@ -242,23 +249,33 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
     );
     await Clipboard.setData(ClipboardData(text: diagnostic.format()));
     if (!mounted) return;
-    ScaffoldMessenger.maybeOf(
-      context,
-    )?.showSnackBar(const SnackBar(content: Text('已复制诊断信息')));
+    ScaffoldMessenger.maybeOf(context)
+        ?.showSnackBar(const SnackBar(content: Text('已复制诊断信息')));
   }
 
   Future<void> _verify(SourceEntry entry) async {
     final id = entry.descriptor.id;
     final challenge = _verification[id];
     final source = entry.source;
-    if (challenge == null || source is! KazumiSource) return;
+    if (_verifying || challenge == null || source is! KazumiSource) return;
     final generation = _generation;
+    final session = _sessions[id];
+    setState(() {
+      _verifying = true;
+      _actionError = null;
+    });
     try {
       final saved = await source.openWebSession(url: challenge.url);
-      if (!mounted || generation != _generation) return;
-      if (!saved) return;
+      if (!mounted ||
+          !saved ||
+          generation != _generation ||
+          session != _sessions[id]) {
+        return;
+      }
       final snapshot = await ref.read(sourcesProvider.future);
-      if (!mounted || generation != _generation) return;
+      if (!mounted || generation != _generation || session != _sessions[id]) {
+        return;
+      }
       final current = snapshot.enabledEntries
           .where(
             (candidate) =>
@@ -271,9 +288,11 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
       if (current == null) return;
       await _search(current, generation, query: _keywordFor(id));
     } catch (_) {
-      if (mounted) {
+      if (mounted && generation == _generation && session == _sessions[id]) {
         setState(() => _actionError = '无法打开站点验证，请改选来源');
       }
+    } finally {
+      if (mounted) setState(() => _verifying = false);
     }
   }
 
@@ -455,10 +474,11 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
                     value: _SourceAction.retry,
                     child: Text('重试'),
                   ),
-                  if (hasChallenge)
-                    const PopupMenuItem(
+                  if (hasChallenge && collapsed)
+                    PopupMenuItem(
+                      enabled: !_verifying,
                       value: _SourceAction.verify,
-                      child: Text('打开站点验证'),
+                      child: const Text('打开站点验证'),
                     ),
                   if (_errors.containsKey(id))
                     const PopupMenuItem(
@@ -517,12 +537,19 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
                 ),
               ),
             ),
-            if (error != null)
+            if (_verification.containsKey(id))
+              TextButton(
+                onPressed: _verifying ? null : () => _verify(entry),
+                child: const Text('打开站点验证'),
+              )
+            else if (error != null)
               TextButton(
                 onPressed: () => unawaited(_copyDiagnostic(entry)),
                 style: TextButton.styleFrom(
                   minimumSize: const Size(0, 32),
-                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.xs,
+                  ),
                 ),
                 child: const Text('复制诊断'),
               ),

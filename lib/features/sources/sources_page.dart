@@ -902,103 +902,120 @@ class _SourcesPageState extends ConsumerState<SourcesPage> {
   }
 
   Future<void> _showImportSheet() async {
-    final controller = TextEditingController();
-    final urlController = TextEditingController();
-
-    await showModalBottomSheet<void>(
+    final result = await showModalBottomSheet<({String value, bool remote})>(
       context: context,
       isScrollControlled: true,
-      builder: (sheetContext) => Padding(
-        padding: EdgeInsets.only(
-          left: AppSpacing.lg,
-          right: AppSpacing.lg,
-          top: AppSpacing.md,
-          bottom: MediaQuery.viewInsetsOf(sheetContext).bottom + AppSpacing.lg,
-        ),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+      builder: (_) => _RuleImportSheet(type: _type),
+    );
+    if (!mounted || result == null) return;
+    if (result.remote) {
+      await _importFromUrl(result.value);
+    } else {
+      await _importFromText(result.value);
+    }
+  }
+}
+
+class _RuleImportSheet extends StatefulWidget {
+  const _RuleImportSheet({required this.type});
+
+  final MediaType type;
+
+  @override
+  State<_RuleImportSheet> createState() => _RuleImportSheetState();
+}
+
+class _RuleImportSheetState extends State<_RuleImportSheet> {
+  final _rule = TextEditingController();
+  final _url = TextEditingController();
+
+  @override
+  void dispose() {
+    _rule.dispose();
+    _url.dispose();
+    super.dispose();
+  }
+
+  void _submit(String value, {required bool remote}) {
+    if (value.trim().isEmpty) return;
+    Navigator.of(context).pop((value: value, remote: remote));
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: EdgeInsets.only(
+      left: AppSpacing.lg,
+      right: AppSpacing.lg,
+      top: AppSpacing.md,
+      bottom: MediaQuery.viewInsetsOf(context).bottom + AppSpacing.lg,
+    ),
+    child: SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Text(
+            '导入${widget.type.label}规则',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            '仅支持 JSON 规则；APK 请到漫画扩展安装。',
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: context.palette.mutedForeground),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          TextField(
+            controller: _rule,
+            maxLines: 6,
+            minLines: 4,
+            decoration: InputDecoration(
+              hintText:
+                  '{"id": "my-source", "name": "我的来源", "type": "${widget.type.name}", ...}',
+            ),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Row(
             children: <Widget>[
-              Text(
-                '导入${_type.label}规则',
-                style: Theme.of(context).textTheme.titleMedium,
+              TextButton.icon(
+                onPressed: () async {
+                  final data = await Clipboard.getData(Clipboard.kTextPlain);
+                  if (mounted && data != null) _rule.text = data.text ?? '';
+                },
+                icon: const Icon(Icons.content_paste, size: 18),
+                label: const Text('粘贴'),
               ),
-              const SizedBox(height: AppSpacing.xs),
-              Text(
-                '仅支持 JSON 规则；APK 请到漫画扩展安装。',
-                style: Theme.of(context).textTheme.bodySmall
-                    ?.copyWith(color: context.palette.mutedForeground),
-              ),
-              const SizedBox(height: AppSpacing.md),
-              TextField(
-                controller: controller,
-                maxLines: 6,
-                minLines: 4,
-                decoration: InputDecoration(
-                  hintText:
-                      '{"id": "my-source", "name": "我的来源", "type": "${_type.name}", ...}',
-                ),
-              ),
-              const SizedBox(height: AppSpacing.sm),
-              Row(
-                children: <Widget>[
-                  TextButton.icon(
-                    onPressed: () async {
-                      final data = await Clipboard.getData(
-                        Clipboard.kTextPlain,
-                      );
-                      controller.text = data?.text ?? '';
-                    },
-                    icon: const Icon(Icons.content_paste, size: 18),
-                    label: const Text('粘贴'),
-                  ),
-                  const Spacer(),
-                  FilledButton(
-                    onPressed: () async {
-                      final text = controller.text;
-                      if (text.trim().isEmpty) return;
-                      Navigator.of(sheetContext).pop();
-                      await _importFromText(text);
-                    },
-                    child: const Text('导入'),
-                  ),
-                ],
-              ),
-              const Divider(height: AppSpacing.xl),
-              Text('从远程地址拉取', style: Theme.of(context).textTheme.titleSmall),
-              const SizedBox(height: AppSpacing.xs),
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: TextField(
-                      controller: urlController,
-                      decoration: const InputDecoration(
-                        hintText: 'https://example.com/my-rule.json',
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: AppSpacing.xs),
-                  FilledButton.tonal(
-                    onPressed: () async {
-                      final url = urlController.text.trim();
-                      if (url.isEmpty) return;
-                      Navigator.of(sheetContext).pop();
-                      await _importFromUrl(url);
-                    },
-                    child: const Text('拉取'),
-                  ),
-                ],
+              const Spacer(),
+              FilledButton(
+                onPressed: () => _submit(_rule.text, remote: false),
+                child: const Text('导入'),
               ),
             ],
           ),
-        ),
+          const Divider(height: AppSpacing.xl),
+          Text('从远程地址拉取', style: Theme.of(context).textTheme.titleSmall),
+          const SizedBox(height: AppSpacing.xs),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: TextField(
+                  controller: _url,
+                  decoration: const InputDecoration(
+                    hintText: 'https://example.com/my-rule.json',
+                  ),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.xs),
+              FilledButton.tonal(
+                onPressed: () => _submit(_url.text.trim(), remote: true),
+                child: const Text('拉取'),
+              ),
+            ],
+          ),
+        ],
       ),
-    );
-
-    controller.dispose();
-    urlController.dispose();
-  }
+    ),
+  );
 }
 
 class _SourceTile extends StatelessWidget {
