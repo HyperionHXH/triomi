@@ -2,6 +2,14 @@
 
 iOS 开发与发布见 [GitHub Actions 构建与 USB 真机验收](IOS_ADAPTATION.md#github-actions-构建与-usb-真机验收)。
 
+## iOS 主线同步：0.19.9 / 构建 243
+
+同步至主线 `cc4d88c`：聚合搜索保留需要人工验证的来源，取消不重试，保存站点会话后只重试当前来源；Kazumi API 10 支持相对播放页地址，手动导入支持粘贴 JSON 或从链接拉取。iOS 保留原生站点会话与独立的 Bangumi 资料搜索。
+
+源码 `0c5037e` 的 [候选构建](https://github.com/HyperionHXH/triomi/actions/runs/50579199718) 通过原生 WebKit 和文件授权检查。本地 68 项定向 Flutter 回归和 43 项打包／USB 工具测试通过，静态分析无问题；测试修订后搜索回归 22 项复跑通过。USB 真机验收 477 项通过，零失败和诊断；检查了聚合搜索截图，验收 App 已卸载，正式 App 未覆盖。导入和验证重试使用夹具，不代表第三方站点实网或账号验收。
+
+[独立 iOS Release](https://github.com/HyperionHXH/triomi/releases/tag/v0.19.9-ios.243) 来自同一提交的 [发布流程](https://github.com/HyperionHXH/triomi/actions/runs/50583456331)。四个公开附件均已匿名回下载并核对大小和 SHA-256。未签名 IPA 为 15,038,693 字节，SHA-256 `1d5dcc5500dfc67d49d4561ebb3e612c3be717066ef3aa51a615f7ec7e70a94e`；主线 Latest 保持 `v0.19.9`。
+
 ## iOS 主线同步：0.19.8 / 构建 242
 
 同步至主线 `86b57c1`：本地漫画可批量加入书架、移出并恢复，原件和阅读进度保留；在线翻页分离取图和解码，跳页取消不再需要的预读；下载续传校验已写入页，同一来源限流不阻塞其他来源。保留 iOS 文件授权、漫画来源专用图片处理和 AVPlayer。JS 规则可显式选择读取来源自身渲染后的 HTTPS 网页，不影响现有 HTTP 路径或手动网站登录会话。
