@@ -2,6 +2,12 @@
 
 iOS 开发与发布见 [GitHub Actions 构建与 USB 真机验收](IOS_ADAPTATION.md#github-actions-构建与-usb-真机验收)。
 
+## 0.19.10 · iOS 244：本地番剧
+
+- 「追番 → 本地番剧」支持选择文件夹，也可读取「文件 → 我的 iPhone → Triomi → local-videos」。分集按文件名自然排序，原地播放，观看历史可续播。
+- [候选构建](https://github.com/HyperionHXH/triomi/actions/runs/50611919443)通过 12 项原生 XCTest 和 479 项 iPhone USB 用例，零失败；独立验收 App 已卸载。真机验证了目录扫描、本地解码和约 20 秒断点续播；书签隔离与撤销由原生 XCTest 覆盖。
+- [公开 Release](https://github.com/HyperionHXH/triomi/releases/tag/v0.19.10-ios.244)来自 [发布构建](https://github.com/HyperionHXH/triomi/actions/runs/50616429184)和同一源码 `177a8df`。四个附件回下载校验通过，未签名 IPA 为 15,066,763 字节，SHA-256 `48aab3d2abfc234168d341d2145143f45491129c5be76410824cabe7d48800d3`。
+
 ## 0.19.9 · iOS 243 修订 1：番剧验证失败反馈
 
 - [#10](https://github.com/HyperionHXH/triomi/issues/10) 属于 iOS JS `webViewSelector`，不走 Kazumi 的人工站点会话。页面响应明确返回 `cf-mitigated: challenge` 时立即结束读取并提示更换来源；普通 HTTP 拒绝和限流不误判为验证。「有结果」保留验证失败和复制诊断入口。网页未加载与已加载但未出现选择器分别提示。同源限制、临时会话、等待和大小上限不变；不代表报告站点已可播放。

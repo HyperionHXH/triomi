@@ -4,7 +4,7 @@
 
 Triomi 是一款开源聚合客户端。三个工作区各自提供搜索、收藏与播放或阅读设置。「我的」集中管理历史、离线下载和备份，也能把同一系列的动画、漫画和小说排成一条补完路线。
 
-[下载 iOS 版](https://github.com/HyperionHXH/triomi/releases/tag/v0.18.26-ios.231) · [快速上手](#快速上手) · [问题反馈](https://github.com/HyperionHXH/triomi/issues)
+[下载 iOS 版](https://github.com/HyperionHXH/triomi/releases/tag/v0.19.10-ios.244) · [快速上手](#快速上手) · [问题反馈](https://github.com/HyperionHXH/triomi/issues)
 
 ![Triomi 主线界面示例：Android 追番时间表、Windows 漫画来源浏览、Android 小说发现](docs/readme/triomi-showcase.webp)
 
@@ -12,15 +12,17 @@ Triomi 是一款开源聚合客户端。三个工作区各自提供搜索、收�
 
 | 平台 | 安装包 | 安装方式 |
 | --- | --- | --- |
-| iOS / iPadOS 15.0+ | [未签名 IPA](https://github.com/HyperionHXH/triomi/releases/download/v0.19.6-ios.240/Triomi-iOS-Unsigned.ipa) | 下载后使用与你的设备兼容的签名工具侧载；不能直接点开安装。 |
+| iOS / iPadOS 15.0+ | [未签名 IPA](https://github.com/HyperionHXH/triomi/releases/download/v0.19.10-ios.244/Triomi-iOS-Unsigned.ipa) | 下载后使用与你的设备兼容的签名工具侧载；不能直接点开安装。 |
 
-在同一发布页下载 [SHA-256 校验文件](https://github.com/HyperionHXH/triomi/releases/download/v0.19.6-ios.240/SHA256SUMS.txt) 核对 IPA。覆盖升级请沿用原有应用标识和签名身份，不要先卸载。安装与应用内更新步骤见 [iOS 适配与侧载指南](docs/IOS_ADAPTATION.md)。Android 和 Windows 版见 [主线 README](https://github.com/HyperionHXH/triomi/tree/master#readme)。
+在同一发布页下载 [SHA-256 校验文件](https://github.com/HyperionHXH/triomi/releases/download/v0.19.10-ios.244/SHA256SUMS.txt) 核对 IPA。覆盖升级请沿用原有应用标识和签名身份，不要先卸载。安装与应用内更新步骤见 [iOS 适配与侧载指南](docs/IOS_ADAPTATION.md)。Android 和 Windows 版见 [主线 README](https://github.com/HyperionHXH/triomi/tree/master#readme)。
 
 ## 快速上手
 
 ### 追番
 
 打开「追番 → 设置 → 番剧规则与来源 → 添加插件来源」，从规则仓库添加并启用播放来源。回到追番页浏览推荐和时间表，或在搜索里选择 **Bangumi 资料**和**播放源检索**。前者先找作品资料，再从「开始观看」选择站点；后者直接在已启用的播放来源里按名字查找，也能找 Bangumi 未收录的作品。
+
+**本地番剧**：在「追番 → 本地番剧」选择文件夹，或把 MP4、M4V、MOV 放进「文件 → 我的 iPhone → Triomi → local-videos」。原地播放，可从观看历史续播。
 
 ### 漫画
 
