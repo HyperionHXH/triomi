@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:drift/native.dart';
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -555,11 +555,15 @@ void main({Future<void> Function(String name)? capture}) {
       expect(find.text('Verified show'), findsOneWidget);
       await close();
     },
-    variant: const TargetPlatformVariant({
-      TargetPlatform.android,
-      TargetPlatform.iOS,
-      TargetPlatform.windows,
-    }),
+    // The USB suite runs in release mode on the actual iOS platform;
+    // Flutter only permits platform overrides in debug builds.
+    variant: kDebugMode
+        ? const TargetPlatformVariant({
+            TargetPlatform.android,
+            TargetPlatform.iOS,
+            TargetPlatform.windows,
+          })
+        : const DefaultTestVariant(),
   );
   testWidgets(
     'a slow metadata route yields, and subsequent pages stay on the winner',
