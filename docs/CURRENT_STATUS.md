@@ -2,13 +2,15 @@
 
 iOS 开发与发布见 [GitHub Actions 构建与 USB 真机验收](IOS_ADAPTATION.md#github-actions-构建与-usb-真机验收)。
 
-## 待发：后台规则网页读取失败反馈
+## 0.19.9 · iOS 243 修订 1：番剧验证失败反馈
 
 - [#10](https://github.com/HyperionHXH/triomi/issues/10) 属于 iOS JS `webViewSelector`，不走 Kazumi 的人工站点会话。页面响应明确返回 `cf-mitigated: challenge` 时立即结束读取并提示更换来源；普通 HTTP 拒绝和限流不误判为验证。「有结果」保留验证失败和复制诊断入口。网页未加载与已加载但未出现选择器分别提示。同源限制、临时会话、等待和大小上限不变；不代表报告站点已可播放。
 
 聚合搜索和作品选源保存人工会话后只重试本站一次；仍遇到验证时结束搜索并提示更换来源，取消不重试。
 
-本地 47 项 Flutter 定向回归和 5 个 Dart 文件静态分析通过。两个 Swift 文件通过语法解析；未运行 Xcode 原生测试或 iPhone 真机验收，未发布。
+本地 47 项 Flutter 定向回归、43 项打包／USB 工具测试及静态分析通过。源码 `7191d01` 的 [候选构建](https://github.com/HyperionHXH/triomi/actions/runs/50597123338) 通过 8 项原生 XCTest。首次 USB 尝试因自设时限短于整套验收而未收到回执；同一候选按标准时限重跑，iOS 15.8.3 真机 **478 项通过、零失败和诊断**，含后台验证失败保留与人工验证仅重试本站。共 34 张实屏截图，检查了聚合搜索混合状态；独立验收 App 已卸载，正式 App 未覆盖。夹具和明确验证响应分类测试不等于报告站点实网通过。
+
+[独立 iOS Release](https://github.com/HyperionHXH/triomi/releases/tag/v0.19.9-ios.243-r1) 由同一提交的 [发布流程](https://github.com/HyperionHXH/triomi/actions/runs/50602145384) 生成。四个附件均经匿名回下载核验；正式未签名 IPA 15,040,889 字节，SHA-256 `ee4f15a78c3a80757192bb8f89ca2969c005d4050c7aaa6d3ccf03ecf319d993`。Android／Windows Latest 保持 `v0.19.9`。
 
 ## iOS 主线同步：0.19.9 / 构建 243
 
