@@ -28,6 +28,7 @@ import '../../core/source/source_providers.dart';
 import '../../core/source/source_registry.dart';
 import '../../core/storage/preferences.dart';
 import '../../core/storage/storage_paths.dart';
+import '../anime/local_video_library.dart';
 import '../detail/anime_source_sheet.dart';
 import '../detail/chapter_download_picker.dart';
 import '../diagnostics/failure_diagnostic.dart';
@@ -394,6 +395,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   }
 
   MediaItem get _item => _args.item;
+  bool get _localVideo => _item.sourceId == localVideoSourceId;
   List<Chapter> get _chapters => _args.chapters;
   Chapter get _chapter => _chapters[_chapterIndex];
   bool get _validSelection =>
@@ -480,6 +482,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   }
 
   String _diagnosticSourceName() {
+    if (_localVideo) return '本地番剧';
     final catalogName = _catalogSource?.descriptor.name;
     if (catalogName != null && catalogName.trim().isNotEmpty) {
       return catalogName;
@@ -606,23 +609,25 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       });
       return;
     }
-    final recordedItem = _item;
-    final recordedChapter = _chapter;
-    final recordedChapters = _chapters;
-    unawaited(
-      Future<void>.microtask(() {
-        if (!mounted) return;
-        ref
-            .read(recentDanmakuEpisodeProvider.notifier)
-            .record(
-              RecentDanmakuEpisode(
-                item: recordedItem,
-                chapter: recordedChapter,
-                chapters: recordedChapters,
-              ),
-            );
-      }),
-    );
+    if (!_localVideo) {
+      final recordedItem = _item;
+      final recordedChapter = _chapter;
+      final recordedChapters = _chapters;
+      unawaited(
+        Future<void>.microtask(() {
+          if (!mounted) return;
+          ref
+              .read(recentDanmakuEpisodeProvider.notifier)
+              .record(
+                RecentDanmakuEpisode(
+                  item: recordedItem,
+                  chapter: recordedChapter,
+                  chapters: recordedChapters,
+                ),
+              );
+        }),
+      );
+    }
     final seq = ++_loadSeq;
     ++_resolveSeq;
     _desktopResolve?.cancel('已切换剧集或重新加载');
@@ -657,6 +662,21 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           savedSeconds != null && savedSeconds.isFinite && savedSeconds > 0
           ? Duration(milliseconds: (savedSeconds * 1000).round())
           : Duration.zero;
+      if (_localVideo) {
+        final line = chapter.content?.playSources.singleOrNull;
+        if (line == null || !isLocalVideoUri(line.url)) {
+          throw StateError('视频已移动，请重新选择文件夹');
+        }
+        await _openLine(line.url, startPosition: startPosition);
+        if (mounted && seq == _loadSeq) {
+          setState(() {
+            _loading = false;
+            _chromeVisible = true;
+          });
+          _scheduleChromeHide();
+        }
+        return;
+      }
       // 离线优先：已下载到本地就直接播文件，不依赖来源与网络。
       final localPath = await ref
           .read(downloadRepositoryProvider)
@@ -1138,7 +1158,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   }
 
   void _configureDanmaku({bool force = false}) {
-    if (!_validSelection) return;
+    if (!_validSelection || _localVideo) return;
     final subject = _danmakuSubject;
     final id =
         subject?.sourceId == 'bangumi-anime' &&
@@ -1265,8 +1285,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     final position = _chapterCompleted ? Duration.zero : _position;
     try {
       final subject = await identity.db.transaction(() async {
-        await identity.recordSelection(_item, chapter);
-        final subject = await identity.subjectFor(_item);
+        if (!_localVideo) await identity.recordSelection(_item, chapter);
+        final subject = _localVideo ? null : await identity.subjectFor(_item);
         if (subject != null && subject.sourceId != _item.sourceId) {
           await repository.updateProgress(
             sourceId: subject.sourceId,
@@ -1293,16 +1313,18 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       });
       _progressSaveFailureShown = false;
       // 进度上报（追踪服务）：尽力而为，失败不影响播放。
-      unawaited(
-        _trackingReporter?.report(
-              sourceId: subject?.sourceId ?? _item.sourceId,
-              remoteId: subject?.remoteId ?? _item.remoteId,
-              chapterNumber:
-                  chapter.number ?? (chapter.sortIndex + 1).toDouble(),
-              type: MediaType.anime,
-            ) ??
-            Future<void>.value(),
-      );
+      if (!_localVideo) {
+        unawaited(
+          _trackingReporter?.report(
+                sourceId: subject?.sourceId ?? _item.sourceId,
+                remoteId: subject?.remoteId ?? _item.remoteId,
+                chapterNumber:
+                    chapter.number ?? (chapter.sortIndex + 1).toDouble(),
+                type: MediaType.anime,
+              ) ??
+              Future<void>.value(),
+        );
+      }
       // dispose 时 mounted 已为 false，ref 不可用；书架与历史页
       // 会在下次进入时自动取最新数据。
       if (mounted) {
@@ -1648,32 +1670,34 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     );
   }
 
-  Widget _buildContentPanel(Widget episodes) => Material(
-    color: Theme.of(context).colorScheme.surface,
-    child: Column(
-      children: [
-        TabBar(
-          controller: _contentTabs,
-          tabs: const [
-            Tab(key: ValueKey('player-episodes-tab'), text: '选集'),
-            Tab(key: ValueKey('player-comments-tab'), text: '评论'),
-          ],
-        ),
-        Expanded(
-          child: IndexedStack(
-            index: _panelSection,
+  Widget _buildContentPanel(Widget episodes) => _localVideo
+      ? episodes
+      : Material(
+          color: Theme.of(context).colorScheme.surface,
+          child: Column(
             children: [
-              episodes,
-              if (_commentsVisited && _validSelection)
-                EpisodeCommentsPanel(item: _item, chapter: _chapter)
-              else
-                const SizedBox.shrink(),
+              TabBar(
+                controller: _contentTabs,
+                tabs: const [
+                  Tab(key: ValueKey('player-episodes-tab'), text: '选集'),
+                  Tab(key: ValueKey('player-comments-tab'), text: '评论'),
+                ],
+              ),
+              Expanded(
+                child: IndexedStack(
+                  index: _panelSection,
+                  children: [
+                    episodes,
+                    if (_commentsVisited && _validSelection)
+                      EpisodeCommentsPanel(item: _item, chapter: _chapter)
+                    else
+                      const SizedBox.shrink(),
+                  ],
+                ),
+              ),
             ],
           ),
-        ),
-      ],
-    ),
-  );
+        );
 
   Future<void> _selectEpisode(int index) async {
     _scaffoldKey.currentState?.closeEndDrawer();
@@ -2288,7 +2312,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                                   ),
                                   if (wide) timeLabel,
                                   const Spacer(),
-                                  if (danmakuFeatureEnabled) ...[
+                                  if (danmakuFeatureEnabled &&
+                                      !_localVideo) ...[
                                     button(
                                       _danmakuOn ? '关闭弹幕' : '打开弹幕',
                                       _danmakuOn

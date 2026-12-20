@@ -160,6 +160,9 @@ class MainActivity : FlutterActivity() {
                     "localComicOpen" -> localComicPicker.open(call, result)
                     "localComicClose" -> localComicPicker.closeFd(call, result)
                     "localComicRelease" -> localComicPicker.release(call, result)
+                    "pickLocalVideoDirectory" -> localComicPicker.pick(result, directory = true, video = true)
+                    "localVideoChildren" -> localComicPicker.children(call, result)
+                    "localVideoRelease" -> localComicPicker.release(call, result, video = true)
                     "pickLocalNovels" -> localNovelPicker.pick(result, call.argument<Boolean>("directory") == true)
                     "cancelLocalNovelPick" -> { localNovelPicker.cancel(); result.success(null) }
                     "deleteLocalNovelPickerCopies" -> localNovelPicker.deleteCopies(call.argument<List<String>>("paths") ?: emptyList(), result)

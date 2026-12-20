@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../features/anime/anime_workspace_page.dart';
+import '../../features/anime/local_video_page.dart';
 import '../../features/completion_routes/completion_routes_page.dart';
 import '../../features/detail/detail_page.dart';
 import '../../features/downloads/downloads_page.dart';
@@ -41,6 +42,7 @@ import '../widgets/page_scaffold.dart';
 /// 全应用路由表。
 abstract final class AppRoutes {
   static const String anime = '/anime';
+  static const String localVideo = '/local-video';
   static const String manga = '/manga';
   static const String novel = '/novel';
   static const String mangaUpdates = '/manga/updates';
@@ -193,6 +195,11 @@ abstract final class AppRouter {
                 ),
               );
             },
+          ),
+          GoRoute(
+            path: AppRoutes.localVideo,
+            parentNavigatorKey: _rootNavigatorKey,
+            builder: (context, state) => const LocalVideoPage(),
           ),
           GoRoute(
             path: AppRoutes.player,

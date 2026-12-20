@@ -32,9 +32,12 @@ class LocalComicPicker(private val activity: Activity) {
     private var active = false
     @Volatile private var closed = false
     private var directorySelection = false
+    private var videoSelection = false
 
     /** URIs whose persisted read grant we acquired; nothing else is ever released. */
     private val comicGrants = LinkedHashSet<String>()
+    private val comicUses = LinkedHashSet<String>()
+    private val videoUses = LinkedHashSet<String>()
 
     /** Open descriptors keyed by their raw fd; held until [localComicClose]. */
     private val fdLock = Any()
@@ -46,16 +49,19 @@ class LocalComicPicker(private val activity: Activity) {
 
     init {
         prefs.getStringSet(KEY_GRANTS, null)?.let { comicGrants.addAll(it) }
+        comicUses.addAll(prefs.getStringSet("comic_uses", null) ?: comicGrants)
+        prefs.getStringSet("video_uses", null)?.let(videoUses::addAll)
     }
 
     // ------------------------------------------------------------------ pick
 
-    fun pick(result: MethodChannel.Result, directory: Boolean = false) {
+    fun pick(result: MethodChannel.Result, directory: Boolean = false, video: Boolean = false) {
         if (closed) { result.error("activity_inactive", "本地漫画读取已关闭", null); return }
         if (active || pending != null) { result.error("busy", "已有本地漫画选择进行中", null); return }
         pending = result
         cancelled.set(false)
         directorySelection = directory
+        videoSelection = video
         active = true
         try {
             val intent = if (directory) {
@@ -100,6 +106,7 @@ class LocalComicPicker(private val activity: Activity) {
         val uris = collectSelectedUris(data)
         if (uris.isEmpty()) { callback.success(null); return true }
         val asDirectory = directorySelection
+        val asVideo = videoSelection
         try {
             executor.execute {
                 try {
@@ -118,15 +125,19 @@ class LocalComicPicker(private val activity: Activity) {
                             }
                             paths.add(uri.toString())
                         }
+                        val payload = if (asVideo) {
+                            val uri = paths.single()
+                            val name = queryStat(Uri.parse(uri))["name"]
+                            mapOf("uri" to uri, "name" to name)
+                        } else mapOf("paths" to paths)
+                        (if (asVideo) videoUses else comicUses).addAll(paths)
                         persistGrants()
+                        activity.runOnUiThread {
+                            if (!closed) callback.success(payload)
+                        }
                     } catch (error: Exception) {
                         acquired.forEach { releaseGrant(it) }
                         throw IOException("无法保留读取权限，请选择设备上的文件或目录", error)
-                    }
-                    activity.runOnUiThread {
-                        if (closed) return@runOnUiThread
-                        if (paths.isEmpty()) callback.success(null)
-                        else callback.success(mapOf("paths" to paths))
                     }
                 } catch (error: Exception) {
                     activity.runOnUiThread {
@@ -181,10 +192,16 @@ class LocalComicPicker(private val activity: Activity) {
 
     // ---------------------------------------------------------------- release
 
-    fun release(call: MethodCall, result: MethodChannel.Result) {
+    fun release(call: MethodCall, result: MethodChannel.Result, video: Boolean = false) {
         val uri = callUri(call)
         if (uri == null) { result.error("invalid_args", "uri is required", null); return }
-        executeResult(result) { releaseGrant(uri); null }
+        executeResult(result) {
+            val key = uri.toString()
+            (if (video) videoUses else comicUses).remove(key)
+            if (key !in comicUses && key !in videoUses) releaseGrant(uri)
+            persistGrants()
+            null
+        }
     }
 
     /** App-scoped media folder Dart creates on demand: Android/media/<pkg>/Triomi/local. */
@@ -390,7 +407,11 @@ class LocalComicPicker(private val activity: Activity) {
     }
 
     private fun persistGrants() {
-        prefs.edit().putStringSet(KEY_GRANTS, HashSet(comicGrants)).apply()
+        prefs.edit()
+            .putStringSet(KEY_GRANTS, HashSet(comicGrants))
+            .putStringSet("comic_uses", HashSet(comicUses))
+            .putStringSet("video_uses", HashSet(videoUses))
+            .apply()
     }
 
     fun close() {
