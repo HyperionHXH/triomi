@@ -477,9 +477,12 @@ class _SourcesPageState extends ConsumerState<SourcesPage> {
                                 _ => null,
                               }
                             : null,
-                        onSettings: entry.enabled && mangaSourceHasSettings(entry)
+                        onSettings:
+                            entry.enabled && mangaSourceHasSettings(entry)
                             ? () => performMangaSourceAction(
-                                context, entry, MangaSourceAction.settings,
+                                context,
+                                entry,
+                                MangaSourceAction.settings,
                               )
                             : null,
                       ),
@@ -516,6 +519,7 @@ class _SourcesPageState extends ConsumerState<SourcesPage> {
       );
       if (!mounted) return;
       if (import) await _showImportSheet();
+      if (!mounted) return;
       await ref.read(sourcesProvider.notifier).refresh();
       if (mounted) await _refreshAnimeUpdates();
       return;
@@ -905,27 +909,25 @@ class _SourcesPageState extends ConsumerState<SourcesPage> {
     }
   }
 
-  Future<void> _showImportSheet() => showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    builder: (_) => _SourceImportSheet(
-      type: _type,
-      onImportText: _importFromText,
-      onImportUrl: _importFromUrl,
-    ),
-  );
+  Future<void> _showImportSheet() async {
+    final result = await showModalBottomSheet<({String value, bool remote})>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => _SourceImportSheet(type: _type),
+    );
+    if (!mounted || result == null) return;
+    if (result.remote) {
+      await _importFromUrl(result.value);
+    } else {
+      await _importFromText(result.value);
+    }
+  }
 }
 
 class _SourceImportSheet extends StatefulWidget {
-  const _SourceImportSheet({
-    required this.type,
-    required this.onImportText,
-    required this.onImportUrl,
-  });
+  const _SourceImportSheet({required this.type});
 
   final MediaType type;
-  final Future<void> Function(String) onImportText;
-  final Future<void> Function(String) onImportUrl;
 
   @override
   State<_SourceImportSheet> createState() => _SourceImportSheetState();
@@ -940,6 +942,11 @@ class _SourceImportSheetState extends State<_SourceImportSheet> {
     _text.dispose();
     _url.dispose();
     super.dispose();
+  }
+
+  void _submit(String value, {required bool remote}) {
+    if (value.trim().isEmpty) return;
+    Navigator.of(context).pop((value: value, remote: remote));
   }
 
   @override
@@ -961,7 +968,7 @@ class _SourceImportSheetState extends State<_SourceImportSheet> {
           ),
           const SizedBox(height: AppSpacing.xs),
           Text(
-            '此处导入规则 JSON；番剧规则仓库、漫画 APK 扩展请使用对应入口。来源类型以规则实际声明为准。',
+            '粘贴规则 JSON 或从链接拉取。来源类型以规则实际声明为准；此处不安装 APK。',
             style: Theme.of(context).textTheme.bodySmall
                 ?.copyWith(color: context.palette.mutedForeground),
           ),
@@ -988,13 +995,7 @@ class _SourceImportSheetState extends State<_SourceImportSheet> {
               ),
               const Spacer(),
               FilledButton(
-                onPressed: () {
-                  final text = _text.text;
-                  if (text.trim().isEmpty) return;
-                  final submit = widget.onImportText;
-                  Navigator.of(context).pop();
-                  submit(text);
-                },
+                onPressed: () => _submit(_text.text, remote: false),
                 child: const Text('导入'),
               ),
             ],
@@ -1014,13 +1015,7 @@ class _SourceImportSheetState extends State<_SourceImportSheet> {
               ),
               const SizedBox(width: AppSpacing.xs),
               FilledButton.tonal(
-                onPressed: () {
-                  final url = _url.text.trim();
-                  if (url.isEmpty) return;
-                  final submit = widget.onImportUrl;
-                  Navigator.of(context).pop();
-                  submit(url);
-                },
+                onPressed: () => _submit(_url.text.trim(), remote: true),
                 child: const Text('拉取'),
               ),
             ],

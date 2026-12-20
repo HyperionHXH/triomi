@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:triomi/core/db/app_database.dart' hide MediaItemRow;
@@ -14,6 +16,7 @@ import 'package:triomi/core/source/bangumi_public_client.dart';
 import 'package:triomi/core/source/bangumi_route_policy.dart';
 import 'package:triomi/core/source/bangumi_source.dart';
 import 'package:triomi/core/source/http_client.dart';
+import 'package:triomi/core/source/kazumi_source.dart';
 import 'package:triomi/core/source/rule_schema.dart';
 import 'package:triomi/core/source/source_api.dart';
 import 'package:triomi/core/source/source_providers.dart';
@@ -215,7 +218,10 @@ void main({Future<void> Function(String name)? capture}) {
       (tester) async {
         _useTestViewport(
           tester,
-          Size(scenario.width, scenario.layout == CoverLayout.adaptive ? 500 : 1000),
+          Size(
+            scenario.width,
+            scenario.layout == CoverLayout.adaptive ? 500 : 1000,
+          ),
         );
         final pages = <int>[];
         var failNextPage = true;
@@ -250,7 +256,8 @@ void main({Future<void> Function(String name)? capture}) {
         );
         Finder result(int index) => find.byWidgetPredicate(
           (widget) =>
-              widget is MediaItemCard && widget.item.remoteId == '${index + 1}' ||
+              widget is MediaItemCard &&
+                  widget.item.remoteId == '${index + 1}' ||
               widget is MediaItemRow && widget.item.remoteId == '${index + 1}',
         );
         Future<void> reach(Finder target) async {
@@ -457,6 +464,103 @@ void main({Future<void> Function(String name)? capture}) {
     await close();
   });
 
+  testWidgets(
+    'manual verification retries only the challenged source',
+    (tester) async {
+      const url = 'https://challenge.test/search?q=fixture';
+      var verified = false;
+      final http = FakeHttpClient(
+        (request) async => request.headers['Cookie'] == 'fixture_session=saved'
+            ? const SourceResponse(
+                statusCode: 200,
+                body:
+                    '<div class="item"><a href="/show">Verified show</a></div>',
+              )
+            : const SourceResponse(
+                statusCode: 403,
+                body: '',
+                headers: {'cf-mitigated': 'challenge'},
+              ),
+      );
+      final source = KazumiSource(
+        rule: KazumiRule.parse(
+          jsonEncode({
+            'api': '10',
+            'name': 'Challenge site',
+            'version': '1.0',
+            'baseURL': 'https://challenge.test/',
+            'searchURL': 'https://challenge.test/search?q=@keyword',
+            'searchList': '//div[@class="item"]',
+            'searchName': './a',
+            'searchResult': './a',
+            'chapterRoads': '//ul',
+            'chapterResult': './li/a',
+          }),
+        ),
+        http: http,
+      );
+      final opened = <Object?>[];
+      final windows = defaultTargetPlatform == TargetPlatform.windows;
+      final channel = MethodChannel(
+        windows ? 'triomi/windows-web-session' : 'triomi/platform',
+      );
+      const paths = MethodChannel('plugins.flutter.io/path_provider');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      if (windows) {
+        messenger.setMockMethodCallHandler(
+          paths,
+          (_) async => 'C:/triomi-test',
+        );
+      }
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == (windows ? 'cookies' : 'ruleCookieHeader')) {
+          if (call.arguments['url'] == url &&
+              (windows || call.arguments['sourceId'] == source.descriptor.id) &&
+              verified) {
+            return 'fixture_session=saved';
+          }
+          return null;
+        }
+        if (call.method != (windows ? 'open' : 'ruleOpenSession')) return null;
+        opened.add(call.arguments['url']);
+        if (opened.length == 1) return {'ok': true, 'saved': false};
+        verified = true;
+        return {'ok': true, 'saved': true};
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(channel, null);
+        if (windows) messenger.setMockMethodCallHandler(paths, null);
+      });
+      var unrelatedCalls = 0;
+      final close = await render(tester, MediaType.anime, [
+        source,
+        _SearchSource('other-site', MediaType.anime, (_) async {
+          unrelatedCalls++;
+          return [];
+        }),
+      ], sourceId: source.descriptor.id);
+      await search(tester, 'fixture');
+      await tester.tap(find.text('有结果'));
+      await advance(tester);
+      final verify = find.text('打开站点验证');
+      expect(verify, findsOneWidget);
+      await tester.tap(verify);
+      await advance(tester);
+      expect(http.requests.map((request) => request.url), [url]);
+      await tester.tap(verify);
+      await advance(tester);
+      expect(opened, [url, url]);
+      expect(http.requests.map((request) => request.url), [url, url]);
+      expect(unrelatedCalls, 1);
+      expect(find.text('Verified show'), findsOneWidget);
+      await close();
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+      TargetPlatform.windows,
+    }),
+  );
   testWidgets(
     'a slow metadata route yields, and subsequent pages stay on the winner',
     (tester) async {

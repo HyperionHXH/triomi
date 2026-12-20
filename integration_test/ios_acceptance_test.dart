@@ -23,6 +23,7 @@ import 'ios_source_recovery_test.dart' as source_recovery;
 import 'ios_storage_live_test.dart' as storage;
 import 'ios_update_live_test.dart' as update_native;
 import 'ios_video_live_test.dart' as video;
+import 'kazumi_import_live_test.dart' as kazumi_import;
 import 'local_manga_source_live_test.dart' as batch_manga;
 import 'local_novel_reader_live_test.dart' as local_novel;
 import 'manga_paged_preload_live_test.dart' as manga_preload;
@@ -39,6 +40,7 @@ void main() {
   reader_ports.main();
   source_recovery.main();
   anime_search.main();
+  kazumi_import.kazumiImportTests();
   mainline_sync.main();
   reader_state.main();
   manga_zoom.main();
