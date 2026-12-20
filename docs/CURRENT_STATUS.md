@@ -1,5 +1,24 @@
 # Triomi 当前状态
 
+## 0.19.10（构建 244）：本地番剧
+
+- 从「追番 → 本地番剧」选择目录，按文件夹组织作品并自然排序分集，原地播放；移除目录不删除文件。观看历史可重新打开原集并续播。设备目录授权不进入备份。
+- Android 模拟器（系统文件选择器、Media3）、Windows（目录返回测试夹具、真实 libmpv）和 iPhone（Files 可见目录、真实 AVPlayer）均验证了选集、原地播放和约 20 秒断点续播。36 项本地定向回归通过。[iOS 候选](https://github.com/HyperionHXH/triomi/actions/runs/50611919443) 通过 12 项原生 XCTest 和 479 项 USB 真机用例，无失败或诊断；独立验收 App 已清理。
+- Kohi-den 未接入 APK 宿主。AnimeGG 的 Kazumi 候选在已捕获的网页样本中能检索正篇并解析 25 条目录和第 28 集；Android 和 Windows 实网验收在搜索阶段遇到 TLS 握手中断，未验证起播。Newgrounds 返回 403，JPFilms 已重定向至不同目录，MyRunningMan 测试网络无法解析；均未发布为现役来源。
+- 已发布 [Android / Windows](https://github.com/HyperionHXH/triomi/releases/tag/v0.19.10) 和 [iOS](https://github.com/HyperionHXH/triomi/releases/tag/v0.19.10-ios.244)。Android / Windows 的公开校验清单与 7 个附件摘要一致；iOS 四个附件已回下载核验，IPA SHA-256 为 `48aab3d2abfc234168d341d2145143f45491129c5be76410824cabe7d48800d3`。
+
+## 待发：番剧站点验证反馈
+
+- 聚合搜索和作品选源中，保存会话后只重试本站一次；如果站点仍要求验证，结束搜索并提示更换来源。取消验证不发起请求。不改变前台验证流程或网站访问权限。
+- 本地搜索、选源与诊断共 43 项 Flutter 回归通过；3 个 Dart 文件静态分析无问题。本轮未发布。
+
+## Animeko 来源兼容性调研
+
+- 核对 [Animeko 源码 240f7aeb](https://github.com/open-ani/animeko/tree/240f7aeb38bfa08f9169212837f10fe464dc1149) 的 `MediaSource`、`MediaSourceCodecManager` 与 `SubscriptionUpdateData`。第三方订阅是声明式 JSON，不是 Mihon APK：外层 `schemaVersion` 与每条来源的 `factoryId`、`version` 分开，支持旧导出包装；订阅内稳定 `id` 用于更新时保留开关。`web-selector`、`json-api`、`rss` 是可导出的配置；BT、Jellyfin、Emby、Ikaros 等不是把 APK 或 Kotlin 模块交给客户端动态加载。
+- [Creamycake](https://github.com/creamycake-anime/animeko-subs) 样本为 23 条网页配置、2 条 JSON API；[MajoSissi](https://github.com/MajoSissi/animeko-source) 在线样本为 63 条网页配置。按搜索主机（无绝对搜索地址时取配置基址，去掉 `www.`）合并得 77 个主机，与 Triomi 现役重合 7 个、仅归档重合 16 个、未匹配 54 个。子域、镜像、站点授权和实际起播均未逐条核实，54 不是新增可用站点数量。两个库的 BT 订阅另计，不作为在线源。
+- 可并行接入，不替换 Kazumi：在现有 `SearchProvider` / `DetailProvider` / `ContentProvider` 边界增加独立、用户主动导入的声明式适配。优先支持 `a` 搜索与 `no-channel` / `index-grouped` 剧集目录的公开网页子集；仅按这两项筛选，Creamycake 有 14/23 条、MajoSissi 有 41/63 条候选，尚未计播放约束或站点重合。复用 Triomi 的 CSS 选择器，不机械转 XPath；按位置配对时不猜测错位集数。`indexed` / `json-path-indexed` 应单独实现；API 源分搜索、目录、播放三个阶段，只有公开且不需额外访问权限的协议才纳入。未知版本、厂商专用解析、账户和 BT 单独标为不兼容，不整包启用或重发第三方规则。
+- 可先借鉴维护机制：按站点保留搜索、目录、起播三层证据，区分空结果、规则失配、网络超时与站点验证；单站失败不影响其他来源。条目别名只用来找候选，不当作季号、正篇集号或播放成功证据。当前未引入 Animeko 运行时或开启任何社区订阅。
+
 ## 0.19.9（构建 243）：番剧站点验证与规则导入
 
 - 聚合搜索识别规则声明的验证页及 `cf-mitigated: challenge`。在「有结果」筛选中保留需要验证的来源；用户显式保存站点会话后只重试本站，不代答验证。
