@@ -10,6 +10,7 @@ final class IosRulePage: NSObject, WKNavigationDelegate {
     private var view: WKWebView?
     private var deadline: DispatchWorkItem?
     private var status: Int?
+    private var pageLoaded = false
     private var generation = 0
 
     init(url: URL, selector: String, completion: @escaping FlutterResult) {
@@ -31,7 +32,11 @@ final class IosRulePage: NSObject, WKNavigationDelegate {
 
     func start() {
         let timeout = DispatchWorkItem { [weak self] in
-            self?.fail("rule_web_timeout", "等待网页内容超时")
+            guard let self = self else { return }
+            let message = self.pageLoaded
+                ? "网页未出现规则所需的内容，请更新规则或更换来源"
+                : "来源网页加载超时，请重试或更换来源"
+            self.fail("rule_web_timeout", message)
         }
         deadline = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: timeout)
@@ -93,11 +98,9 @@ final class IosRulePage: NSObject, WKNavigationDelegate {
             fail("rule_web_permission", "网页响应超出来源的 HTTPS 范围")
             return
         }
-        let code = http.statusCode
-        guard (200..<300).contains(code) else {
+        if let error = Self.responseError(http) {
             decisionHandler(.cancel)
-            let category = code == 401 || code == 403 ? "auth" : code == 429 ? "rate" : code == 404 ? "missing" : "network"
-            fail("rule_web_" + category, "站点请求失败（HTTP \(code)）")
+            finish(error)
             return
         }
         guard response.canShowMIMEType, ["text/html", "application/xhtml+xml"].contains(http.mimeType ?? ""),
@@ -106,13 +109,25 @@ final class IosRulePage: NSObject, WKNavigationDelegate {
             fail("rule_web_parse", "网页格式不受支持或响应过大")
             return
         }
-        status = code
+        status = http.statusCode
         decisionHandler(.allow)
+    }
+
+    static func responseError(_ response: HTTPURLResponse) -> FlutterError? {
+        let mitigation = response.value(forHTTPHeaderField: "cf-mitigated")
+        if mitigation?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "challenge" {
+            return FlutterError(code: "rule_web_verification", message: "站点验证阻止了后台读取，请更换来源", details: nil)
+        }
+        let code = response.statusCode
+        guard !(200..<300).contains(code) else { return nil }
+        let category = code == 401 || code == 403 ? "auth" : code == 429 ? "rate" : code == 404 ? "missing" : "network"
+        return FlutterError(code: "rule_web_" + category, message: "站点请求失败（HTTP \(code)）", details: nil)
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         generation += 1
         status = nil
+        pageLoaded = false
     }
 
     static let captureScript = """
@@ -131,6 +146,7 @@ final class IosRulePage: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard complete != nil, let code = status, let page = webView.url,
               IosVideoResolver.sameOrigin(url, page) else { return }
+        pageLoaded = true
         let current = generation
         webView.callAsyncJavaScript(Self.captureScript, arguments: ["selector": selector],
                                     in: nil, in: .defaultClient) { [weak self] result in

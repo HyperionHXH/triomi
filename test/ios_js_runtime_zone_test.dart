@@ -10,6 +10,7 @@ import 'package:triomi/core/source/js/js_runtime.dart';
 import 'package:triomi/core/source/js/js_source.dart';
 import 'package:triomi/core/source/js/runtime/ios_js_runtime.dart';
 import 'package:triomi/core/source/rule_schema.dart';
+import 'package:triomi/features/diagnostics/failure_diagnostic.dart';
 
 import 'fixtures/fake_http_client.dart';
 
@@ -80,7 +81,12 @@ void main() {
             expect(args['selector'], selector);
             renders++;
             if (renderError case final String code) {
-              throw PlatformException(code: code, message: 'fixture error');
+              throw PlatformException(
+                code: code,
+                message: code == 'rule_web_verification'
+                    ? '站点验证阻止了后台读取，请更换来源'
+                    : 'fixture error',
+              );
             }
             return {
               'status': 200,
@@ -180,7 +186,28 @@ void main() {
           ),
         ),
       );
-      expect(renders, 2);
+      renderError = 'rule_web_verification';
+      await expectLater(
+        source.search('comic'),
+        throwsA(
+          permission
+              .having(
+                (error) => error.userMessage,
+                'actionable verification message',
+                contains('请更换来源'),
+              )
+              .having(
+                (error) => FailureDiagnostic.fromError(
+                  phase: DiagnosticPhase.sourceSearch,
+                  sourceName: 'Browser test',
+                  error: error,
+                ).category,
+                'copied diagnostic category',
+                FailureDiagnosticCategory.verification,
+              ),
+        ),
+      );
+      expect(renders, 3);
       expect(http.requests.single.url, chapterUrl);
     },
   );

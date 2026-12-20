@@ -647,7 +647,8 @@ class _JsHttpBridge implements JsHostBridge {
         'rule_web_missing' => SourceErrorType.notFound,
         'rule_web_timeout' => SourceErrorType.timeout,
         'rule_web_parse' => SourceErrorType.parse,
-        'rule_web_permission' => SourceErrorType.permission,
+        'rule_web_permission' ||
+        'rule_web_verification' => SourceErrorType.permission,
         _ => SourceErrorType.network,
       }, error.message ?? '无法读取网页');
     }

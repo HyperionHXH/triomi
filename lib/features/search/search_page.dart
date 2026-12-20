@@ -258,6 +258,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     String query,
     int generation, {
     bool append = false,
+    bool afterVerification = false,
   }) async {
     if (!mounted || generation != _generation) return;
     final id = entry.descriptor.id;
@@ -357,7 +358,9 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           page: previous?.page ?? 0,
           nextOffset: previous?.nextOffset ?? 0,
           bangumiRoute: previous?.bangumiRoute,
-          error: error is SourceException
+          error: afterVerification && error is KazumiVerificationRequired
+              ? '本站仍要求验证，请更换来源'
+              : error is SourceException
               ? SourceRegistry.describeError(error, entry.descriptor.name)
               : error is TimeoutException
               ? '请求超时，可重试本站'
@@ -408,7 +411,13 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           saved &&
           generation == _generation &&
           identical(_rows[id], row)) {
-        await _searchOne(row.entry, _query, generation, append: row.page > 0);
+        await _searchOne(
+          row.entry,
+          _query,
+          generation,
+          append: row.page > 0,
+          afterVerification: true,
+        );
       }
     } catch (_) {
       if (mounted && generation == _generation && identical(_rows[id], row)) {
@@ -428,8 +437,14 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           (row) =>
               !_onlyResults ||
               row.pending ||
-              row.failure is KazumiVerificationRequired ||
-              _visibleItems(row).isNotEmpty,
+              _visibleItems(row).isNotEmpty ||
+              (row.failure is SourceException &&
+                  FailureDiagnostic.fromError(
+                        phase: DiagnosticPhase.sourceSearch,
+                        sourceName: null,
+                        error: row.failure,
+                      ).category ==
+                      FailureDiagnosticCategory.verification),
         )
         .toList();
     final history =

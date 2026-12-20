@@ -47,6 +47,21 @@ final class IosJsRuntimeTests: XCTestCase {
         return response
     }
 
+    func testRulePageDistinguishesVerificationFromOrdinaryHttpResponses() throws {
+        let url = try XCTUnwrap(URL(string: "https://reader.example.invalid/search"))
+        func response(_ status: Int, _ headers: [String: String] = [:]) throws -> HTTPURLResponse {
+            try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: headers))
+        }
+        for status in [200, 403, 503] {
+            let challenged = try response(status, ["CF-Mitigated": "Challenge"])
+            XCTAssertEqual(IosRulePage.responseError(challenged)?.code, "rule_web_verification")
+        }
+        XCTAssertNil(IosRulePage.responseError(try response(200)))
+        XCTAssertEqual(IosRulePage.responseError(try response(403, ["Server": "cloudflare"]))?.code, "rule_web_auth")
+        XCTAssertEqual(IosRulePage.responseError(try response(429))?.code, "rule_web_rate")
+        XCTAssertEqual(IosRulePage.responseError(try response(503))?.code, "rule_web_network")
+    }
+
     func testRulePageContentPolicyCompilesInWebKit() throws {
         let data = try JSONSerialization.data(withJSONObject: IosRulePage.contentRules(host: "reader.example.invalid"))
         let compiled = expectation(description: "source content policy compiled")

@@ -12,6 +12,7 @@ import 'package:triomi/core/db/database_provider.dart';
 import 'package:triomi/core/models/media_item.dart';
 import 'package:triomi/core/models/media_type.dart';
 import 'package:triomi/core/models/source_descriptor.dart';
+import 'package:triomi/core/models/source_exception.dart';
 import 'package:triomi/core/source/bangumi_public_client.dart';
 import 'package:triomi/core/source/bangumi_route_policy.dart';
 import 'package:triomi/core/source/bangumi_source.dart';
@@ -464,6 +465,40 @@ void main({Future<void> Function(String name)? capture}) {
     await close();
   });
 
+  testWidgets('only results keeps a blocked background source visible', (
+    tester,
+  ) async {
+    final response = Completer<List<MediaItem>>();
+    final close = await render(tester, MediaType.anime, [
+      _SearchSource('blocked-site', MediaType.anime, (_) => response.future),
+      _SearchSource('denied-site', MediaType.anime, (_) async {
+        throw const SourceException(
+          sourceId: 'denied-site',
+          type: SourceErrorType.auth,
+          message: '站点请求失败（HTTP 403）',
+        );
+      }),
+    ], sourceId: 'blocked-site');
+    await search(tester, 'fixture');
+    await tester.tap(find.text('有结果'));
+    await advance(tester);
+    expect(find.text('正在搜索本站…'), findsOneWidget);
+    response.completeError(
+      const SourceException(
+        sourceId: 'blocked-site',
+        type: SourceErrorType.permission,
+        message: '站点验证阻止了后台读取，请更换来源',
+      ),
+    );
+    await advance(tester);
+    expect(find.text('正在搜索本站…'), findsNothing);
+    expect(find.textContaining('请更换来源'), findsOneWidget);
+    expect(find.text('复制诊断'), findsOneWidget);
+    expect(find.text('打开站点验证'), findsNothing);
+    expect(find.text('denied-site'), findsNothing);
+    await close();
+  });
+
   testWidgets(
     'manual verification retries only the challenged source',
     (tester) async {
@@ -524,7 +559,7 @@ void main({Future<void> Function(String name)? capture}) {
         if (call.method != (windows ? 'open' : 'ruleOpenSession')) return null;
         opened.add(call.arguments['url']);
         if (opened.length == 1) return {'ok': true, 'saved': false};
-        verified = true;
+        verified = opened.length == 3;
         return {'ok': true, 'saved': true};
       });
       addTearDown(() {
@@ -549,8 +584,14 @@ void main({Future<void> Function(String name)? capture}) {
       expect(http.requests.map((request) => request.url), [url]);
       await tester.tap(verify);
       await advance(tester);
-      expect(opened, [url, url]);
       expect(http.requests.map((request) => request.url), [url, url]);
+      expect(find.text('本站仍要求验证，请更换来源'), findsOneWidget);
+      expect(find.text('正在搜索本站…'), findsNothing);
+      expect(find.text('Verified show'), findsNothing);
+      await tester.tap(verify);
+      await advance(tester);
+      expect(opened, [url, url, url]);
+      expect(http.requests.map((request) => request.url), [url, url, url]);
       expect(unrelatedCalls, 1);
       expect(find.text('Verified show'), findsOneWidget);
       await close();

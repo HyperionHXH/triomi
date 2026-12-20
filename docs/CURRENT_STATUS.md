@@ -2,6 +2,14 @@
 
 iOS 开发与发布见 [GitHub Actions 构建与 USB 真机验收](IOS_ADAPTATION.md#github-actions-构建与-usb-真机验收)。
 
+## 待发：后台规则网页读取失败反馈
+
+- [#10](https://github.com/HyperionHXH/triomi/issues/10) 属于 iOS JS `webViewSelector`，不走 Kazumi 的人工站点会话。页面响应明确返回 `cf-mitigated: challenge` 时立即结束读取并提示更换来源；普通 HTTP 拒绝和限流不误判为验证。「有结果」保留验证失败和复制诊断入口。网页未加载与已加载但未出现选择器分别提示。同源限制、临时会话、等待和大小上限不变；不代表报告站点已可播放。
+
+聚合搜索和作品选源保存人工会话后只重试本站一次；仍遇到验证时结束搜索并提示更换来源，取消不重试。
+
+本地 47 项 Flutter 定向回归和 5 个 Dart 文件静态分析通过。两个 Swift 文件通过语法解析；未运行 Xcode 原生测试或 iPhone 真机验收，未发布。
+
 ## iOS 主线同步：0.19.9 / 构建 243
 
 同步至主线 `cc4d88c`：聚合搜索保留需要人工验证的来源，取消不重试，保存站点会话后只重试当前来源；Kazumi API 10 支持相对播放页地址，手动导入支持粘贴 JSON 或从链接拉取。iOS 保留原生站点会话与独立的 Bangumi 资料搜索。

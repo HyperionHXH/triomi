@@ -173,6 +173,7 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
     SourceEntry entry,
     int generation, {
     String? query,
+    bool afterVerification = false,
   }) async {
     if (!mounted || generation != _generation) return;
     final id = entry.descriptor.id;
@@ -228,7 +229,9 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
         if (error is KazumiVerificationRequired) _verification[id] = error;
         _failures[id] = error;
         setState(
-          () => _errors[id] = error is SourceException
+          () => _errors[id] = error is KazumiVerificationRequired
+              ? (afterVerification ? '本站仍要求验证，请更换来源' : '需要网站验证')
+              : error is SourceException
               ? error.userMessage
               : SourceException.sanitizeMessage('$error'),
         );
@@ -286,7 +289,12 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
           )
           .firstOrNull;
       if (current == null) return;
-      await _search(current, generation, query: _keywordFor(id));
+      await _search(
+        current,
+        generation,
+        query: _keywordFor(id),
+        afterVerification: true,
+      );
     } catch (_) {
       if (mounted && generation == _generation && session == _sessions[id]) {
         setState(() => _actionError = '无法打开站点验证，请改选来源');
@@ -507,8 +515,6 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
       final error = _errors[id];
       final status = _pending.contains(id) || _queued.contains(id)
           ? '正在搜索…'
-          : _verification.containsKey(id)
-          ? '需要网站验证'
           : error ?? (_results.containsKey(id) ? '没有找到匹配结果' : '等待搜索');
       return Padding(
         padding: const EdgeInsets.fromLTRB(
