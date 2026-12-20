@@ -171,6 +171,7 @@ class BackupService {
     'manga.updates.downloadIds',
     'downloads.storageRootPath',
     'localManga.',
+    'localVideo.',
     'backup.schedule.',
     'export.directory',
     'sync.webdav.config',

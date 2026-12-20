@@ -15,6 +15,8 @@ import '../../core/theme/app_theme.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/media_record_controls.dart';
 import '../../core/widgets/page_scaffold.dart';
+import '../anime/local_video_library.dart';
+import '../anime/local_video_page.dart';
 import '../discover/widgets/media_item_card.dart';
 import '../downloads/data/download_providers.dart';
 import '../library/data/anime_identity_repository.dart';
@@ -267,6 +269,8 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
               ? null
               : item.sourceId == localNovelSourceId
               ? () => _openLocal(item)
+              : item.sourceId == localVideoSourceId
+              ? () => _resume(entry)
               : () => _openDetail(item),
         );
       },
@@ -300,6 +304,10 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
     final item = entry.item!;
     if (item.sourceId == localNovelSourceId) {
       await _openLocal(item);
+      return;
+    }
+    if (item.sourceId == localVideoSourceId) {
+      await _resumeLocalVideo(entry);
       return;
     }
     final route = ModalRoute.of(context);
@@ -378,6 +386,29 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
       ),
     };
     await context.push<void>(destination, extra: args);
+    if (mounted) ref.invalidate(_historySearchProvider);
+  }
+
+  Future<void> _resumeLocalVideo(HistoryView entry) async {
+    final route = ModalRoute.of(context);
+    LocalVideoWork? work;
+    try {
+      work = await ref.read(localVideoLibraryProvider).find(entry.remoteId);
+    } catch (_) {
+      // A revoked or disconnected directory can be reselected from the library.
+    }
+    if (!mounted || route?.isCurrent == false) return;
+    final selected = work;
+    final index =
+        selected?.chapters.indexWhere(
+          (chapter) => chapter.remoteId == entry.chapterRemoteId,
+        ) ??
+        -1;
+    if (selected == null || index < 0) {
+      await context.push<void>(AppRoutes.localVideo);
+    } else {
+      await openLocalVideo(context, ref, selected, index);
+    }
     if (mounted) ref.invalidate(_historySearchProvider);
   }
 

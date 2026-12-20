@@ -26,6 +26,7 @@ import 'ios_video_live_test.dart' as video;
 import 'kazumi_import_live_test.dart' as kazumi_import;
 import 'local_manga_source_live_test.dart' as batch_manga;
 import 'local_novel_reader_live_test.dart' as local_novel;
+import 'local_video_live_test.dart' as local_video;
 import 'manga_paged_preload_live_test.dart' as manga_preload;
 import 'media_records_live_test.dart' as media_records;
 import 'novel_layout_live_test.dart' as novel_layout;
@@ -59,6 +60,7 @@ void main() {
   storage.main();
   video.main();
   offline_video.main();
+  local_video.localVideoTests(capture: captureIosDeviceEvidence);
   source_reader.main();
   search_parity.main(capture: captureIosDeviceEvidence);
   illustration_retry.main(capture: captureIosDeviceEvidence);

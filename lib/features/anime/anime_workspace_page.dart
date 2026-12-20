@@ -46,6 +46,11 @@ class _AnimeWorkspacePageState extends ConsumerState<AnimeWorkspacePage> {
         onPressed: () => context.push(AppRoutes.searchFor(MediaType.anime)),
       ),
       IconButton(
+        tooltip: '本地番剧',
+        icon: const Icon(Icons.video_library_outlined),
+        onPressed: () => context.push(AppRoutes.localVideo),
+      ),
+      IconButton(
         tooltip: '观看历史',
         icon: const Icon(Icons.history),
         onPressed: () => context.push(AppRoutes.historyFor(MediaType.anime)),

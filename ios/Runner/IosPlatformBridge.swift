@@ -101,6 +101,8 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
       IosSystemProxyRequest.resolve(url: url, result: result)
     case "pickBackupFile", "pickFontFile", "pickImage", "pickDirectory", "pickLocalComic", "pickDanmakuXml", "pickLocalNovels":
       presentPicker(call.method, directory: args["directory"] as? Bool == true, result: result)
+    case "pickLocalVideoDirectory":
+      presentPicker(call.method, directory: true, result: result)
     case "localComicStat", "localComicChildren", "localComicOpen", "localComicClose", "localComicRelease":
       worker.async {
         do {
@@ -110,6 +112,17 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
           // Provider errors can contain an external path or account name.
           let message = (error as NSError).domain == "Triomi" ? error.localizedDescription : "无法读取本地漫画，请重新选择文件或目录"
           DispatchQueue.main.async { result(FlutterError(code: "local_comic_unavailable", message: message, details: nil)) }
+        }
+      }
+    case "localVideoChildren", "localVideoRelease":
+      worker.async {
+        do {
+          let value = try IosLocalVideoDocuments.shared.handle(call.method, args)
+          DispatchQueue.main.async { result(value) }
+        } catch {
+          // Provider errors can contain an external path or account name.
+          let message = (error as NSError).domain == "Triomi" ? error.localizedDescription : "无法读取本地视频，请重新选择目录"
+          DispatchQueue.main.async { result(FlutterError(code: "local_video_unavailable", message: message, details: nil)) }
         }
       }
     case "deleteLocalNovelPickerCopies":
@@ -428,7 +441,7 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
     }
     let types: [UTType]
     switch kind {
-    case "pickDirectory", "backupDirectory": types = [.folder]
+    case "pickDirectory", "backupDirectory", "pickLocalVideoDirectory": types = [.folder]
     case "pickLocalComic": types = directory ? [.folder] : [.data, .image, .zip]
     case "pickLocalNovels": types = [.plainText, .epub]
     case "pickImage": types = [.image]
@@ -476,6 +489,8 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
           let token = try self.backupDocuments.remember(urls[0])
           do { value = ["uri": token, "path": try self.stageBackupDocument(token)] }
           catch { self.backupDocuments.forget(token); throw error }
+        } else if kind == "pickLocalVideoDirectory" {
+          value = try IosLocalVideoDocuments.shared.remember(urls[0])
         } else if kind == "pickLocalComic" {
           value = ["paths": try self.comicDocuments.remember(urls)]
         } else if kind == "pickLocalNovels" {
@@ -532,9 +547,13 @@ final class IosPlatformBridge: NSObject, UIDocumentPickerDelegate, UIDocumentInt
       } catch {
         if let cleanup = cleanup { try? self.files.removeItem(at: cleanup) }
         let wasCancelled = self.isCancelled
+        // Native bookmark errors can embed provider paths; video tokens are
+        // opaque, so report only a fixed message to Dart.
+        let reported = kind == "pickLocalVideoDirectory" && (error as NSError).domain != "Triomi"
+          ? Self.error("无法读取所选视频目录") : error
         DispatchQueue.main.async {
           self.copying = false
-          self.finishPicker(wasCancelled ? nil : Self.failure("read_failed", error))
+          self.finishPicker(wasCancelled ? nil : Self.failure("read_failed", reported))
         }
       }
     }
@@ -937,6 +956,218 @@ final class IosComicDocuments {
     if let fd = opened { descriptors.insert(fd) }
     return output
   }
+}
+
+/// Security-scoped registry for local video folders. Tokens are opaque
+/// `ios-video:` URLs that resolve only against the granted root; the real path
+/// never reaches Dart. This registry is separate from the comic grant registry,
+/// and a token is only ever handed to AVPlayer as a file URL.
+final class IosLocalVideoDocuments {
+  static let prefix = "ios-video:"
+  private static let keyPrefix = "triomi.video-bookmark."
+  private static let maximumTokenBytes = 8192
+  private let defaults: UserDefaults
+
+  /// The bridge and the AVPlayer view share one process-wide grant store.
+  static let shared = IosLocalVideoDocuments()
+
+  init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+  static func isToken(_ value: String) -> Bool {
+    value.hasPrefix(prefix) && value.utf8.count > prefix.utf8.count && value.utf8.count <= maximumTokenBytes
+  }
+
+  /// Store the folder bookmark and return the opaque root token plus its display
+  /// name. Reselecting the same folder keeps the same token history.
+  func remember(_ url: URL) throws -> [String: Any] {
+    guard url.isFileURL, url.lastPathComponent != "/" else { throw IosPlatformBridge.error("请选择视频目录") }
+    let scoped = url.startAccessingSecurityScopedResource()
+    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+    guard try Self.metadata(url).1 else { throw IosPlatformBridge.error("请选择视频目录") }
+    let id = Self.identity(url)
+    let bookmark = try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+    defaults.set(bookmark, forKey: Self.keyPrefix + id)
+    let name = url.lastPathComponent
+    return ["uri": Self.prefix + id, "name": name.isEmpty ? "本地视频" : name]
+  }
+
+  /// Children are direct entries only. Dart owns recursive walking and the
+  /// platform-specific extension filter; unresolved symlinks are omitted.
+  func handle(_ method: String, _ args: [String: Any]) throws -> Any? {
+    guard let token = args["uri"] as? String else { throw IosPlatformBridge.error("缺少本地视频授权") }
+    let parsed = try Self.parse(token)
+    if method == "localVideoRelease" {
+      // Only the granted root may revoke the bookmark; child tokens are
+      // read-only references and must not be able to drop the grant.
+      guard parsed.names.isEmpty else { throw IosPlatformBridge.error("只能释放视频目录授权") }
+      defaults.removeObject(forKey: Self.keyPrefix + parsed.id)
+      return nil
+    }
+    guard method == "localVideoChildren" else { return nil }
+    let resolved = try resolve(parsed)
+    defer { resolved.close() }
+    guard resolved.directory else { throw IosPlatformBridge.error("请选择视频目录") }
+    return try list(resolved, token: token)
+  }
+
+  /// Resolve one video child and keep its folder scope open until AVPlayer has
+  /// replaced the item (or the view is disposed). Only regular, non-symlink
+  /// files inside the granted root are accepted.
+  func beginPlayback(_ token: String) throws -> IosLocalVideoLease {
+    let parsed = try Self.parse(token)
+    let resolved = try resolve(parsed)
+    do {
+      guard !resolved.directory else { throw IosPlatformBridge.error("请选择本地视频文件") }
+      var info = stat()
+      guard lstat(resolved.target.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+            info.st_size > 0 else {
+        throw IosPlatformBridge.error("视频文件为空或不可读取")
+      }
+      return IosLocalVideoLease(root: resolved.root, url: resolved.target,
+                                scopeStarted: resolved.scopeStarted)
+    } catch {
+      resolved.close()
+      throw error
+    }
+  }
+
+  private struct Parsed {
+    let id: String
+    let names: [String]
+  }
+
+  private struct Resolved {
+    let root: URL
+    let target: URL
+    let directory: Bool
+    let scopeStarted: Bool
+
+    func close() { if scopeStarted { root.stopAccessingSecurityScopedResource() } }
+  }
+
+  private static func parse(_ token: String) throws -> Parsed {
+    guard isToken(token) else { throw IosPlatformBridge.error("本地视频授权无效") }
+    let parts = token.dropFirst(prefix.count).split(separator: "/", omittingEmptySubsequences: false)
+    guard let first = parts.first else { throw IosPlatformBridge.error("本地视频授权无效") }
+    let id = String(first)
+    guard id.utf8.count == 64,
+          id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+      throw IosPlatformBridge.error("本地视频授权无效")
+    }
+    var names = [String]()
+    for part in parts.dropFirst() {
+      let encoded = String(part)
+      guard encoded.utf8.count <= 400,
+            let bytes = Data(base64Encoded: encoded.replacingOccurrences(of: "_", with: "/")),
+            !bytes.isEmpty, bytes.count <= 240,
+            let name = String(data: bytes, encoding: .utf8),
+            IosPlatformBridge.safeName(name) else {
+        throw IosPlatformBridge.error("本地视频路径无效")
+      }
+      names.append(name)
+    }
+    return Parsed(id: id, names: names)
+  }
+
+  private func resolve(_ parsed: Parsed) throws -> Resolved {
+    guard let data = defaults.data(forKey: Self.keyPrefix + parsed.id) else {
+      throw IosPlatformBridge.error("本地视频授权已失效，请重新选择目录")
+    }
+    var stale = false
+    let root = try URL(resolvingBookmarkData: data, options: .withoutUI, relativeTo: nil, bookmarkDataIsStale: &stale)
+    let scoped = root.startAccessingSecurityScopedResource()
+    do {
+      guard try Self.metadata(root).1 else {
+        throw IosPlatformBridge.error("本地视频授权已失效，请重新选择目录")
+      }
+      let canonicalRoot = root.resolvingSymlinksInPath().path
+      var target = root
+      for name in parsed.names {
+        guard try Self.metadata(target).1 else { throw IosPlatformBridge.error("本地视频路径无效") }
+        target.appendPathComponent(name)
+      }
+      let directory = try Self.metadata(target).1
+      let canonical = target.resolvingSymlinksInPath().path
+      guard parsed.names.isEmpty ? canonical == canonicalRoot : canonical.hasPrefix(canonicalRoot + "/") else {
+        throw IosPlatformBridge.error("文件不在授权的视频目录中")
+      }
+      if stale, let refreshed = try? root.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) {
+        defaults.set(refreshed, forKey: Self.keyPrefix + parsed.id)
+      }
+      return Resolved(root: root, target: target, directory: directory, scopeStarted: scoped)
+    } catch {
+      if scoped { root.stopAccessingSecurityScopedResource() }
+      throw error
+    }
+  }
+
+  private func list(_ resolved: Resolved, token: String) throws -> [[String: Any]] {
+    var rows = [[String: Any]]()
+    var listingError: Error?
+    try IosPlatformBridge.readCoordinated(resolved.target) { readable in
+      guard try Self.metadata(readable).1,
+            let children = FileManager.default.enumerator(at: readable, includingPropertiesForKeys: nil,
+              options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants], errorHandler: { _, error in
+                listingError = error
+                return false
+              }) else {
+        throw IosPlatformBridge.error("无法读取视频目录")
+      }
+      var scanned = 0
+      for case let child as URL in children {
+        scanned += 1
+        guard scanned <= 20_000 else { throw IosPlatformBridge.error("视频目录条目过多") }
+        guard let value = try? Self.metadata(child) else { continue }
+        let name = child.lastPathComponent
+        guard IosPlatformBridge.safeName(name) else { continue }
+        let encoded = Data(name.utf8).base64EncodedString().replacingOccurrences(of: "/", with: "_")
+        // Append to the caller's token so nested folders keep every parent
+        // segment; a root-only token would resolve a nested child elsewhere.
+        rows.append(["uri": token + "/" + encoded, "name": name, "directory": value.1])
+      }
+      if let error = listingError { throw error }
+    }
+    return rows
+  }
+
+  private static func identity(_ url: URL) -> String {
+    SHA256.hash(data: Data(url.standardizedFileURL.path.utf8))
+      .map { String(format: "%02x", $0) }.joined()
+  }
+
+  private static func metadata(_ url: URL) throws -> (stat, Bool) {
+    var info = stat()
+    guard url.isFileURL, lstat(url.path, &info) == 0 else {
+      throw IosPlatformBridge.error("无法读取所选文件或目录")
+    }
+    let kind = info.st_mode & S_IFMT
+    guard kind == S_IFREG || kind == S_IFDIR else {
+      throw IosPlatformBridge.error("请选择普通文件或目录，不支持符号链接")
+    }
+    return (info, kind == S_IFDIR)
+  }
+}
+
+/// Holds one granted folder scope for as long as its AVPlayer item lives.
+final class IosLocalVideoLease {
+  let url: URL
+  private let root: URL
+  private let scopeStarted: Bool
+  private var stopped = false
+
+  init(root: URL, url: URL, scopeStarted: Bool) {
+    self.root = root
+    self.url = url
+    self.scopeStarted = scopeStarted
+  }
+
+  func stop() {
+    guard !stopped else { return }
+    stopped = true
+    if scopeStarted { root.stopAccessingSecurityScopedResource() }
+  }
+
+  deinit { stop() }
 }
 
 /// Ask CFNetwork for the per-destination OS route, including exceptions and PAC.

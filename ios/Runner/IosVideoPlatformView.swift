@@ -76,6 +76,8 @@ final class IosVideoPlatformView: NSObject, FlutterPlatformView, AVPictureInPict
   private var canNext = false
   private var canPrevious = false
   private var remoteTargets = [(MPRemoteCommand, Any)]()
+  // The granted folder scope stays open until AVPlayer replaces this item.
+  private var localLease: IosLocalVideoLease?
 
   init(frame: CGRect, viewId: Int64, messenger: FlutterBinaryMessenger) {
     self.viewId = viewId
@@ -123,15 +125,40 @@ final class IosVideoPlatformView: NSObject, FlutterPlatformView, AVPictureInPict
     let args = call.arguments as? [String: Any] ?? [:]
     switch call.method {
     case "open":
-      guard let value = args["url"] as? String, let url = URL(string: value),
-            let scheme = url.scheme?.lowercased(), ["http", "https", "file"].contains(scheme),
-            url.user == nil, url.password == nil,
-            (scheme == "file" ? url.isFileURL : url.host?.isEmpty == false) else {
+      guard let value = args["url"] as? String else {
         result(FlutterError(code: "invalid_url", message: "Expected a local file or HTTP(S) media URL", details: nil)); return
       }
+      let headers = args["headers"] as? [String: String] ?? [:]
       let mimeType = args["mimeType"] as? String
-      guard mimeType == nil || mimeType == "application/vnd.apple.mpegurl" else {
-        result(FlutterError(code: "invalid_mime_type", message: "Unsupported media MIME type", details: nil)); return
+      let start = max(0, (args["startMs"] as? NSNumber)?.int64Value ?? 0)
+      let play = args["play"] as? Bool ?? true
+      var localLease: IosLocalVideoLease?
+      let url: URL
+      if IosLocalVideoDocuments.isToken(value) {
+        // App-issued file grants never accept network options and never expose
+        // the underlying filesystem path to Dart or another transport.
+        guard headers.isEmpty, mimeType == nil else {
+          result(FlutterError(code: "invalid_local_video", message: "Local video tokens do not accept network options", details: nil)); return
+        }
+        do { localLease = try IosLocalVideoDocuments.shared.beginPlayback(value) }
+        catch {
+          // Bookmark resolver errors can contain provider paths or account names.
+          let message = (error as NSError).domain == "Triomi"
+            ? error.localizedDescription : "无法读取本地视频，请重新选择目录"
+          result(FlutterError(code: "local_video_unavailable", message: message, details: nil)); return
+        }
+        url = localLease!.url
+      } else {
+        guard let parsed = URL(string: value),
+              let scheme = parsed.scheme?.lowercased(), ["http", "https", "file"].contains(scheme),
+              parsed.user == nil, parsed.password == nil,
+              (scheme == "file" ? parsed.isFileURL : parsed.host?.isEmpty == false) else {
+          result(FlutterError(code: "invalid_url", message: "Expected a local file or HTTP(S) media URL", details: nil)); return
+        }
+        guard mimeType == nil || mimeType == "application/vnd.apple.mpegurl" else {
+          result(FlutterError(code: "invalid_mime_type", message: "Unsupported media MIME type", details: nil)); return
+        }
+        url = parsed
       }
       do {
         try IosVideoAudioSession.acquire(viewId)
@@ -141,12 +168,15 @@ final class IosVideoPlatformView: NSObject, FlutterPlatformView, AVPictureInPict
         configurePipController()
         systemMediaEnabled = false
         clearNowPlaying()
-        open(url, headers: args["headers"] as? [String: String] ?? [:],
-             mimeType: mimeType, omitCookies: args["omitCookies"] as? Bool == true,
-             start: max(0, (args["startMs"] as? NSNumber)?.int64Value ?? 0),
-             play: args["play"] as? Bool ?? true)
+        open(url, headers: localLease == nil ? headers : [:],
+             mimeType: localLease == nil ? mimeType : nil,
+             omitCookies: localLease == nil && args["omitCookies"] as? Bool == true,
+             start: start, play: play, lease: localLease)
         result(nil)
-      } catch { result(FlutterError(code: "audio_session", message: error.localizedDescription, details: nil)) }
+      } catch {
+        localLease?.stop()
+        result(FlutterError(code: "audio_session", message: error.localizedDescription, details: nil))
+      }
     case "play":
       do {
         try IosVideoAudioSession.acquire(viewId)
@@ -228,7 +258,8 @@ final class IosVideoPlatformView: NSObject, FlutterPlatformView, AVPictureInPict
     }
   }
 
-  private func open(_ url: URL, headers: [String: String], mimeType: String?, omitCookies: Bool, start: Int64, play: Bool) {
+  private func open(_ url: URL, headers: [String: String], mimeType: String?, omitCookies: Bool, start: Int64, play: Bool,
+                    lease: IosLocalVideoLease? = nil) {
     generation += 1
     let currentGeneration = generation
     statusObservation?.invalidate()
@@ -256,6 +287,10 @@ final class IosVideoPlatformView: NSObject, FlutterPlatformView, AVPictureInPict
     next.preferredForwardBufferDuration = 2_147_483
     item = next
     player.replaceCurrentItem(with: next)
+    // The previous item is gone, so its folder grant can be released now.
+    let previousLease = localLease
+    localLease = lease
+    previousLease?.stop()
     updateLayer()
     statusObservation = next.observe(\.status, options: [.initial, .new]) { [weak self, weak next] _, _ in
       DispatchQueue.main.async {
@@ -560,6 +595,7 @@ final class IosVideoPlatformView: NSObject, FlutterPlatformView, AVPictureInPict
     for token in notificationTokens { NotificationCenter.default.removeObserver(token) }
     notificationTokens.removeAll()
     player.pause(); player.replaceCurrentItem(with: nil); item = nil; playerLayer.player = nil
+    localLease?.stop(); localLease = nil
     channel.setMethodCallHandler(nil)
     IosVideoAudioSession.release(viewId)
   }

@@ -926,6 +926,160 @@ private final class IosMediaScriptProbe: NSObject, WKScriptMessageHandler, WKNav
   }
 }
 
+final class IosLocalVideoDocumentTests: XCTestCase {
+  private static func segment(_ name: String) -> String {
+    Data(name.utf8).base64EncodedString().replacingOccurrences(of: "/", with: "_")
+  }
+
+  private static func fixtureMediaURL() -> URL? {
+    let files = FileManager.default
+    if let value = ProcessInfo.processInfo.environment["TRIOMI_TEST_VIDEO"], !value.isEmpty,
+       files.fileExists(atPath: value) {
+      return URL(fileURLWithPath: value)
+    }
+    let repo = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let candidate = repo.appendingPathComponent("tools/fixture_media/sample.mp4")
+    return files.fileExists(atPath: candidate.path) ? candidate : nil
+  }
+
+  func testVideoTokenResolvesRegularFileAndRevokesAfterRelease() throws {
+    let suite = "triomi.video-test." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let folder = root.appendingPathComponent("第 1 季")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    let file = folder.appendingPathComponent("01 第1集.mp4")
+    let payload = Data([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70])
+    try payload.write(to: file)
+
+    let registry = IosLocalVideoDocuments(defaults: defaults)
+    let selection = try registry.remember(root)
+    let token = try XCTUnwrap(selection["uri"] as? String)
+    XCTAssertTrue(IosLocalVideoDocuments.isToken(token))
+    XCTAssertFalse(token.contains(root.path))
+    XCTAssertEqual(selection["name"] as? String, root.lastPathComponent)
+
+    let rows = try XCTUnwrap(try registry.handle("localVideoChildren", ["uri": token]) as? [[String: Any]])
+    let folderRow = try XCTUnwrap(rows.first { $0["name"] as? String == folder.lastPathComponent })
+    XCTAssertEqual(folderRow["directory"] as? Bool, true)
+    let folderToken = try XCTUnwrap(folderRow["uri"] as? String)
+    let files = try XCTUnwrap(try registry.handle("localVideoChildren", ["uri": folderToken]) as? [[String: Any]])
+    let fileRow = try XCTUnwrap(files.first)
+    XCTAssertEqual(Set(fileRow.keys), Set(["uri", "name", "directory"]))
+    XCTAssertEqual(fileRow["name"] as? String, file.lastPathComponent)
+    XCTAssertEqual(fileRow["directory"] as? Bool, false)
+    let childToken = try XCTUnwrap(fileRow["uri"] as? String)
+    XCTAssertEqual(childToken, folderToken + "/" + Self.segment(file.lastPathComponent))
+
+    let lease = try registry.beginPlayback(childToken)
+    XCTAssertTrue(lease.url.isFileURL)
+    XCTAssertEqual(lease.url.resolvingSymlinksInPath(), file.resolvingSymlinksInPath())
+    XCTAssertEqual(try Data(contentsOf: lease.url), payload)
+    lease.stop()
+    lease.stop()
+
+    let reopened = IosLocalVideoDocuments(defaults: defaults)
+    let reopenedLease = try reopened.beginPlayback(childToken)
+    XCTAssertEqual(reopenedLease.url.lastPathComponent, file.lastPathComponent)
+    reopenedLease.stop()
+    XCTAssertThrowsError(try reopened.handle("localVideoRelease", ["uri": childToken]))
+    _ = try reopened.handle("localVideoRelease", ["uri": token])
+    XCTAssertThrowsError(try reopened.handle("localVideoChildren", ["uri": folderToken]))
+    XCTAssertThrowsError(try reopened.beginPlayback(childToken))
+    XCTAssertEqual(try Data(contentsOf: file), payload)
+  }
+
+  func testVideoTokenRejectsTraversalSymlinksAndDirectories() throws {
+    let suite = "triomi.video-test." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let outside = FileManager.default.temporaryDirectory.appendingPathComponent(suite + "-outside")
+    try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: outside) }
+    let secret = outside.appendingPathComponent("secret.mp4")
+    try Data([1, 2, 3]).write(to: secret)
+    let regular = root.appendingPathComponent("episode.mp4")
+    try Data([4, 5, 6]).write(to: regular)
+    try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("link.mp4"), withDestinationURL: secret)
+    try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("alias"), withDestinationURL: outside)
+    let rootLink = root.deletingLastPathComponent().appendingPathComponent(suite + "-root-link")
+    try FileManager.default.createSymbolicLink(at: rootLink, withDestinationURL: root)
+    defer { try? FileManager.default.removeItem(at: rootLink) }
+
+    let registry = IosLocalVideoDocuments(defaults: defaults)
+    XCTAssertThrowsError(try registry.remember(rootLink))
+    let token = try XCTUnwrap(try registry.remember(root)["uri"] as? String)
+    let rows = try XCTUnwrap(try registry.handle("localVideoChildren", ["uri": token]) as? [[String: Any]])
+    XCTAssertEqual(Set(rows.compactMap { $0["name"] as? String }), Set([regular.lastPathComponent]))
+    XCTAssertThrowsError(try registry.beginPlayback(token))
+    let traversal = Data("..".utf8).base64EncodedString()
+    XCTAssertThrowsError(try registry.handle("localVideoChildren", ["uri": token + "/" + traversal]))
+    XCTAssertThrowsError(try registry.beginPlayback(token + "/" + Self.segment("link.mp4")))
+    XCTAssertThrowsError(try registry.beginPlayback(token + "/" + Self.segment("alias") + "/" + Self.segment("secret.mp4")))
+    XCTAssertThrowsError(try registry.beginPlayback(token + "/not_base64!"))
+    XCTAssertThrowsError(try registry.handle("localVideoChildren", ["uri": "ios-comic:" + String(token.dropFirst("ios-video:".count))]))
+    let regularLease = try registry.beginPlayback(token + "/" + Self.segment(regular.lastPathComponent))
+    XCTAssertEqual(regularLease.url.resolvingSymlinksInPath(), regular.resolvingSymlinksInPath())
+    regularLease.stop()
+  }
+
+  func testVideoTokenPlaybackAssetIsPlayable() async throws {
+    guard let fixture = Self.fixtureMediaURL() else {
+      throw XCTSkip("Set TRIOMI_TEST_VIDEO or keep tools/fixture_media/sample.mp4 for AVPlayer playability")
+    }
+    let suite = "triomi.video-test." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let episode = root.appendingPathComponent("episode.mp4")
+    try FileManager.default.copyItem(at: fixture, to: episode)
+
+    let registry = IosLocalVideoDocuments(defaults: defaults)
+    let rootToken = try XCTUnwrap(try registry.remember(root)["uri"] as? String)
+    let childToken = rootToken + "/" + Self.segment(episode.lastPathComponent)
+    let lease = try registry.beginPlayback(childToken)
+    defer { lease.stop() }
+    let asset = AVURLAsset(url: lease.url)
+    XCTAssertTrue(asset.url.isFileURL)
+    XCTAssertEqual(asset.url.resolvingSymlinksInPath(), episode.resolvingSymlinksInPath())
+    let playable = try await asset.load(.isPlayable)
+    XCTAssertTrue(playable)
+    XCTAssertTrue(AVPlayerItem(asset: asset).asset === asset)
+  }
+
+  func testVideoTokenGrantsStaySeparateFromComicRegistry() throws {
+    let suite = "triomi.video-test." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("episode.mp4")
+    try Data([7, 8, 9]).write(to: file)
+
+    let videos = IosLocalVideoDocuments(defaults: defaults)
+    let videoToken = try XCTUnwrap(try videos.remember(root)["uri"] as? String)
+    let comics = IosComicDocuments(defaults: defaults)
+    let comicToken = try XCTUnwrap(try comics.remember([root]).first)
+    XCTAssertNotEqual(videoToken, comicToken)
+    XCTAssertThrowsError(try comics.handle("localComicChildren", ["uri": videoToken]))
+    XCTAssertThrowsError(try videos.handle("localVideoChildren", ["uri": comicToken]))
+    _ = try videos.handle("localVideoRelease", ["uri": videoToken])
+    XCTAssertThrowsError(try videos.handle("localVideoChildren", ["uri": videoToken]))
+    XCTAssertNoThrow(try comics.handle("localComicChildren", ["uri": comicToken]))
+    _ = try comics.handle("localComicRelease", ["uri": comicToken])
+  }
+}
+
 private final class IosVideoTestMessenger: NSObject, FlutterBinaryMessenger {
   var prepared: (() -> Void)?
   var didCleanUpConnection: ((FlutterBinaryMessengerConnection) -> Void)?
