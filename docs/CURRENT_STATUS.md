@@ -2,6 +2,12 @@
 
 iOS 开发与发布见 [GitHub Actions 构建与 USB 真机验收](IOS_ADAPTATION.md#github-actions-构建与-usb-真机验收)。
 
+## 0.19.11 · iOS 245：番剧站点验证
+
+- WebKit 验证窗口在加载、拒绝或挑战时禁用保存。超时后可刷新或取消；系统浏览器入口不共享会话。
+- [候选构建](https://github.com/HyperionHXH/triomi/actions/runs/51525033435)通过 13 项原生 XCTest 和 479 项 iPhone USB 用例，无失败或诊断。原生 WebKit 检查区分挑战结构和普通文字；真机回归覆盖搜索状态及人工验证回调。独立验收 App 已清理。未把报告站点标为可用。
+- [正式发布](https://github.com/HyperionHXH/triomi/releases/tag/v0.19.11-ios.245)由[发布构建](https://github.com/HyperionHXH/triomi/actions/runs/51529862324)从同一提交 `c9685a7` 生成。4 个公开附件已下载核验，IPA 15,069,517 字节，SHA-256 `6a5b85fdabca8c6ff7e33a0de046f5286d3b3dba0926030255be40e1af6d1e4e`。
+
 ## 0.19.10 · iOS 244：本地番剧
 
 - 「追番 → 本地番剧」支持选择文件夹，也可读取「文件 → 我的 iPhone → Triomi → local-videos」。分集按文件名自然排序，原地播放，观看历史可续播。
