@@ -62,6 +62,28 @@ final class IosJsRuntimeTests: XCTestCase {
         XCTAssertEqual(IosRulePage.responseError(try response(503))?.code, "rule_web_network")
     }
 
+    func testVisibleBrowserRecognizesChallengeMarkupWithoutMatchingOrdinaryText() {
+        let web = WKWebView(frame: .zero)
+        let loaded = expectation(description: "fixture document ready")
+        let delegate = RuleFixtureNavigation { loaded.fulfill() }
+        web.navigationDelegate = delegate
+        web.loadHTMLString("<p>安全验证帮助</p>", baseURL: nil)
+        wait(for: [loaded], timeout: 15)
+
+        let checked = expectation(description: "check ordinary and challenge documents")
+        web.evaluateJavaScript(IosRuleBrowser.challengeDocument) { value, error in
+            XCTAssertNil(error)
+            XCTAssertEqual(value as? Bool, false)
+            web.evaluateJavaScript("document.body.id = 'challenge-stage'; " + IosRuleBrowser.challengeDocument) { value, error in
+                XCTAssertNil(error)
+                XCTAssertEqual(value as? Bool, true)
+                checked.fulfill()
+            }
+        }
+        wait(for: [checked], timeout: 10)
+        withExtendedLifetime(delegate) {}
+    }
+
     func testRulePageContentPolicyCompilesInWebKit() throws {
         let data = try JSONSerialization.data(withJSONObject: IosRulePage.contentRules(host: "reader.example.invalid"))
         let compiled = expectation(description: "source content policy compiled")

@@ -127,13 +127,19 @@ final class IosWebSession {
   }
 }
 
-private final class IosRuleBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate {
+final class IosRuleBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate {
+  static let challengeDocument = #"!!document.querySelector('script[src^="/cdn-cgi/challenge-platform/"], #challenge-running, #challenge-stage')"#
   private let url: URL
   private let userAgent: String?
   private let persistentStore: WKWebsiteDataStore
   private let sessionStore = WKWebsiteDataStore.nonPersistent()
   private var web: WKWebView!
   private var complete: ((Bool) -> Void)?
+  private var navigation: WKNavigation?
+  private var deadline: DispatchWorkItem?
+  private var responseIsUsable = false
+  private var saving = false
+  private var initialLoadAllowed = true
 
   init(url: URL, userAgent: String?, persistentStore: WKWebsiteDataStore, completion: @escaping (Bool) -> Void) {
     self.url = url; self.userAgent = userAgent; self.persistentStore = persistentStore; self.complete = completion
@@ -145,7 +151,10 @@ private final class IosRuleBrowser: UIViewController, WKNavigationDelegate, WKUI
     super.viewDidLoad()
     title = url.host
     navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .cancel, target: self, action: #selector(cancel))
-    navigationItem.rightBarButtonItem = UIBarButtonItem(title: "保存会话", style: .done, target: self, action: #selector(save))
+    navigationItem.rightBarButtonItems = [
+      UIBarButtonItem(title: "保存会话", style: .done, target: self, action: #selector(save)),
+      UIBarButtonItem(barButtonSystemItem: .refresh, target: self, action: #selector(reload)),
+    ]
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = sessionStore
     web = WKWebView(frame: .zero, configuration: configuration)
@@ -153,6 +162,7 @@ private final class IosRuleBrowser: UIViewController, WKNavigationDelegate, WKUI
     web.uiDelegate = self
     if let userAgent = userAgent, !userAgent.isEmpty { web.customUserAgent = userAgent }
     view = web
+    beginLoading()
     persistentStore.httpCookieStore.getAllCookies { [weak self] cookies in
       guard let self = self, self.complete != nil else { return }
       let group = DispatchGroup()
@@ -160,7 +170,7 @@ private final class IosRuleBrowser: UIViewController, WKNavigationDelegate, WKUI
         group.enter(); self.sessionStore.httpCookieStore.setCookie(cookie) { group.leave() }
       }
       group.notify(queue: .main) { [weak self] in
-        guard let self = self, self.complete != nil else { return }
+        guard let self = self, self.complete != nil, self.initialLoadAllowed else { return }
         self.web.load(URLRequest(url: self.url))
       }
     }
@@ -172,6 +182,105 @@ private final class IosRuleBrowser: UIViewController, WKNavigationDelegate, WKUI
     // navigate into file/custom schemes or accept a TLS exception.
     let allowed = navigationAction.request.url.flatMap { IosWebSession.webURL($0.absoluteString, httpsOnly: true) } != nil
     decisionHandler(allowed ? .allow : .cancel)
+  }
+
+  private func beginLoading() {
+    unavailable("正在加载…")
+    armTimeout(waitingForVerification: false)
+  }
+
+  private func armTimeout(waitingForVerification: Bool) {
+    let limit = DispatchWorkItem { [weak self] in
+      guard let self = self, self.complete != nil else { return }
+      self.unavailable(waitingForVerification ? "验证未完成，请刷新或取消" : "加载超时，请刷新或取消")
+      if !waitingForVerification {
+        self.initialLoadAllowed = false
+        self.navigation = nil
+        self.web.stopLoading()
+      }
+    }
+    deadline = limit
+    DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: limit)
+  }
+
+  private func unavailable(_ message: String) {
+    deadline?.cancel()
+    deadline = nil
+    responseIsUsable = false
+    navigationItem.rightBarButtonItem?.isEnabled = false
+    navigationItem.prompt = message
+  }
+
+  func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+    self.navigation = navigation
+    beginLoading()
+  }
+
+  func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+               decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+    defer { decisionHandler(.allow) }
+    guard response.isForMainFrame, navigation != nil, !saving else { return }
+    guard let http = response.response as? HTTPURLResponse, let target = http.url else {
+      unavailable("无法读取站点响应")
+      return
+    }
+    if let error = IosRulePage.responseError(http) {
+      if error.code == "rule_web_verification" {
+        // Keep the challenge visible for normal human interaction.
+        unavailable("等待网站验证")
+        armTimeout(waitingForVerification: true)
+      } else {
+        unavailable("网站加载失败（HTTP \(http.statusCode)）")
+      }
+    } else if !IosVideoResolver.sameOrigin(url, target) {
+      unavailable("返回来源网站后才能保存")
+    } else {
+      responseIsUsable = true
+    }
+  }
+
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    guard self.navigation === navigation, responseIsUsable,
+          let target = webView.url, IosVideoResolver.sameOrigin(url, target) else { return }
+    webView.evaluateJavaScript(Self.challengeDocument) { [weak self] value, error in
+      guard let self = self, self.navigation === navigation, self.responseIsUsable else { return }
+      guard error == nil, let challenge = value as? Bool else {
+        self.unavailable("无法读取站点响应，请刷新或取消")
+        return
+      }
+      if challenge {
+        self.unavailable("等待网站验证")
+        self.armTimeout(waitingForVerification: true)
+      } else {
+        self.deadline?.cancel()
+        self.deadline = nil
+        self.navigationItem.prompt = nil
+        self.navigationItem.rightBarButtonItem?.isEnabled = true
+      }
+    }
+  }
+
+  func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+    guard self.navigation === navigation else { return }
+    unavailable("网站加载失败，请刷新或取消")
+  }
+
+  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+    self.webView(webView, didFail: navigation, withError: error)
+  }
+
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    navigation = nil
+    unavailable("网页已关闭，请刷新或取消")
+  }
+
+  @objc private func reload() {
+    guard !saving else { return }
+    initialLoadAllowed = false
+    navigation = nil
+    web.stopLoading()
+    beginLoading()
+    web.load(URLRequest(url: url))
   }
 
   func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
@@ -188,12 +297,20 @@ private final class IosRuleBrowser: UIViewController, WKNavigationDelegate, WKUI
   @objc private func cancel() { finish(false) }
 
   @objc private func save() {
-    navigationItem.rightBarButtonItem?.isEnabled = false
+    guard responseIsUsable, !saving, navigationItem.rightBarButtonItem?.isEnabled == true,
+          let target = web.url, IosVideoResolver.sameOrigin(url, target) else { return }
+    saving = true
+    navigationItem.rightBarButtonItems?.forEach { $0.isEnabled = false }
+    navigationItem.prompt = "正在保存…"
+    web.stopLoading()
+    web.navigationDelegate = nil
     sessionStore.httpCookieStore.getAllCookies { [weak self] cookies in
       guard let self = self, self.complete != nil else { return }
       // The browser may visit an identity provider. Only the requested source's
       // applicable cookies cross into the persistent source-session store.
       self.persistentStore.httpCookieStore.getAllCookies { existing in
+        guard self.complete != nil else { return }
+        self.navigationItem.leftBarButtonItem?.isEnabled = false
         let group = DispatchGroup()
         for cookie in existing where IosWebSession.cookieDomainMatches(cookie, url: self.url) {
           group.enter(); self.persistentStore.httpCookieStore.delete(cookie) { group.leave() }
@@ -211,7 +328,10 @@ private final class IosRuleBrowser: UIViewController, WKNavigationDelegate, WKUI
 
   private func finish(_ saved: Bool) {
     guard let callback = complete else { return }
-    complete = nil; web?.stopLoading(); web?.navigationDelegate = nil
+    complete = nil
+    deadline?.cancel()
+    web?.stopLoading()
+    web?.navigationDelegate = nil
     dismiss(animated: true) { callback(saved) }
   }
 }

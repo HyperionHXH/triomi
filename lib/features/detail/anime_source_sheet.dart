@@ -10,6 +10,7 @@ import '../../core/models/media_item.dart';
 import '../../core/models/media_type.dart';
 import '../../core/models/source_descriptor.dart';
 import '../../core/models/source_exception.dart';
+import '../../core/platform/platform_channel.dart';
 import '../../core/router/app_router.dart';
 import '../../core/source/kazumi_source.dart';
 import '../../core/source/source_api.dart';
@@ -39,7 +40,7 @@ class AnimeSourceSheet extends ConsumerStatefulWidget {
 
 enum _SourceDisplay { preview, expanded, collapsed }
 
-enum _SourceAction { alias, retry, verify, copyDiagnostic }
+enum _SourceAction { alias, retry, verify, browser, copyDiagnostic }
 
 class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
   static const _searchTimeout = Duration(seconds: 30);
@@ -304,6 +305,21 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
     }
   }
 
+  Future<void> _openVerificationWebsite(SourceEntry entry) async {
+    final challenge = _verification[entry.descriptor.id];
+    if (challenge == null) return;
+    try {
+      if (await platformChannel.launchExternalUrl(
+        Uri.parse(challenge.url).origin,
+      )) {
+        return;
+      }
+    } catch (_) {
+      // Report only an actionable message; never expose a source request URL.
+    }
+    if (mounted) setState(() => _actionError = '无法打开系统浏览器');
+  }
+
   void _open(MediaItem candidate) {
     if (_selected || ModalRoute.isCurrentOf(context) == false) return;
     _selected = true;
@@ -469,6 +485,8 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
                       );
                     case _SourceAction.verify:
                       unawaited(_verify(entry));
+                    case _SourceAction.browser:
+                      unawaited(_openVerificationWebsite(entry));
                     case _SourceAction.copyDiagnostic:
                       unawaited(_copyDiagnostic(entry));
                   }
@@ -487,6 +505,12 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
                       enabled: !_verifying,
                       value: _SourceAction.verify,
                       child: const Text('打开站点验证'),
+                    ),
+                  if (hasChallenge)
+                    PopupMenuItem(
+                      enabled: !_verifying,
+                      value: _SourceAction.browser,
+                      child: const Text('在浏览器打开'),
                     ),
                   if (_errors.containsKey(id))
                     const PopupMenuItem(

@@ -9,6 +9,7 @@ import '../../core/models/media_item.dart';
 import '../../core/models/media_type.dart';
 import '../../core/models/source_descriptor.dart';
 import '../../core/models/source_exception.dart';
+import '../../core/platform/platform_channel.dart';
 import '../../core/router/app_router.dart';
 import '../../core/source/bangumi_public_client.dart';
 import '../../core/source/bangumi_source.dart';
@@ -392,6 +393,24 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
         .showSnackBar(const SnackBar(content: Text('已复制诊断信息')));
+  }
+
+  Future<void> _openVerificationWebsite(
+    KazumiVerificationRequired failure,
+  ) async {
+    try {
+      // Open the site, not the rule's request (which may carry private parameters).
+      if (await platformChannel.launchExternalUrl(
+        Uri.parse(failure.url).origin,
+      )) {
+        return;
+      }
+    } catch (_) {
+      // The platform may decline if there is no browser or the app is inactive.
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('无法打开系统浏览器')));
   }
 
   Future<void> _verify(_SearchRow row) async {
@@ -808,12 +827,20 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                             context.push(accountRouteFor(descriptor.id)),
                         child: const Text('前往登录'),
                       ),
-                    if (row.failure is KazumiVerificationRequired &&
-                        row.entry.source is KazumiSource)
+                    if (row.failure
+                        case final KazumiVerificationRequired failure
+                        when row.entry.source is KazumiSource) ...[
                       FilledButton.tonal(
                         onPressed: _verifying ? null : () => _verify(row),
                         child: const Text('打开站点验证'),
                       ),
+                      TextButton(
+                        onPressed: _verifying
+                            ? null
+                            : () => _openVerificationWebsite(failure),
+                        child: const Text('在浏览器打开'),
+                      ),
+                    ],
                   ],
                 ),
               ],

@@ -535,6 +535,8 @@ void main({Future<void> Function(String name)? capture}) {
         http: http,
       );
       final opened = <Object?>[];
+      final external = <Object?>[];
+      const platform = MethodChannel('triomi/platform');
       final windows = defaultTargetPlatform == TargetPlatform.windows;
       final channel = MethodChannel(
         windows ? 'triomi/windows-web-session' : 'triomi/platform',
@@ -547,7 +549,11 @@ void main({Future<void> Function(String name)? capture}) {
           (_) async => 'C:/triomi-test',
         );
       }
-      messenger.setMockMethodCallHandler(channel, (call) async {
+      Future<Object?> session(MethodCall call) async {
+        if (call.method == 'launchExternalUrl') {
+          external.add(call.arguments['url']);
+          return true;
+        }
         if (call.method == (windows ? 'cookies' : 'ruleCookieHeader')) {
           if (call.arguments['url'] == url &&
               (windows || call.arguments['sourceId'] == source.descriptor.id) &&
@@ -561,10 +567,16 @@ void main({Future<void> Function(String name)? capture}) {
         if (opened.length == 1) return {'ok': true, 'saved': false};
         verified = opened.length == 3;
         return {'ok': true, 'saved': true};
-      });
+      }
+
+      messenger.setMockMethodCallHandler(channel, session);
+      if (windows) messenger.setMockMethodCallHandler(platform, session);
       addTearDown(() {
         messenger.setMockMethodCallHandler(channel, null);
-        if (windows) messenger.setMockMethodCallHandler(paths, null);
+        if (windows) {
+          messenger.setMockMethodCallHandler(paths, null);
+          messenger.setMockMethodCallHandler(platform, null);
+        }
       });
       var unrelatedCalls = 0;
       final close = await render(tester, MediaType.anime, [
@@ -579,6 +591,11 @@ void main({Future<void> Function(String name)? capture}) {
       await advance(tester);
       final verify = find.text('打开站点验证');
       expect(verify, findsOneWidget);
+      await tester.tap(find.text('在浏览器打开'));
+      await advance(tester);
+      expect(external, ['https://challenge.test']);
+      expect(opened, isEmpty);
+      expect(http.requests.map((request) => request.url), [url]);
       await tester.tap(verify);
       await advance(tester);
       expect(http.requests.map((request) => request.url), [url]);
