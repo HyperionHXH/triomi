@@ -1,16 +1,28 @@
 # Triomi 当前状态
 
+## Secozzi／Yūzōnō 规则迁移验收
+
+- Secozzi 仅有 Jellyfin、Stremio、TorBox 连接器，不是可直接移植的公开网页规则。核对 [Yūzōnō 索引 `101ce520`](https://github.com/yuzono/anime-repo/blob/101ce520c25f2f3c960f305885b17d930ba32a20/index.min.json) 的 240 个 APK、292 条来源记录，排除重复、私有连接器、BT 和上游内容标记后，对 147 个候选 HTTPS 入口进行双路初筛：直连 1 个返回 HTTP（403），显式代理 27 个返回 HTTP（14 个 200）。入口可达不代表能搜索或起播。
+- 用现有 Kazumi 格式制作了五条候选。Windows 实网均通过搜索与分集：LMAnime 30 集、AnimeXin 172 集、ChineseAnime 114 集、Anime4up 28 集、Asia2TV 8 集。LMAnime 未起播；显式给 WebView2 与播放器配置代理的复测中，AnimeXin 返回无法识别媒体格式，Anime4up 的播放页返回 HTTP 403，ChineseAnime 和 Asia2TV 未解析出可播地址。个别轮次还遇到 TLS 握手中断。BetterAnime 样本目录混合重复集号，未纳入实播验收。
+- LMAnime 和 AnimeXin 的实站页面回放通过 2 项生产解析检查。五条候选均未通过桌面实播，本轮未发布规则或 App。候选与实网日志保存在 `_tools/yuzono-101ce520/`。
+- 原版对照：Android 模拟器运行官方 Aniyomi 0.18.2.1，用同一代理出口和同一批作品／集数，加载 Yūzōnō 快照中签名已核对的五个 APK。均搜到作品并列出相同集数。LMAnime 16.32 第 30 集停在 0:00 后回到目录，日志有 TLS 握手中断；AnimeXin 16.34 第 172 集及 ChineseAnime 16.39 第 114 集观察时仍为 0:00；Anime4up 16.83 第 1 集打开后回到目录、未观察到起播；Asia2TV 16.40 搜索重试后成功，第 1 集仍为 0:00。原版亦无起播成功，不能据此判定 Triomi 是唯一故障点，也不判定整站失效。原版截图保存在 `_tools/yuzono-101ce520/aniyomi-original/`。
+- 适配差异：Kazumi 规则把目录链接交给通用网页解析器；Yūzōnō 的 LMAnime、AnimeXin 和 ChineseAnime 源码另有 `getVideoList` 和按线路分派的解析器。两者不是等价实现；接入候选前应先拿到同一集的实际起播对照，不能用目录通过代替视频验收。
+
 ## 0.19.10（构建 244）：本地番剧
 
 - 从「追番 → 本地番剧」选择目录，按文件夹组织作品并自然排序分集，原地播放；移除目录不删除文件。观看历史可重新打开原集并续播。设备目录授权不进入备份。
 - Android 模拟器（系统文件选择器、Media3）、Windows（目录返回测试夹具、真实 libmpv）和 iPhone（Files 可见目录、真实 AVPlayer）均验证了选集、原地播放和约 20 秒断点续播。36 项本地定向回归通过。[iOS 候选](https://github.com/HyperionHXH/triomi/actions/runs/50611919443) 通过 12 项原生 XCTest 和 479 项 USB 真机用例，无失败或诊断；独立验收 App 已清理。
-- Kohi-den 未接入 APK 宿主。AnimeGG 的 Kazumi 候选在已捕获的网页样本中能检索正篇并解析 25 条目录和第 28 集；Android 和 Windows 实网验收在搜索阶段遇到 TLS 握手中断，未验证起播。Newgrounds 返回 403，JPFilms 已重定向至不同目录，MyRunningMan 测试网络无法解析；均未发布为现役来源。
+- [Kohi-den 源码快照 `00aacef3`](https://github.com/Kohi-den/extensions-source/tree/00aacef360ad8b25388c99e88ca2e4f3e8e24075/src) 共 17 个语言组、236 个模块。静态初筛：164 个识别到基址且未匹配现有规则、10 个基址未确认、2 个与现役或归档同站、4 个 BT／Debrid、56 个上游标记 NSFW。模块、主机、独立站点不是同一口径；发布索引未成功拉取。
+- 对 155 个额外 HTTPS 基址做了直连与显式代理对照：直连仅 1 个返回 HTTP（302）；代理 50 个返回 HTTP，其中 17 个为 200。基址响应不代表搜索、分集或起播通过。AniZone 首页经代理可读，但当前扩展的搜索和分集使用 Livewire，不是现有 Kazumi 选择器规则的直接移植。
+- AnimeGG 直连在 DNS 阶段失败，显式代理下 Android 和 Windows 均找到 3 个搜索结果、读取正篇 25 条分集。第 28 集起播仍未通过：Android Media3 收到 HTTP 404，Windows 在检查窗口内保持 `0:00 / 0:00`。两端没有证据表明媒体走了与目录相同的路由；不把媒体失败归咎于某个代理节点或判定整站失效。没有上线新规则，未改客户端网络策略。
 - 已发布 [Android / Windows](https://github.com/HyperionHXH/triomi/releases/tag/v0.19.10) 和 [iOS](https://github.com/HyperionHXH/triomi/releases/tag/v0.19.10-ios.244)。Android / Windows 的公开校验清单与 7 个附件摘要一致；iOS 四个附件已回下载核验，IPA SHA-256 为 `48aab3d2abfc234168d341d2145143f45491129c5be76410824cabe7d48800d3`。
 
-## 待发：番剧站点验证反馈
+## 0.19.11（构建 245）：番剧站点验证
 
-- 聚合搜索和作品选源中，保存会话后只重试本站一次；如果站点仍要求验证，结束搜索并提示更换来源。取消验证不发起请求。不改变前台验证流程或网站访问权限。
-- 本地搜索、选源与诊断共 43 项 Flutter 回归通过；3 个 Dart 文件静态分析无问题。本轮未发布。
+- 验证窗口在加载中、拒绝页或已识别的挑战页禁用保存。主页面加载超时后可刷新或退出。确认保存后只重试当前来源一次；仍要求验证时明确提示更换来源。
+- 聚合搜索和作品选源可用系统浏览器打开站点入口，不传递原请求参数或 Cookie，不放宽 JS 规则隔离或站点验证。
+- Android 模拟器通过拒绝、30 秒加载超时、正常页保存三项；Windows 原生 WebView2 通过拒绝和正常页保存。主线 43 项、iOS 45 项定向 Flutter 回归通过；改动 Dart 静态分析无问题。[iOS 候选构建](https://github.com/HyperionHXH/triomi/actions/runs/51525033435)通过 13 项 XCTest 和 479 项 iPhone USB 用例，零失败或诊断，独立验收 App 已清理。测试不证明报告站点的 Cloudflare 验证已通过。
+- [Android / Windows 正式版](https://github.com/HyperionHXH/triomi/releases/tag/v0.19.11)通过[标签检查](https://github.com/HyperionHXH/triomi/actions/runs/51529859645)和[签名发布](https://github.com/HyperionHXH/triomi/actions/runs/51531554557)，公开校验清单与 7 个下载附件摘要一致。[iOS 正式版](https://github.com/HyperionHXH/triomi/releases/tag/v0.19.11-ios.245)的四个附件已回下载核验，IPA SHA-256 为 `6a5b85fdabca8c6ff7e33a0de046f5286d3b3dba0926030255be40e1af6d1e4e`。
 
 ## Animeko 来源兼容性调研
 
