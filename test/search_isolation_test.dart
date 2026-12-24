@@ -479,6 +479,8 @@ void main() {
         http: http,
       );
       final opened = <Object?>[];
+      final external = <Object?>[];
+      const platform = MethodChannel('triomi/platform');
       final windows = defaultTargetPlatform == TargetPlatform.windows;
       final channel = MethodChannel(
         windows ? 'triomi/windows-web-session' : 'triomi/platform',
@@ -486,15 +488,23 @@ void main() {
       const paths = MethodChannel('plugins.flutter.io/path_provider');
       final messenger = tester.binding.defaultBinaryMessenger;
       messenger.setMockMethodCallHandler(paths, (_) async => 'C:/triomi-test');
-      messenger.setMockMethodCallHandler(channel, (call) async {
+      Future<Object?> session(MethodCall call) async {
+        if (call.method == 'launchExternalUrl') {
+          external.add(call.arguments['url']);
+          return true;
+        }
         if (call.method != (windows ? 'open' : 'ruleOpenSession')) return null;
         opened.add(call.arguments['url']);
         if (opened.length == 1) return {'ok': true, 'saved': false};
-        verified = true;
+        verified = opened.length == 3;
         return {'ok': true, 'saved': true};
-      });
+      }
+
+      messenger.setMockMethodCallHandler(channel, session);
+      if (windows) messenger.setMockMethodCallHandler(platform, session);
       addTearDown(() {
         messenger.setMockMethodCallHandler(channel, null);
+        if (windows) messenger.setMockMethodCallHandler(platform, null);
         messenger.setMockMethodCallHandler(paths, null);
       });
       var unrelatedCalls = 0;
@@ -510,13 +520,24 @@ void main() {
       await advance(tester);
       final verify = find.text('打开站点验证');
       expect(verify, findsOneWidget);
+      await tester.tap(find.text('在浏览器打开'));
+      await advance(tester);
+      expect(external, ['https://challenge.test']);
+      expect(opened, isEmpty);
+      expect(http.requests.map((request) => request.url), [url]);
       await tester.tap(verify);
       await advance(tester);
       expect(http.requests.map((request) => request.url), [url]);
       await tester.tap(verify);
       await advance(tester);
-      expect(opened, [url, url]);
       expect(http.requests.map((request) => request.url), [url, url]);
+      expect(find.text('本站仍要求验证，请更换来源'), findsOneWidget);
+      expect(find.text('正在搜索本站…'), findsNothing);
+      expect(find.text('Verified show'), findsNothing);
+      await tester.tap(verify);
+      await advance(tester);
+      expect(opened, [url, url, url]);
+      expect(http.requests.map((request) => request.url), [url, url, url]);
       expect(unrelatedCalls, 1);
       expect(find.text('Verified show'), findsOneWidget);
       await close();

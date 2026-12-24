@@ -10,6 +10,7 @@ import '../../core/models/media_item.dart';
 import '../../core/models/media_type.dart';
 import '../../core/models/source_descriptor.dart';
 import '../../core/models/source_exception.dart';
+import '../../core/platform/platform_channel.dart';
 import '../../core/router/app_router.dart';
 import '../../core/source/kazumi_source.dart';
 import '../../core/source/source_api.dart';
@@ -39,7 +40,7 @@ class AnimeSourceSheet extends ConsumerStatefulWidget {
 
 enum _SourceDisplay { preview, expanded, collapsed }
 
-enum _SourceAction { alias, retry, verify, copyDiagnostic }
+enum _SourceAction { alias, retry, verify, browser, copyDiagnostic }
 
 class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
   static const _searchTimeout = Duration(seconds: 30);
@@ -173,6 +174,7 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
     SourceEntry entry,
     int generation, {
     String? query,
+    bool afterVerification = false,
   }) async {
     if (!mounted || generation != _generation) return;
     final id = entry.descriptor.id;
@@ -228,7 +230,9 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
         if (error is KazumiVerificationRequired) _verification[id] = error;
         _failures[id] = error;
         setState(
-          () => _errors[id] = error is SourceException
+          () => _errors[id] = error is KazumiVerificationRequired
+              ? (afterVerification ? '本站仍要求验证，请更换来源' : '需要网站验证')
+              : error is SourceException
               ? error.userMessage
               : SourceException.sanitizeMessage('$error'),
         );
@@ -286,7 +290,12 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
           )
           .firstOrNull;
       if (current == null) return;
-      await _search(current, generation, query: _keywordFor(id));
+      await _search(
+        current,
+        generation,
+        query: _keywordFor(id),
+        afterVerification: true,
+      );
     } catch (_) {
       if (mounted && generation == _generation && session == _sessions[id]) {
         setState(() => _actionError = '无法打开站点验证，请改选来源');
@@ -294,6 +303,21 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
     } finally {
       if (mounted) setState(() => _verifying = false);
     }
+  }
+
+  Future<void> _openVerificationWebsite(SourceEntry entry) async {
+    final challenge = _verification[entry.descriptor.id];
+    if (challenge == null) return;
+    try {
+      if (await platformChannel.launchExternalUrl(
+        Uri.parse(challenge.url).origin,
+      )) {
+        return;
+      }
+    } catch (_) {
+      // Report only an actionable message; never expose a source request URL.
+    }
+    if (mounted) setState(() => _actionError = '无法打开系统浏览器');
   }
 
   void _open(MediaItem candidate) {
@@ -461,6 +485,8 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
                       );
                     case _SourceAction.verify:
                       unawaited(_verify(entry));
+                    case _SourceAction.browser:
+                      unawaited(_openVerificationWebsite(entry));
                     case _SourceAction.copyDiagnostic:
                       unawaited(_copyDiagnostic(entry));
                   }
@@ -479,6 +505,12 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
                       enabled: !_verifying,
                       value: _SourceAction.verify,
                       child: const Text('打开站点验证'),
+                    ),
+                  if (hasChallenge)
+                    PopupMenuItem(
+                      enabled: !_verifying,
+                      value: _SourceAction.browser,
+                      child: const Text('在浏览器打开'),
                     ),
                   if (_errors.containsKey(id))
                     const PopupMenuItem(
@@ -507,8 +539,6 @@ class _AnimeSourceSheetState extends ConsumerState<AnimeSourceSheet> {
       final error = _errors[id];
       final status = _pending.contains(id) || _queued.contains(id)
           ? '正在搜索…'
-          : _verification.containsKey(id)
-          ? '需要网站验证'
           : error ?? (_results.containsKey(id) ? '没有找到匹配结果' : '等待搜索');
       return Padding(
         padding: const EdgeInsets.fromLTRB(

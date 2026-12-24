@@ -207,6 +207,13 @@ struct Profile : std::enable_shared_from_this<Profile> {
   }
   HWND surface = nullptr;
   SharedResult pending;
+  UINT64 browser_navigation_id = 0;
+  ULONGLONG browser_deadline = 0;
+  void BrowserStatus(const wchar_t* text, bool can_save = false) {
+    if (!surface) return;
+    SetDlgItemTextW(surface, 4, text);
+    EnableWindow(GetDlgItem(surface, 1), can_save);
+  }
   EventRegistrationToken navigation_token{};
   EventRegistrationToken popup_token{};
   EventRegistrationToken permission_token{};
@@ -220,6 +227,9 @@ struct Profile : std::enable_shared_from_this<Profile> {
   }
   void Finish(bool saved) {
     if (!surface && !pending) return;
+    if (surface) KillTimer(surface, 1);
+    browser_navigation_id = 0;
+    process_failed = {};
     if (web) web->Stop();
     if (controller) {
       controller->put_IsVisible(FALSE);
@@ -588,18 +598,33 @@ LRESULT CALLBACK BrowserProc(HWND window, UINT message, WPARAM wparam, LPARAM lp
     }
     if (message == WM_COMMAND) {
       if (LOWORD(wparam) == 1) {
+        if (!IsWindowEnabled(GetDlgItem(window, 1))) return 0;
         // Approval is a device-local noncredential marker. Browser cookies are
         // persisted only by WebView2, never copied into app preferences/backup.
         HANDLE marker = CreateFileW((profile->path + L"/session-approved").c_str(),
           GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (marker != INVALID_HANDLE_VALUE) {
           CloseHandle(marker); profile->Finish(true);
+        } else {
+          profile->BrowserStatus(L"无法保存会话，可重试", true);
         }
       } else if (LOWORD(wparam) == 2) {
         profile->Finish(false);
       } else if (LOWORD(wparam) == 3 && profile->web) {
-        profile->web->Reload();
+        profile->browser_navigation_id = 0;
+        profile->BrowserStatus(L"正在加载…");
+        if (FAILED(profile->web->Reload()))
+          profile->BrowserStatus(L"网站加载失败，请刷新或取消");
       }
+      return 0;
+    }
+    if (message == WM_TIMER && wparam == 1) {
+      if (GetTickCount64() < profile->browser_deadline) return 0;
+      KillTimer(window, 1);
+      if (!profile->browser_navigation_id) return 0;
+      profile->browser_navigation_id = 0;
+      profile->BrowserStatus(L"加载超时，请刷新或取消");
+      if (profile->web) profile->web->Stop();
       return 0;
     }
     if (message == WM_CLOSE) { profile->Finish(false); return 0; }
@@ -631,7 +656,69 @@ void OpenBrowser(const std::shared_ptr<Profile>& profile, const std::wstring& ur
   CreateWindowW(L"BUTTON", L"\u5237\u65b0", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
     328, 6, 90, 32, profile->surface, reinterpret_cast<HMENU>(3), klass.hInstance, nullptr);
   CreateWindowW(L"STATIC", profile->origin.c_str(), WS_CHILD | WS_VISIBLE,
-    430, 13, (std::max)(100L, rect.right - 440), 24, profile->surface, nullptr, klass.hInstance, nullptr);
+    430, 13, (std::max)(100L, rect.right - 440), 24, profile->surface, reinterpret_cast<HMENU>(4), klass.hInstance, nullptr);
+  profile->BrowserStatus(L"正在加载…");
+  profile->browser_navigation_id = 0;
+  EventRegistrationToken starting_token{}, completed_token{};
+  const auto weak = std::weak_ptr<Profile>(profile);
+  const HRESULT starting = profile->web->add_NavigationStarting(
+    Callback<ICoreWebView2NavigationStartingEventHandler>(
+      [weak](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+        const auto state = weak.lock();
+        if (!state || !state->surface) return S_OK;
+        args->get_NavigationId(&state->browser_navigation_id);
+        state->BrowserStatus(L"正在加载…");
+        state->browser_deadline = GetTickCount64() + 30000;
+        SetTimer(state->surface, 1, 30000, nullptr);
+        return S_OK;
+      }).Get(), &starting_token);
+  const HRESULT completed = profile->web->add_NavigationCompleted(
+    Callback<ICoreWebView2NavigationCompletedEventHandler>(
+      [weak](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+        const auto state = weak.lock();
+        UINT64 id = 0;
+        args->get_NavigationId(&id);
+        if (!state || !state->surface || !id || id != state->browser_navigation_id) return S_OK;
+        ComPtr<ICoreWebView2NavigationCompletedEventArgs2> response;
+        int code = 0;
+        if (SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&response)))) response->get_HttpStatusCode(&code);
+        BOOL success = FALSE;
+        args->get_IsSuccess(&success);
+        if (success && code >= 200 && code < 300) {
+          const HRESULT started = state->web->ExecuteScript(
+              LR"js(!!document.querySelector('script[src^="/cdn-cgi/challenge-platform/"], #challenge-running, #challenge-stage'))js",
+              Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+                [weak, id](HRESULT status, LPCWSTR result) -> HRESULT {
+                  const auto current = weak.lock();
+                  if (!current || !current->surface || id != current->browser_navigation_id) return S_OK;
+                  KillTimer(current->surface, 1);
+                  current->browser_navigation_id = 0;
+                  if (SUCCEEDED(status) && result && wcscmp(result, L"false") == 0)
+                    current->BrowserStatus(current->origin.c_str(), true);
+                  else if (SUCCEEDED(status) && result && wcscmp(result, L"true") == 0)
+                    current->BrowserStatus(L"验证未完成，请刷新或取消");
+                  else
+                    current->BrowserStatus(L"无法读取站点响应，请刷新或取消");
+                  return S_OK;
+                }).Get());
+          if (SUCCEEDED(started)) return S_OK;
+        }
+        KillTimer(state->surface, 1);
+        state->browser_navigation_id = 0;
+        if (code >= 400)
+          state->BrowserStatus((L"网站未通过访问检查（HTTP " + std::to_wstring(code) + L"）").c_str());
+        else
+          state->BrowserStatus(L"网站加载失败，请刷新或取消");
+        return S_OK;
+      }).Get(), &completed_token);
+  if (FAILED(starting) || FAILED(completed)) { profile->Finish(false); return; }
+  profile->process_failed = [weak] {
+    if (const auto state = weak.lock(); state && state->surface) {
+      KillTimer(state->surface, 1);
+      state->browser_navigation_id = 0;
+      state->BrowserStatus(L"网页已关闭，请取消后重开");
+    }
+  };
   profile->controller->put_ParentWindow(profile->surface);
   rect.top = 44;
   profile->controller->put_Bounds(rect);
