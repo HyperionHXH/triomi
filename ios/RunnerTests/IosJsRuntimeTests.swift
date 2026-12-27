@@ -122,7 +122,8 @@ final class IosJsRuntimeTests: XCTestCase {
         let captured = expectation(description: "rendered chapter list")
         web.callAsyncJavaScript(IosRulePage.captureScript, arguments: ["selector": "#chapters li"],
                                 in: nil, in: .defaultClient) { result in
-            let html = (try? result.get()) as? String
+            let snapshot = (try? result.get()) as? [String: Any]
+            let html = snapshot?["html"] as? String
             XCTAssertTrue(html?.contains("<li>Chapter from website code</li>") == true)
             captured.fulfill()
         }

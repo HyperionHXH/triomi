@@ -79,9 +79,11 @@ async function search() {
       'https://httpbingo.org/redirect-to?url=https%3A%2F%2Fexample.com%2F',
       'h1',
     );
-    String fixturePage(String endpoint) {
-      final html =
-          '''<!doctype html><meta charset="utf-8"><body><script>
+    String fixture(String html) =>
+        'https://httpbun.com/base64/${base64Url.encode(utf8.encode(html))}';
+
+    String fixturePage(String endpoint) =>
+        fixture('''<!doctype html><meta charset="utf-8"><body><script>
 fetch(${jsonEncode(endpoint)}).then(async response => {
   const data = await response.json();
   return response.ok && data.url ? 'received' : 'unexpected-response';
@@ -91,9 +93,7 @@ fetch(${jsonEncode(endpoint)}).then(async response => {
   element.textContent = marker;
   document.body.appendChild(element);
 });
-</script>''';
-      return 'https://httpbun.com/base64/${base64Url.encode(utf8.encode(html))}';
-    }
+</script>''');
 
     final sameOrigin = observations['sameOriginResource'] = await probe(
       fixturePage('https://httpbun.com/get'),
@@ -104,6 +104,28 @@ fetch(${jsonEncode(endpoint)}).then(async response => {
       fixturePage('https://httpbingo.org/get'),
       '#probe',
       readMarker: true,
+    );
+    final beforeResources = observations['captureBeforeResourceLoad'] =
+        await probe(
+          fixture('''<!doctype html><meta charset="utf-8"><body>
+<img src="/delay/8" alt="">
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const marker = document.createElement('p');
+  marker.id = 'probe';
+  marker.textContent = 'dom-ready';
+  document.body.appendChild(marker);
+});
+window.addEventListener('load', () => {
+  document.getElementById('probe').textContent = 'load-finished';
+});
+</script>'''),
+          '#probe',
+          readMarker: true,
+        );
+    final challenged = observations['challengeMarkup'] = await probe(
+      fixture('<p id="challenge-stage">Challenge fixture</p>'),
+      '#challenge-stage',
     );
     observations['iwaraDocument'] = await probe(iwara, 'body');
     observations['iwaraSelector'] = await probe(iwara, '.videoTeaser');
@@ -125,5 +147,7 @@ fetch(${jsonEncode(endpoint)}).then(async response => {
     expect(redirect, containsPair('stage', 'navigation-policy'));
     expect(sameOrigin, containsPair('marker', 'received'));
     expect(crossOrigin, containsPair('marker', 'request-failed'));
+    expect(beforeResources, containsPair('marker', 'dom-ready'));
+    expect(challenged, containsPair('stage', 'challenge'));
   }, timeout: const Timeout(Duration(minutes: 4)));
 }

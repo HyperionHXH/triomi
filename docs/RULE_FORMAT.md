@@ -212,7 +212,8 @@ async function content(url, chapter, options) // → {images?, imageHeaders?, co
 
 iOS 规则可声明 `"requiresHost": ["js.webview.v1"]`，然后对需要执行网站代码的页面使用
 `await triomi.fetch(url, {webViewSelector: '#chapters li'})`。此模式用独立临时 WebView
-打开来源自身的 HTTPS 网页，等待 CSS 选择器命中，再按原返回结构提供渲染后的 HTML 和最终地址。
+打开来源自身的 HTTPS 网页，文档就绪且 CSS 选择器命中后即可读取，不必等待全部图片等资源加载。
+明确的验证页不会作为内容返回。成功结果仍提供渲染后的 HTML 和最终地址。
 只支持 GET，不带规则或调用方请求头、正文，也不复用右上角「应用内网页 / 会话验证」保存的登录。
 每次规则调用最多同时读取一个页面，单页最多等待 15 秒；未命中、越界跳转或站点返回错误均抛错，
 不会自动切换请求方式。未指定 `webViewSelector` 的规则维持普通 HTTP 行为。非 iOS 客户端不声明此能力。

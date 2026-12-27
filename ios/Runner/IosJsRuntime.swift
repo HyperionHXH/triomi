@@ -10,7 +10,7 @@ final class IosRulePage: NSObject, WKNavigationDelegate {
     private var view: WKWebView?
     private var deadline: DispatchWorkItem?
     private var status: Int?
-    private var pageLoaded = false
+    private var pageCommitted = false
     private var generation = 0
 
     init(url: URL, selector: String, completion: @escaping FlutterResult) {
@@ -33,7 +33,7 @@ final class IosRulePage: NSObject, WKNavigationDelegate {
     func start() {
         let timeout = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
-            let message = self.pageLoaded
+            let message = self.pageCommitted
                 ? "网页未出现规则所需的内容，请更新规则或更换来源"
                 : "来源网页加载超时，请重试或更换来源"
             self.fail("rule_web_timeout", message)
@@ -127,26 +127,33 @@ final class IosRulePage: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         generation += 1
         status = nil
-        pageLoaded = false
+        pageCommitted = false
     }
 
     static let captureScript = """
-        if (!document.querySelector(selector)) {
+        if (document.readyState === 'loading') {
+            await new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, {once: true}));
+        }
+        const challenge = () => \(IosRuleBrowser.challengeDocument);
+        const ready = () => challenge() || document.querySelector(selector);
+        if (!ready()) {
             await new Promise(resolve => {
                 const observer = new MutationObserver(() => {
-                    if (document.querySelector(selector)) { observer.disconnect(); resolve(); }
+                    if (ready()) { observer.disconnect(); resolve(); }
                 });
                 observer.observe(document, {subtree: true, childList: true, attributes: true});
             });
         }
+        if (challenge()) return {challenge: true};
         const html = document.documentElement.outerHTML;
-        return html.length <= 524288 ? html : null;
+        return {html: html.length <= 524288 ? html : null};
         """
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard complete != nil, let code = status, let page = webView.url,
               IosVideoResolver.sameOrigin(url, page) else { return }
-        pageLoaded = true
+        // The selector can be ready while images and other resources are still loading.
+        pageCommitted = true
         let current = generation
         webView.callAsyncJavaScript(Self.captureScript, arguments: ["selector": selector],
                                     in: nil, in: .defaultClient) { [weak self] result in
@@ -154,7 +161,15 @@ final class IosRulePage: NSObject, WKNavigationDelegate {
                   let finalURL = self.view?.url, IosVideoResolver.sameOrigin(self.url, finalURL) else { return }
             switch result {
             case .success(let value):
-                guard let html = value as? String else {
+                guard let snapshot = value as? [String: Any] else {
+                    self.fail("rule_web_parse", "无法按所给 CSS 选择器读取网页")
+                    return
+                }
+                if snapshot["challenge"] as? Bool == true {
+                    self.fail("rule_web_verification", "站点验证阻止了后台读取，请更换来源")
+                    return
+                }
+                guard let html = snapshot["html"] as? String else {
                     self.fail("rule_web_parse", "渲染后的网页超过 512 Ki 字符")
                     return
                 }
