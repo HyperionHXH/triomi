@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'fixtures/ios_test_binding.dart';
 import 'ios_acceptance_test.dart' as acceptance;
+import 'ios_rule_page_probe_test.dart' as rule_page_probe;
 
 /// USB acceptance runs in a separately installed app identity. The host pushes
 /// existing fixture_media files into its Documents/fixture_media directory;
@@ -16,6 +17,8 @@ import 'ios_acceptance_test.dart' as acceptance;
 void main() {
   initializeIosIntegrationBinding();
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  const probe = bool.fromEnvironment('TRIOMI_RULE_PAGE_PROBE');
+  final observations = <String, Object?>{};
   HttpServer? server;
   String? runId;
   final errors = <Map<String, String>>[];
@@ -32,6 +35,7 @@ void main() {
     expect(Platform.isIOS, isTrue);
     final documents = await getApplicationDocumentsDirectory();
     runId = await File('${documents.path}/device-run-id.txt').readAsString();
+    if (probe) return;
     final root = Directory('${documents.path}/fixture_media');
     expect(
       await File('${root.path}/sample.mp4').exists(),
@@ -110,7 +114,11 @@ void main() {
     });
   });
 
-  acceptance.main();
+  if (probe) {
+    rule_page_probe.rulePageProbeTests(observations: observations);
+  } else {
+    acceptance.main();
+  }
 
   unawaited(
     binding.allTestsPassed.future.then((passed) async {
@@ -118,6 +126,8 @@ void main() {
       final report = {
         'runId': runId,
         'passed': passed,
+        if (probe) 'purpose': 'diagnostic-only',
+        if (probe) 'observations': observations,
         'completedAt': DateTime.now().toUtc().toIso8601String(),
         'results': binding.results.map(
           (name, result) => MapEntry(name, '$result'),
@@ -136,7 +146,8 @@ void main() {
           home: Scaffold(
             body: Center(
               child: Text(
-                'USB iOS acceptance: ${passed ? "PASS" : "FAIL"}\n'
+                '${probe ? "USB rule-page probe" : "USB iOS acceptance"}: '
+                '${passed ? "PASS" : "FAIL"}\n'
                 '${binding.results.length} scenarios; ${binding.failureMethodsDetails.length} failures',
               ),
             ),

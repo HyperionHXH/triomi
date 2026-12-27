@@ -14,6 +14,11 @@ on:
         description: 'Full commit SHA from the reviewed USB acceptance receipt (required when publish=true)'
         type: string
         required: false
+      rule_page_probe:
+        description: 'Build only the isolated USB rule-page diagnostic (not a release receipt)'
+        type: boolean
+        default: false
+        required: false
 
 concurrency:
   group: ios-local-build-${{ github.ref }}
@@ -32,6 +37,9 @@ jobs:
       # A pasted receipt only proves the reviewer's claim matches this commit;
       # GitHub cannot attest that the physical USB run happened. Check it before
       # spending the macOS runner on a publish build.
+      - name: Reject diagnostic publication
+        if: inputs.publish == true && inputs.rule_page_probe == true
+        run: exit 1
       - name: Verify the reviewed USB acceptance receipt SHA
         if: inputs.publish == true
         env:
@@ -102,7 +110,7 @@ jobs:
           python -m unittest discover -s tools -p 'test_ios_packaging.py' -v
           python -m unittest discover -s tools -p 'test_ios_usb_acceptance.py' -v
       - name: Verify iOS bookmark access and rule WebKit isolation
-        if: inputs.publish != true
+        if: inputs.publish != true && inputs.rule_page_probe != true
         timeout-minutes: 18
         run: |
           set -euo pipefail
@@ -120,8 +128,10 @@ jobs:
       # USB owns the application behavior gate. This does not run the full
       # simulator tour or repeat third-party live-source probes.
       - name: Compile the production unsigned iOS app
+        if: inputs.rule_page_probe != true
         run: flutter build ios --release --no-codesign --verbose
       - name: Validate and package the IPA
+        if: inputs.rule_page_probe != true
         id: package
         run: |
           set -euo pipefail
@@ -160,6 +170,7 @@ jobs:
               output.write(f'tag={tag}\n')
           PY
       - uses: actions/upload-artifact@v4
+        if: inputs.rule_page_probe != true
         with:
           name: triomi-ios-local-build
           path: |
@@ -172,11 +183,14 @@ jobs:
       # replace build/ios/iphoneos without changing anything that gets published.
       - name: Compile the USB acceptance app
         if: inputs.publish != true
+        env:
+          RULE_PAGE_PROBE: ${{ inputs.rule_page_probe == true }}
         run: |
           flutter build ios --release --no-codesign --verbose --no-pub \
             --target=integration_test/ios_device_acceptance_test.dart \
             --dart-define=TRIOMI_VIDEO_URL=http://127.0.0.1:48198/video/sample.mp4 \
             --dart-define=TRIOMI_DEVICE_ACCEPTANCE=true \
+            --dart-define=TRIOMI_RULE_PAGE_PROBE="$RULE_PAGE_PROBE" \
             --dart-define=INTEGRATION_TEST_SHOULD_REPORT_RESULTS_TO_NATIVE=false
       - name: Package the isolated USB acceptance IPA
         if: inputs.publish != true
@@ -184,7 +198,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: inputs.publish != true
         with:
-          name: triomi-ios-usb-acceptance
+          name: ${{ inputs.rule_page_probe == true && 'triomi-ios-usb-rule-page-probe' || 'triomi-ios-usb-acceptance' }}
           path: |
             build/ios/acceptance/Triomi-acceptance.ipa
             build/ios/acceptance/acceptance-metadata.json
