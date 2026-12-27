@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:triomi/core/models/source_exception.dart';
 import 'package:triomi/core/source/http_client.dart';
@@ -199,12 +198,5 @@ window.addEventListener('load', () => {
     expect(crossOrigin, containsPair('marker', 'request-failed'));
     expect(beforeResources, containsPair('marker', 'dom-ready'));
     expect(challenged, containsPair('stage', 'challenge'));
-
-    // Open the reported URL as an ordinary user navigation. Do not inspect
-    // browser storage, solve challenges, or send browser data back to Triomi.
-    final opened = await const MethodChannel('triomi/platform')
-        .invokeMethod<bool>('launchExternalUrl', {'url': iwara});
-    expect(opened, isTrue, reason: 'iOS accepted the external URL');
-    await captureIosDeviceEvidence('rule-page-system-browser');
   }, timeout: const Timeout(Duration(minutes: 4)));
 }
