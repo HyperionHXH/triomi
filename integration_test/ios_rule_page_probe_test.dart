@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -10,6 +11,44 @@ import 'package:triomi/core/source/js/runtime/ios_js_runtime.dart';
 import 'package:triomi/core/source/rule_schema.dart';
 
 import 'fixtures/ios_test_binding.dart';
+
+Future<Map<String, Object?>> _documentHeaders(String url) async {
+  const deadline = Duration(seconds: 8);
+  final client = HttpClient()..connectionTimeout = deadline;
+  final timer = Stopwatch()..start();
+  var stage = 'connect-or-tls';
+  try {
+    final request = await client.headUrl(Uri.parse(url)).timeout(deadline);
+    request.followRedirects = false;
+    stage = 'response-headers';
+    final response = await request.close().timeout(deadline);
+    return {
+      'status': response.statusCode,
+      'challenge':
+          response.headers.value('cf-mitigated')?.toLowerCase() == 'challenge',
+      'ms': timer.elapsedMilliseconds,
+    };
+  } on SocketException catch (error) {
+    return {
+      'stage': stage,
+      'error': 'socket',
+      'errno': ?error.osError?.errorCode,
+      'ms': timer.elapsedMilliseconds,
+    };
+  } on HandshakeException {
+    return {'stage': 'tls', 'ms': timer.elapsedMilliseconds};
+  } on TimeoutException {
+    return {
+      'stage': stage,
+      'error': 'timeout',
+      'ms': timer.elapsedMilliseconds,
+    };
+  } on HttpException {
+    return {'stage': stage, 'error': 'http', 'ms': timer.elapsedMilliseconds};
+  } finally {
+    client.close(force: true);
+  }
+}
 
 void rulePageProbeTests({required Map<String, Object?> observations}) {
   testWidgets('iOS rule page: HTTPS control, navigation boundary and #10', (
@@ -71,8 +110,17 @@ async function search() {
     }
 
     const iwara = 'https://www.iwara.tv/search?query=test&type=videos';
+    const controlUrl = 'https://httpbingo.org/html';
+    final [controlHeaders, iwaraHeaders] = await Future.wait([
+      _documentHeaders(controlUrl),
+      _documentHeaders(iwara),
+    ]);
+    observations['httpsTransport'] = {
+      'control': controlHeaders,
+      'iwara': iwaraHeaders,
+    };
     final control = observations['httpsControl'] = await probe(
-      'https://httpbingo.org/html',
+      controlUrl,
       'h1',
     );
     final redirect = observations['crossOriginNavigation'] = await probe(
@@ -143,6 +191,7 @@ window.addEventListener('load', () => {
     await tester.pump();
     await captureIosDeviceEvidence('rule-page-probe');
     // A live-site failure is an observation, not a passing compatibility test.
+    expect(controlHeaders, containsPair('status', 200));
     expect(control, containsPair('status', 200));
     expect(redirect, containsPair('stage', 'navigation-policy'));
     expect(sameOrigin, containsPair('marker', 'received'));
